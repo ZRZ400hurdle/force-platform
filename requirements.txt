@@ -1,0 +1,4 @@
+# Core scientific computing stack (stdlib http.server + sqlite3 used for zero-bloat deployment)
+numpy>=1.26.0
+scipy>=1.11.0
+Pillow>=10.0.0

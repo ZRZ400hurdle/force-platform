@@ -1,0 +1,1801 @@
+/**
+ * 100% Offline High-DPI Retina Scientific Plotting Suite — 17 Dedicated Charts.
+ * Zero CDN dependencies. Zero radar charts. Every chart directly answers a coaching or biomechanics decision.
+ * Supports interactive hit-tested hover tooltips, dark/light laboratory tokens, and crisp PNG export.
+ */
+window.WorkbenchCharts = (function () {
+  const hitRegistries = new WeakMap();
+  const tooltipEl = () => document.getElementById("chart-tooltip");
+
+  function tokens() {
+    const cs = getComputedStyle(document.documentElement);
+    const get = (k, fb) => cs.getPropertyValue(k).trim() || fb;
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    return {
+      isDark,
+      bg: get("--bg-panel", "#ffffff"),
+      subtle: get("--bg-subtle", "#f8fafc"),
+      ink: get("--ink-primary", "#0f172a"),
+      ink2: get("--ink-secondary", "#334155"),
+      muted: get("--ink-muted", "#64748b"),
+      grid: isDark ? "rgba(148,163,184,0.14)" : "rgba(15,23,42,0.08)",
+      axis: isDark ? "rgba(148,163,184,0.38)" : "rgba(15,23,42,0.28)",
+      cobalt: get("--cobalt", "#1d4ed8"),
+      teal: get("--teal", "#0f766e"),
+      amber: get("--amber", "#b45309"),
+      crimson: get("--crimson", "#b91c1c"),
+      slate: get("--slate-trace", "#64748b"),
+      sky: isDark ? "#38bdf8" : "#0284c7",
+      violet: isDark ? "#a78bfa" : "#6d28d9",
+      sans: get("--font-sans", "sans-serif"),
+      mono: get("--font-mono", "monospace"),
+    };
+  }
+
+  function alpha(hex, a) {
+    if (!hex || !hex.startsWith("#")) return `rgba(29,78,216,${a})`;
+    let h = hex.slice(1);
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    const r = parseInt(h.slice(0, 2), 16);
+    const g = parseInt(h.slice(2, 4), 16);
+    const b = parseInt(h.slice(4, 6), 16);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+
+  function setupCanvas(canvasId) {
+    const cv = document.getElementById(canvasId);
+    if (!cv) return null;
+    const parent = cv.parentElement;
+    const w = Math.max(280, parent.clientWidth || 520);
+    const h = Math.max(210, parent.clientHeight || 310);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+    cv.style.width = w + "px";
+    cv.style.height = h + "px";
+    const ctx = cv.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const t = tokens();
+    ctx.fillStyle = t.bg;
+    ctx.fillRect(0, 0, w, h);
+
+    const hits = [];
+    hitRegistries.set(cv, hits);
+    bindHover(cv);
+    return { cv, ctx, w, h, t, hits };
+  }
+
+  function bindHover(cv) {
+    if (cv.dataset.hoverBound) return;
+    cv.dataset.hoverBound = "1";
+    cv.addEventListener("mousemove", (e) => {
+      const hits = hitRegistries.get(cv) || [];
+      if (!hits.length) return;
+      const rect = cv.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      let best = null;
+      let bestDist = Infinity;
+      for (const item of hits) {
+        if (item.type === "rect") {
+          if (mx >= item.x && mx <= item.x + item.w && my >= item.y && my <= item.y + item.h) {
+            best = item;
+            bestDist = 0;
+            break;
+          }
+        } else {
+          const dist = Math.hypot(mx - item.x, my - item.y);
+          if (dist <= (item.r || 12) + 5 && dist < bestDist) {
+            best = item;
+            bestDist = dist;
+          }
+        }
+      }
+      const tt = tooltipEl();
+      if (!tt) return;
+      if (best) {
+        tt.innerHTML = best.html;
+        tt.style.display = "block";
+        const tw = tt.offsetWidth || 220;
+        const th = tt.offsetHeight || 80;
+        const left = e.clientX + 14 + tw > window.innerWidth ? e.clientX - tw - 14 : e.clientX + 14;
+        const top = e.clientY + 14 + th > window.innerHeight ? e.clientY - th - 14 : e.clientY + 14;
+        tt.style.left = Math.max(8, left) + "px";
+        tt.style.top = Math.max(8, top) + "px";
+        cv.style.cursor = "crosshair";
+      } else {
+        tt.style.display = "none";
+        cv.style.cursor = "default";
+      }
+    });
+    cv.addEventListener("mouseleave", () => {
+      const tt = tooltipEl();
+      if (tt) tt.style.display = "none";
+    });
+  }
+
+  function drawArrow(ctx, x1, y1, x2, y2, color, width = 2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy);
+    if (len < 3) return;
+    const ang = Math.atan2(dy, dx);
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    const head = Math.min(8, len * 0.45);
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - head * Math.cos(ang - 0.42), y2 - head * Math.sin(ang - 0.42));
+    ctx.lineTo(x2 - head * Math.cos(ang + 0.42), y2 - head * Math.sin(ang + 0.42));
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawEmptyNotice(ctx, w, h, t, text) {
+    ctx.save();
+    ctx.fillStyle = t.muted;
+    ctx.font = `12px ${t.sans}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, w / 2, h / 2);
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // CHART 1: DSI × IMTP × BCR Quadrant Bubble + Squad Ellipse + 3-Session Trail
+  // =========================================================================
+  function drawDsiQuadrantChart(canvasId, { diagnosis, squadPoints, ellipse, trajectory, activeAthleteId }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    const d = diagnosis.derived;
+    if (d.imtp_rel == null || d.cmj_pf_bw == null) {
+      drawEmptyNotice(ctx, w, h, t, "L3 监控模式未录入 IMTP/深蹲，已冻结力-速象限图");
+      return;
+    }
+
+    const pad = { l: 52, r: 20, t: 24, b: 42 };
+    const pw = w - pad.l - pad.r;
+    const ph = h - pad.t - pad.b;
+    const xMin = 3.0, xMax = 6.5;
+    const yMin = 1.8, yMax = 4.6;
+    const sx = (v) => pad.l + ((v - xMin) / (xMax - xMin)) * pw;
+    const sy = (v) => pad.t + ph - ((v - yMin) / (yMax - yMin)) * ph;
+
+    ctx.strokeStyle = t.grid;
+    ctx.lineWidth = 1;
+    for (let xv = 3.0; xv <= 6.51; xv += 0.5) {
+      ctx.beginPath(); ctx.moveTo(sx(xv), pad.t); ctx.lineTo(sx(xv), pad.t + ph); ctx.stroke();
+    }
+    for (let yv = 2.0; yv <= 4.61; yv += 0.5) {
+      ctx.beginPath(); ctx.moveTo(pad.l, sy(yv)); ctx.lineTo(pad.l + pw, sy(yv)); ctx.stroke();
+    }
+
+    ctx.save();
+    ctx.beginPath(); ctx.rect(pad.l, pad.t, pw, ph); ctx.clip();
+
+    const x45 = sx(4.5), x60 = sx(6.0);
+    ctx.fillStyle = alpha(t.teal, 0.08);
+    ctx.fillRect(x45, pad.t, x60 - x45, ph);
+    ctx.strokeStyle = alpha(t.teal, 0.45);
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(x45, pad.t); ctx.lineTo(x45, pad.t + ph);
+    ctx.moveTo(x60, pad.t); ctx.lineTo(x60, pad.t + ph);
+    ctx.stroke();
+
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(sx(3.0), sy(2.40));
+    ctx.lineTo(sx(5.75), sy(4.60));
+    ctx.lineTo(sx(6.5), sy(4.60));
+    ctx.lineTo(sx(6.5), sy(3.90));
+    ctx.lineTo(sx(3.0), sy(1.80));
+    ctx.closePath();
+    ctx.fillStyle = alpha(t.cobalt, 0.075);
+    ctx.fill();
+
+    ctx.setLineDash([6, 4]); ctx.lineWidth = 1.6;
+    ctx.strokeStyle = t.amber;
+    ctx.beginPath(); ctx.moveTo(sx(3.0), sy(2.40)); ctx.lineTo(sx(5.75), sy(4.60)); ctx.stroke();
+    ctx.strokeStyle = t.cobalt;
+    ctx.beginPath(); ctx.moveTo(sx(3.0), sy(1.80)); ctx.lineTo(sx(6.5), sy(3.90)); ctx.stroke();
+    ctx.setLineDash([]);
+
+    if (ellipse) {
+      ctx.save();
+      ctx.strokeStyle = alpha(t.slate, 0.55);
+      ctx.fillStyle = alpha(t.slate, 0.05);
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      for (let i = 0; i <= 64; i++) {
+        const th = (i / 64) * Math.PI * 2;
+        const lx = ellipse.rx * Math.cos(th);
+        const ly = ellipse.ry * Math.sin(th);
+        const rx = ellipse.cx + lx * Math.cos(ellipse.angle_rad) - ly * Math.sin(ellipse.angle_rad);
+        const ry = ellipse.cy + lx * Math.sin(ellipse.angle_rad) + ly * Math.cos(ellipse.angle_rad);
+        if (i === 0) ctx.moveTo(sx(rx), sy(ry));
+        else ctx.lineTo(sx(rx), sy(ry));
+      }
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.font = `600 10.5px ${t.sans}`;
+    ctx.fillStyle = t.amber; ctx.textAlign = "left";
+    ctx.fillText("DSI > 0.80 · 补绝对最大力量", pad.l + 8, pad.t + 16);
+    ctx.fillStyle = t.teal;
+    ctx.fillText("IMTP 4.5–6.0 BW 走廊", x45 + 6, pad.t + 16);
+    ctx.fillStyle = t.cobalt; ctx.textAlign = "right";
+    ctx.fillText("DSI < 0.60 · 练 250ms 点火与弹道", pad.l + pw - 8, pad.t + ph - 10);
+
+    (squadPoints || []).forEach((pt) => {
+      if (pt.athlete_id === activeAthleteId) return;
+      const px = sx(pt.x), py = sy(pt.y);
+      const r = Math.max(6, Math.min(14, 5 + ((pt.bcr || 0.62) - 0.45) * 34));
+      ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fillStyle = alpha(t.slate, 0.28); ctx.fill();
+      ctx.strokeStyle = alpha(t.slate, 0.72); ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.fillStyle = t.ink2; ctx.font = `10px ${t.mono}`; ctx.textAlign = "center";
+      ctx.fillText(pt.jersey || pt.name.slice(0, 2), px, py - r - 3);
+      hits.push({
+        x: px, y: py, r,
+        html: `<b>${pt.name}</b> (${pt.jersey})<br>IMTP: ${pt.x} BW · CMJ PF: ${pt.y} BW<br>DSI: ${pt.dsi} · BCR: ${pt.bcr}`,
+      });
+    });
+
+    if (trajectory && trajectory.length >= 2) {
+      const pts = trajectory.map((p, idx) => ({
+        ...p,
+        x: idx === trajectory.length - 1 ? d.imtp_rel : p.x,
+        y: idx === trajectory.length - 1 ? d.cmj_pf_bw : p.y,
+      }));
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        drawArrow(ctx, sx(a.x), sy(a.y), sx(b.x), sy(b.y), alpha(t.cobalt, 0.45 + i * 0.25), 2);
+        ctx.beginPath(); ctx.arc(sx(a.x), sy(a.y), 4, 0, Math.PI * 2);
+        ctx.fillStyle = alpha(t.cobalt, 0.55); ctx.fill();
+        hits.push({
+          x: sx(a.x), y: sy(a.y), r: 6,
+          html: `<b>历史追踪 · ${a.date}</b><br>IMTP: ${a.x} BW · CMJ PF: ${a.y} BW<br>RSImod: ${a.rsi_mod ?? "-"}`,
+        });
+      }
+    }
+
+    const ax = sx(d.imtp_rel), ay = sy(d.cmj_pf_bw);
+    const ar = Math.max(9, Math.min(18, 7 + ((d.bcr || 0.62) - 0.45) * 38));
+    const etaPass = d.eta_250 == null || d.eta_250 >= 80;
+    ctx.beginPath(); ctx.arc(ax, ay, ar + 4, 0, Math.PI * 2);
+    ctx.strokeStyle = etaPass ? t.teal : t.crimson; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.beginPath(); ctx.arc(ax, ay, ar, 0, Math.PI * 2);
+    ctx.fillStyle = alpha(t.cobalt, 0.85); ctx.fill();
+    ctx.fillStyle = "#ffffff"; ctx.font = `700 10px ${t.mono}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(d.dsi ? d.dsi.toFixed(2) : "-", ax, ay);
+
+    hits.push({
+      x: ax, y: ay, r: ar + 4,
+      html: `<b>当前聚焦运动员</b>${d.imtp_is_proxy ? " (L2 深蹲代理)" : ""}<br>IMTP: <b>${d.imtp_rel} BW</b> · CMJ PF: <b>${d.cmj_pf_bw} BW</b><br>DSI: <b>${d.dsi}</b> · BCR(半径): <b>${d.bcr ?? "-"}</b><br>250ms 兑现率(外环): <b>${d.eta_250 ?? "-"}%</b>`,
+    });
+    ctx.restore();
+
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph); ctx.stroke();
+
+    ctx.fillStyle = t.muted; ctx.font = `11px ${t.mono}`;
+    ctx.textAlign = "center"; ctx.textBaseline = "top";
+    for (let xv = 3.0; xv <= 6.51; xv += 0.5) ctx.fillText(xv.toFixed(1), sx(xv), pad.t + ph + 6);
+    ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    for (let yv = 2.0; yv <= 4.51; yv += 0.5) ctx.fillText(yv.toFixed(1), pad.l - 7, sy(yv));
+
+    ctx.fillStyle = t.ink2; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "center";
+    ctx.fillText(d.imtp_is_proxy ? "最大产力轴 · IMTP 回归代理 (BW)" : "IMTP 相对峰值力 (BW)", pad.l + pw / 2, h - 10);
+    ctx.save(); ctx.translate(14, pad.t + ph / 2); ctx.rotate(-Math.PI / 2);
+    ctx.fillText("CMJ 相对峰值力 (BW)", 0, 0); ctx.restore();
+  }
+
+  // =========================================================================
+  // CHART 2: IMTP Ignition Ladder & 12,000 N/s Slope Envelope
+  // =========================================================================
+  function drawImtpIgnitionChart(canvasId, { diagnosis }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    const d = diagnosis.derived;
+    if (d.imtp_rel == null) {
+      drawEmptyNotice(ctx, w, h, t, "当前模式无 IMTP 数据");
+      return;
+    }
+
+    const pad = { l: 50, r: 20, t: 24, b: 40 };
+    const pw = w - pad.l - pad.r;
+    const ph = h - pad.t - pad.b;
+    const tMax = 1500;
+    const fPeak = d.imtp_rel;
+    const yMax = Math.max(6.2, Math.ceil((fPeak + 0.6) * 2) / 2);
+    const sx = (ms) => pad.l + (ms / tMax) * pw;
+    const sy = (bw) => pad.t + ph - (bw / yMax) * ph;
+
+    ctx.strokeStyle = t.grid; ctx.lineWidth = 1;
+    [0, 100, 250, 500, 750, 1000, 1250, 1500].forEach((ms) => {
+      ctx.beginPath(); ctx.moveTo(sx(ms), pad.t); ctx.lineTo(sx(ms), pad.t + ph); ctx.stroke();
+    });
+    for (let y = 1; y <= yMax; y += 1) {
+      ctx.beginPath(); ctx.moveTo(pad.l, sy(y)); ctx.lineTo(pad.l + pw, sy(y)); ctx.stroke();
+    }
+
+    const eta250 = (d.eta_250 != null ? d.eta_250 : 78) / 100.0;
+    const f250 = fPeak * eta250;
+    const f100 = d.efr_100 != null ? fPeak * d.efr_100 : (1.0 + (f250 - 1.0) * 0.48);
+    const f80Target = fPeak * 0.80;
+    const bwN = d.bw_n || (d.bw_kg * 9.81);
+    const slope12kBwPerS = 12000.0 / bwN;
+
+    function evalImtp(ms) {
+      if (ms <= 0) return 1.0;
+      if (ms <= 100) return 1.0 + (f100 - 1.0) * Math.pow(ms / 100, 0.88);
+      if (ms <= 250) return f100 + (f250 - f100) * (1 - Math.pow(1 - (ms - 100) / 150, 1.35));
+      const u = Math.min(1, (ms - 250) / 850);
+      return f250 + (fPeak - f250) * (1 - Math.exp(-3.4 * u)) / (1 - Math.exp(-3.4));
+    }
+
+    ctx.save();
+    ctx.beginPath(); ctx.rect(pad.l, pad.t, pw, ph); ctx.clip();
+
+    if (f250 < f80Target) {
+      ctx.beginPath();
+      ctx.moveTo(sx(0), sy(f80Target));
+      ctx.lineTo(sx(250), sy(f80Target));
+      for (let ms = 250; ms >= 0; ms -= 10) ctx.lineTo(sx(ms), sy(Math.min(f80Target, evalImtp(ms))));
+      ctx.closePath();
+      ctx.fillStyle = alpha(t.crimson, 0.13); ctx.fill();
+    }
+
+    ctx.strokeStyle = t.teal; ctx.lineWidth = 1.4; ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(pad.l, sy(f80Target)); ctx.lineTo(pad.l + pw, sy(f80Target)); ctx.stroke();
+
+    ctx.strokeStyle = t.amber; ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(sx(100), pad.t); ctx.lineTo(sx(100), pad.t + ph); ctx.stroke();
+    ctx.strokeStyle = t.crimson;
+    ctx.beginPath(); ctx.moveTo(sx(250), pad.t); ctx.lineTo(sx(250), pad.t + ph); ctx.stroke();
+    ctx.setLineDash([]);
+
+    const tLaserEnd = Math.min(500, ((yMax - 1.0) / slope12kBwPerS) * 1000.0);
+    const fLaserEnd = 1.0 + slope12kBwPerS * (tLaserEnd / 1000.0);
+    ctx.strokeStyle = alpha(t.teal, 0.9); ctx.lineWidth = 1.8; ctx.setLineDash([7, 3]);
+    ctx.beginPath(); ctx.moveTo(sx(0), sy(1.0)); ctx.lineTo(sx(tLaserEnd), sy(fLaserEnd)); ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.strokeStyle = t.cobalt; ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    for (let ms = 0; ms <= tMax; ms += 10) {
+      const px = sx(ms), py = sy(evalImtp(ms));
+      if (ms === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    [
+      { ms: 100, val: f100, color: t.amber },
+      { ms: 250, val: f250, color: eta250 >= 0.80 ? t.teal : t.crimson },
+      { ms: 1100, val: fPeak, color: t.cobalt },
+    ].forEach((a) => {
+      ctx.beginPath(); ctx.arc(sx(a.ms), sy(a.val), 5, 0, Math.PI * 2);
+      ctx.fillStyle = a.color; ctx.fill();
+      ctx.strokeStyle = t.bg; ctx.lineWidth = 1.5; ctx.stroke();
+      hits.push({
+        x: sx(a.ms), y: sy(a.val), r: 10,
+        html: `<b>IMTP ${a.ms}ms 锚点</b><br>相对力: ${a.val.toFixed(2)} BW (${(a.val * bwN).toFixed(0)} N)<br>峰值 RFD: ${d.rfd_peak ?? "-"} N/s (标尺 ≥12,000 N/s)`,
+      });
+    });
+
+    ctx.font = `600 10.5px ${t.mono}`;
+    ctx.fillStyle = t.teal; ctx.textAlign = "right";
+    ctx.fillText(`80% 峰值靶线 = ${f80Target.toFixed(2)} BW`, pad.l + pw - 6, sy(f80Target) - 6);
+    ctx.fillText("12,000 N/s 标准斜率", sx(Math.min(480, tLaserEnd)) + 16, sy(Math.min(yMax - 0.35, fLaserEnd)) + 12);
+
+    ctx.fillStyle = t.crimson; ctx.textAlign = "left";
+    ctx.fillText(`250ms (${(eta250 * 100).toFixed(0)}%)`, sx(250) + 5, pad.t + 14);
+    if (f250 < f80Target) {
+      ctx.fillText(`沉睡力量缺口 -${((0.80 - eta250) * 100).toFixed(0)}%`, sx(260), sy((f250 + f80Target) / 2));
+    }
+    ctx.restore();
+
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph); ctx.stroke();
+
+    ctx.fillStyle = t.muted; ctx.font = `11px ${t.mono}`;
+    ctx.textAlign = "center"; ctx.textBaseline = "top";
+    [0, 250, 500, 750, 1000, 1250, 1500].forEach((ms) => ctx.fillText(String(ms), sx(ms), pad.t + ph + 6));
+    ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    for (let y = 0; y <= yMax; y += 1) ctx.fillText(y.toFixed(0), pad.l - 7, sy(y));
+
+    ctx.fillStyle = t.ink2; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "center";
+    ctx.fillText("等长拉发力时间 (ms)", pad.l + pw / 2, h - 10);
+    ctx.save(); ctx.translate(14, pad.t + ph / 2); ctx.rotate(-Math.PI / 2);
+    ctx.fillText("相对垂直力 (BW)", 0, 0); ctx.restore();
+  }
+
+  // =========================================================================
+  // CHART 3: Phase-Aligned Dual Waveform Overlay (F-t & v-t: Current vs PB)
+  // =========================================================================
+  function drawPhaseWaveformChart(canvasId, { waveforms }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    if (!waveforms || !waveforms.current || !waveforms.current.series) {
+      drawEmptyNotice(ctx, w, h, t, "无时相波形数据");
+      return;
+    }
+
+    const cur = waveforms.current;
+    const pb = waveforms.pb_baseline;
+    const pad = { l: 48, r: 48, t: 24, b: 36 };
+    const pw = w - pad.l - pad.r;
+    const ph = h - pad.t - pad.b;
+
+    const maxTo = Math.max(cur.phases_ms.takeoff, pb.phases_ms.takeoff) + 120;
+    const xMin = -80, xMax = Math.max(900, maxTo);
+    const fMin = 0, fMax = 4.2;
+    const vMin = -2.2, vMax = 3.8;
+
+    const sx = (ms) => pad.l + ((ms - xMin) / (xMax - xMin)) * pw;
+    const syF = (bw) => pad.t + ph - ((bw - fMin) / (fMax - fMin)) * ph;
+    const syV = (v) => pad.t + ph - ((v - vMin) / (vMax - vMin)) * ph;
+
+    ctx.save();
+    ctx.beginPath(); ctx.rect(pad.l, pad.t, pw, ph); ctx.clip();
+
+    const phm = cur.phases_ms;
+    const drawBand = (a, b, col, lbl) => {
+      const x1 = sx(a), x2 = sx(b);
+      ctx.fillStyle = col;
+      ctx.fillRect(x1, pad.t, x2 - x1, ph);
+      if (x2 - x1 > 44) {
+        ctx.fillStyle = t.muted; ctx.font = `600 10px ${t.sans}`; ctx.textAlign = "center";
+        ctx.fillText(lbl, (x1 + x2) / 2, pad.t + 12);
+      }
+    };
+    drawBand(0, phm.unweighting_end, alpha(t.slate, 0.08), "卸载期");
+    drawBand(phm.unweighting_end, phm.braking_end, alpha(t.amber, 0.11), "离心制动");
+    drawBand(phm.braking_end, phm.takeoff, alpha(t.teal, 0.10), "向心推进");
+
+    ctx.strokeStyle = t.grid; ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(pad.l, syF(1.0)); ctx.lineTo(pad.l + pw, syF(1.0)); ctx.stroke();
+    ctx.setLineDash([]);
+
+    const plotLine = (xs, ys, yMap, color, width, dash = []) => {
+      ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash);
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < xs.length; i++) {
+        if (xs[i] < xMin || xs[i] > xMax) continue;
+        const px = sx(xs[i]), py = yMap(ys[i]);
+        if (!started) { ctx.moveTo(px, py); started = true; } else ctx.lineTo(px, py);
+      }
+      ctx.stroke(); ctx.setLineDash([]);
+    };
+
+    plotLine(pb.series.t_ms, pb.series.fz_bw, syF, alpha(t.slate, 0.8), 1.6, [5, 4]);
+    plotLine(pb.series.t_ms, pb.series.vel_ms, syV, alpha(t.teal, 0.55), 1.3, [3, 3]);
+    plotLine(cur.series.t_ms, cur.series.fz_bw, syF, t.cobalt, 2.3);
+    plotLine(cur.series.t_ms, cur.series.vel_ms, syV, t.teal, 1.8);
+
+    for (let i = 0; i < cur.series.t_ms.length; i += 4) {
+      const tm = cur.series.t_ms[i];
+      if (tm < xMin || tm > xMax) continue;
+      hits.push({
+        x: sx(tm), y: syF(cur.series.fz_bw[i]), r: 7,
+        html: `<b>t = ${tm.toFixed(0)} ms (启动点对齐)</b><br>垂直力 Fz: <b>${cur.series.fz_bw[i]} BW</b><br>质心速度 v: <b>${cur.series.vel_ms[i]} m/s</b>`,
+      });
+    }
+
+    ctx.strokeStyle = t.crimson; ctx.lineWidth = 1.2; ctx.setLineDash([2, 2]);
+    ctx.beginPath(); ctx.moveTo(sx(phm.takeoff), pad.t); ctx.lineTo(sx(phm.takeoff), pad.t + ph); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = t.crimson; ctx.font = `600 10px ${t.mono}`; ctx.textAlign = "left";
+    ctx.fillText(`TO ${phm.takeoff.toFixed(0)}ms`, sx(phm.takeoff) + 4, pad.t + 26);
+    ctx.restore();
+
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph);
+    ctx.moveTo(pad.l + pw, pad.t); ctx.lineTo(pad.l + pw, pad.t + ph);
+    ctx.stroke();
+
+    ctx.fillStyle = t.muted; ctx.font = `10.5px ${t.mono}`;
+    ctx.textAlign = "center"; ctx.textBaseline = "top";
+    for (let ms = 0; ms <= xMax; ms += 200) ctx.fillText(`${ms}ms`, sx(ms), pad.t + ph + 5);
+    ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    [0, 1, 2, 3, 4].forEach((v) => ctx.fillText(`${v}BW`, pad.l - 5, syF(v)));
+    ctx.textAlign = "left"; ctx.fillStyle = t.teal;
+    [-2, -1, 0, 1, 2, 3].forEach((v) => ctx.fillText(`${v}m/s`, pad.l + pw + 5, syV(v)));
+
+    ctx.font = `10px ${t.sans}`; ctx.textAlign = "right";
+    ctx.fillStyle = t.cobalt; ctx.fillText("— 本次 F(t)", pad.l + pw - 8, pad.t + ph - 26);
+    ctx.fillStyle = t.slate; ctx.fillText("-- PB 基线 F(t)", pad.l + pw - 8, pad.t + ph - 14);
+    ctx.fillStyle = t.teal; ctx.fillText("— 质心速度 v(t)", pad.l + pw - 96, pad.t + ph - 14);
+  }
+
+  // =========================================================================
+  // CHART 4: 4-Layer Inter-Limb Asymmetry Butterfly + Mahalanobis D_M^2 Gauge
+  // =========================================================================
+  function drawAsymmetryButterflyChart(canvasId, { diagnosis }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    const d = diagnosis.derived;
+    const gateA = diagnosis.gates.safety_mahalanobis;
+
+    const splitX = Math.round(w * 0.68);
+    const pad = { l: 112, r: 16, t: 28, b: 32 };
+    const bwArea = splitX - pad.l - 12;
+    const midX = pad.l + bwArea / 2;
+    const maxPct = 25;
+    const pxPerPct = (bwArea / 2) / maxPct;
+
+    const rows = [
+      { label: "1. CMJ 向心推进", val: d.cmj_asym_con ?? 0, desc: "双腿向上推离阶段左右冲量差" },
+      { label: "2. CMJ 离心制动", val: d.cmj_asym_ecc ?? 0, desc: "双腿下蹲急停阶段左右冲量差（易藏伤后代偿）" },
+      { label: "3. 30cm 落地缓冲", val: d.tts_asym ?? 0, desc: "30cm 跳箱着地峰值/冲量左右偏载" },
+      { label: "4. 单腿叉腰 DJ", val: d.ila_rsi_signed ?? d.ila_rsi_pct ?? 0, desc: "去摆臂单腿跌落跳 RSI 左右真实失衡" },
+    ];
+
+    const plotTop = pad.t;
+    const plotH = h - pad.t - pad.b;
+    const rowH = plotH / rows.length;
+
+    const fillZone = (p1, p2, col) => {
+      ctx.fillStyle = col;
+      ctx.fillRect(midX + p1 * pxPerPct, plotTop, (p2 - p1) * pxPerPct, plotH);
+      ctx.fillRect(midX - p2 * pxPerPct, plotTop, (p2 - p1) * pxPerPct, plotH);
+    };
+    fillZone(10, 15, alpha(t.amber, 0.11));
+    fillZone(15, maxPct, alpha(t.crimson, 0.12));
+
+    [-15, -10, 0, 10, 15].forEach((p) => {
+      ctx.strokeStyle = Math.abs(p) === 15 ? t.crimson : (Math.abs(p) === 10 ? t.amber : t.axis);
+      ctx.lineWidth = p === 0 ? 1.4 : 1;
+      ctx.setLineDash(p === 0 ? [] : [3, 3]);
+      ctx.beginPath(); ctx.moveTo(midX + p * pxPerPct, plotTop); ctx.lineTo(midX + p * pxPerPct, plotTop + plotH); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`; ctx.textAlign = "center";
+      ctx.fillText(p === 0 ? "0%" : `${p > 0 ? "+" : ""}${p}%`, midX + p * pxPerPct, plotTop + plotH + 12);
+    });
+
+    ctx.font = `600 10px ${t.sans}`; ctx.fillStyle = t.muted;
+    ctx.textAlign = "left"; ctx.fillText("← 右侧偏高 (R)", pad.l, plotTop - 10);
+    ctx.textAlign = "right"; ctx.fillText("左侧偏高 (L) →", pad.l + bwArea, plotTop - 10);
+
+    rows.forEach((row, idx) => {
+      const cy = plotTop + idx * rowH + rowH / 2;
+      const barH = Math.min(22, rowH * 0.46);
+      const clamped = Math.max(-maxPct, Math.min(maxPct, row.val));
+      const absV = Math.abs(row.val);
+      const col = absV > 15 ? t.crimson : (absV > 10 ? t.amber : t.teal);
+
+      ctx.fillStyle = t.ink; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+      ctx.fillText(row.label, pad.l - 10, cy);
+
+      const bx = clamped >= 0 ? midX : midX + clamped * pxPerPct;
+      const bw = Math.max(3, Math.abs(clamped) * pxPerPct);
+      ctx.fillStyle = alpha(col, 0.85);
+      ctx.fillRect(bx, cy - barH / 2, bw, barH);
+
+      ctx.fillStyle = col; ctx.font = `700 10.5px ${t.mono}`;
+      ctx.textAlign = clamped >= 0 ? "left" : "right";
+      ctx.fillText(`${absV.toFixed(1)}%`, clamped >= 0 ? bx + bw + 4 : bx - 4, cy);
+
+      hits.push({
+        type: "rect", x: pad.l, y: cy - rowH / 2, w: bwArea, h: rowH,
+        html: `<b>${row.label}</b><br>实测不对称度: <b>${absV.toFixed(1)}%</b> (${row.val >= 0 ? "左偏强" : "右偏强"})<br>${row.desc}`,
+      });
+    });
+
+    // Right Panel: Mahalanobis D_M^2 Chi-Square Gauge
+    const gx = splitX + 10;
+    const gw = w - gx - 12;
+    ctx.strokeStyle = t.grid;
+    ctx.beginPath(); ctx.moveTo(splitX, 16); ctx.lineTo(splitX, h - 16); ctx.stroke();
+
+    ctx.fillStyle = t.ink; ctx.font = `700 11.5px ${t.sans}`; ctx.textAlign = "center";
+    ctx.fillText("马氏距离风控仪", gx + gw / 2, 24);
+    ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`;
+    ctx.fillText("4D χ²(df=4) 联合分布", gx + gw / 2, 39);
+
+    const cx = gx + gw / 2;
+    const cyGauge = h * 0.56;
+    const rad = Math.min(gw * 0.42, h * 0.28);
+    const maxDm2 = 24.0;
+    const valDm2 = Math.min(maxDm2, gateA.d_m2);
+    const ang = (v) => Math.PI + (v / maxDm2) * Math.PI;
+    const drawArc = (a1, a2, col) => {
+      ctx.beginPath(); ctx.arc(cx, cyGauge, rad, a1, a2);
+      ctx.strokeStyle = col; ctx.lineWidth = 11; ctx.stroke();
+    };
+    drawArc(ang(0), ang(9.49), alpha(t.teal, 0.35));
+    drawArc(ang(9.49), ang(13.28), alpha(t.amber, 0.45));
+    drawArc(ang(13.28), ang(maxDm2), alpha(t.crimson, 0.45));
+
+    const nAng = ang(valDm2);
+    const needleCol = gateA.d_m2 > 13.28 ? t.crimson : (gateA.d_m2 > 9.49 ? t.amber : t.teal);
+    ctx.beginPath(); ctx.moveTo(cx, cyGauge);
+    ctx.lineTo(cx + (rad - 2) * Math.cos(nAng), cyGauge + (rad - 2) * Math.sin(nAng));
+    ctx.strokeStyle = needleCol; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cyGauge, 4.5, 0, Math.PI * 2); ctx.fillStyle = needleCol; ctx.fill();
+
+    ctx.fillStyle = needleCol; ctx.font = `700 18px ${t.mono}`; ctx.textAlign = "center";
+    ctx.fillText(`D²=${gateA.d_m2.toFixed(1)}`, cx, cyGauge + 26);
+    ctx.fillStyle = t.muted; ctx.font = `10.5px ${t.mono}`;
+    ctx.fillText(`红线 13.28 | p=${gateA.p_value}`, cx, cyGauge + 44);
+    ctx.fillStyle = gateA.veto ? t.crimson : t.teal; ctx.font = `700 11px ${t.sans}`;
+    ctx.fillText(gateA.mahalanobis_only_hidden ? "捕获隐性联合代偿!" : (gateA.veto ? "P0 熔断已锁" : "联合分布正常"), cx, cyGauge + 62);
+  }
+
+  // =========================================================================
+  // CHART 5 (DEDICATED): Multi-Box Height DJ Optimal Curve (20/30/45/60cm)
+  // =========================================================================
+  function drawDjBoxCurveChart(canvasId, { diagnosis }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    const bc = diagnosis.box_curve;
+    if (!bc || !bc.available) {
+      drawEmptyNotice(ctx, w, h, t, "未录入 30cm 跌落跳数据");
+      return;
+    }
+
+    const pad = { l: 50, r: 52, t: 28, b: 40 };
+    const pw = w - pad.l - pad.r;
+    const ph = h - pad.t - pad.b;
+    const pts = bc.points;
+    const sx = (i) => pad.l + ((i + 0.5) / pts.length) * pw;
+    const syRsi = (v) => pad.t + ph - ((Math.max(0.8, Math.min(3.5, v)) - 0.8) / 2.7) * ph;
+    const syCt = (ms) => pad.t + ph - ((Math.max(110, Math.min(320, ms)) - 110) / 210) * ph;
+
+    // Grid
+    ctx.strokeStyle = t.grid; ctx.lineWidth = 1;
+    [1.2, 1.8, 2.4, 3.0].forEach((v) => {
+      ctx.beginPath(); ctx.moveTo(pad.l, syRsi(v)); ctx.lineTo(pad.l + pw, syRsi(v)); ctx.stroke();
+    });
+
+    // CT > 250ms Overload Shading
+    const y250 = syCt(250);
+    ctx.fillStyle = alpha(t.crimson, 0.08);
+    ctx.fillRect(pad.l, pad.t, pw, Math.max(0, y250 - pad.t));
+    ctx.strokeStyle = t.crimson; ctx.lineWidth = 1.4; ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(pad.l, y250); ctx.lineTo(pad.l + pw, y250); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = t.crimson; ctx.font = `600 10px ${t.mono}`; ctx.textAlign = "right";
+    ctx.fillText("CT = 250ms 快速SSC红线", pad.l + pw - 6, y250 - 5);
+
+    // RSI Vertical Bars (background)
+    const barW = Math.min(44, (pw / pts.length) * 0.42);
+    pts.forEach((p, i) => {
+      const x = sx(i);
+      const yr = syRsi(p.rsi);
+      const isOpt = p.box_cm === bc.optimal_box_cm;
+      ctx.fillStyle = isOpt ? alpha(t.teal, 0.24) : alpha(t.cobalt, 0.14);
+      ctx.fillRect(x - barW / 2, yr, barW, pad.t + ph - yr);
+      if (isOpt) {
+        ctx.strokeStyle = t.teal; ctx.lineWidth = 1.5;
+        ctx.strokeRect(x - barW / 2, yr, barW, pad.t + ph - yr);
+      }
+    });
+
+    // RSI Curve (cobalt) & CT Curve (amber dashed)
+    ctx.strokeStyle = t.cobalt; ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    pts.forEach((p, i) => (i === 0 ? ctx.moveTo(sx(i), syRsi(p.rsi)) : ctx.lineTo(sx(i), syRsi(p.rsi))));
+    ctx.stroke();
+
+    ctx.strokeStyle = t.amber; ctx.lineWidth = 2.0; ctx.setLineDash([5, 3]);
+    ctx.beginPath();
+    pts.forEach((p, i) => (i === 0 ? ctx.moveTo(sx(i), syCt(p.ct_ms)) : ctx.lineTo(sx(i), syCt(p.ct_ms))));
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    pts.forEach((p, i) => {
+      const x = sx(i), yr = syRsi(p.rsi), yc = syCt(p.ct_ms);
+      const isOpt = p.box_cm === bc.optimal_box_cm;
+      ctx.beginPath(); ctx.arc(x, yr, isOpt ? 7 : 5, 0, Math.PI * 2);
+      ctx.fillStyle = isOpt ? t.teal : t.cobalt; ctx.fill();
+      ctx.strokeStyle = t.bg; ctx.lineWidth = 1.5; ctx.stroke();
+
+      ctx.beginPath(); ctx.arc(x, yc, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = p.ct_ms > 250 ? t.crimson : t.amber; ctx.fill();
+
+      // Data labels
+      ctx.fillStyle = isOpt ? t.teal : t.cobalt; ctx.font = `700 10.5px ${t.mono}`; ctx.textAlign = "center";
+      ctx.fillText(isOpt ? `★ ${p.rsi}` : `${p.rsi}`, x, yr - 12);
+      ctx.fillStyle = p.ct_ms > 250 ? t.crimson : t.amber; ctx.font = `10px ${t.mono}`;
+      ctx.fillText(`${p.ct_ms}ms`, x, yc + 14);
+
+      ctx.fillStyle = t.ink; ctx.font = `600 11px ${t.mono}`;
+      ctx.fillText(`${p.box_cm} cm`, x, pad.t + ph + 14);
+
+      hits.push({
+        type: "rect", x: x - barW, y: pad.t, w: barW * 2, h: ph,
+        html: `<b>${p.box_cm} cm 跌落跳${isOpt ? " ★ 最优锁定箱高" : ""}</b><br>RSI_FT: <b>${p.rsi}</b> · 触地 CT: <b>${p.ct_ms} ms</b><br>${p.ct_ms > 250 ? "⚠ 触地超 250ms，已退化为慢速 SSC" : "✓ 处于快速 SSC 窗口"}${p.estimated ? "<br><i>(基于 30/45cm 实测力学外推)</i>" : ""}`,
+      });
+    });
+
+    // Dual Axes
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph);
+    ctx.moveTo(pad.l + pw, pad.t); ctx.lineTo(pad.l + pw, pad.t + ph);
+    ctx.stroke();
+
+    ctx.fillStyle = t.cobalt; ctx.font = `10.5px ${t.mono}`; ctx.textAlign = "right";
+    [1.2, 1.8, 2.4, 3.0].forEach((v) => ctx.fillText(v.toFixed(1), pad.l - 6, syRsi(v) + 3));
+    ctx.fillStyle = t.amber; ctx.textAlign = "left";
+    [140, 190, 250, 300].forEach((v) => ctx.fillText(`${v}ms`, pad.l + pw + 5, syCt(v) + 3));
+
+    ctx.font = `600 10.5px ${t.sans}`; ctx.textAlign = "left";
+    ctx.fillStyle = t.cobalt; ctx.fillText("■/— RSI_FT (左轴)", pad.l + 6, 15);
+    ctx.fillStyle = t.amber; ctx.fillText("-- 触地时间 CT (右轴)", pad.l + 125, 15);
+    ctx.fillStyle = t.teal; ctx.fillText(`★ 最优箱高=${bc.optimal_box_cm}cm`, pad.l + 265, 15);
+  }
+
+  // =========================================================================
+  // CHART 6 (DEDICATED): 30cm Tri-State Phase Space (TTS <-> DJ30 <-> DJ45 <-> SL-DJ)
+  // =========================================================================
+  function drawTriStatePhaseChart(canvasId, { diagnosis }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    const ts = diagnosis.tri_state;
+    if (!ts || !ts.points || !ts.points.length) {
+      drawEmptyNotice(ctx, w, h, t, "无 30cm 同高三态数据");
+      return;
+    }
+
+    const pad = { l: 54, r: 22, t: 26, b: 40 };
+    const pw = w - pad.l - pad.r;
+    const ph = h - pad.t - pad.b;
+    const ctMin = 130, ctMax = 350;
+    const kMin = 0.05, kMax = 0.95;
+    const sx = (ct) => pad.l + ((Math.min(ctMax, Math.max(ctMin, ct)) - ctMin) / (ctMax - ctMin)) * pw;
+    const sy = (k) => pad.t + ph - ((Math.min(kMax, Math.max(kMin, k)) - kMin) / (kMax - kMin)) * ph;
+
+    // Grid
+    ctx.strokeStyle = t.grid; ctx.lineWidth = 1;
+    [150, 200, 250, 300].forEach((v) => {
+      ctx.beginPath(); ctx.moveTo(sx(v), pad.t); ctx.lineTo(sx(v), pad.t + ph); ctx.stroke();
+    });
+    [0.2, 0.4, 0.6, 0.8].forEach((v) => {
+      ctx.beginPath(); ctx.moveTo(pad.l, sy(v)); ctx.lineTo(pad.l + pw, sy(v)); ctx.stroke();
+    });
+
+    // Quadrant Zones
+    ctx.fillStyle = alpha(t.teal, 0.08);
+    ctx.fillRect(pad.l, pad.t, sx(210) - pad.l, sy(0.45) - pad.t);
+    ctx.fillStyle = alpha(t.crimson, 0.07);
+    ctx.fillRect(sx(250), sy(0.45), pad.l + pw - sx(250), pad.t + ph - sy(0.45));
+
+    ctx.strokeStyle = alpha(t.crimson, 0.45); ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(sx(250), pad.t); ctx.lineTo(sx(250), pad.t + ph); ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.font = `600 10px ${t.sans}`;
+    ctx.fillStyle = t.teal; ctx.textAlign = "left";
+    ctx.fillText("精英快速刚度区 (CT<210ms · 高刚度)", pad.l + 8, pad.t + 14);
+    ctx.fillStyle = t.crimson; ctx.textAlign = "right";
+    ctx.fillText("触地膨胀 / 刚度坍塌区 (CT>250ms)", pad.l + pw - 8, pad.t + ph - 8);
+
+    const pMap = {};
+    ts.points.forEach((p) => { pMap[p.id] = p; });
+
+    // Directional transition vectors: DJ30 -> DJ45 (Impact Yield/Gain) & DJ30 -> SL_L / SL_R (Unilateral Drop)
+    if (pMap.DJ30 && pMap.DJ45) {
+      const col = (diagnosis.derived.gamma_dj || 1) < 0.90 ? t.crimson : t.teal;
+      drawArrow(ctx, sx(pMap.DJ30.ct_ms), sy(pMap.DJ30.stiffness_kn_kg), sx(pMap.DJ45.ct_ms), sy(pMap.DJ45.stiffness_kn_kg), col, 2.2);
+    }
+    if (pMap.DJ30 && pMap.SL_L) {
+      drawArrow(ctx, sx(pMap.DJ30.ct_ms), sy(pMap.DJ30.stiffness_kn_kg), sx(pMap.SL_L.ct_ms), sy(pMap.SL_L.stiffness_kn_kg), alpha(t.sky, 0.65), 1.5);
+    }
+    if (pMap.DJ30 && pMap.SL_R) {
+      drawArrow(ctx, sx(pMap.DJ30.ct_ms), sy(pMap.DJ30.stiffness_kn_kg), sx(pMap.SL_R.ct_ms), sy(pMap.SL_R.stiffness_kn_kg), alpha(t.crimson, 0.65), 1.5);
+    }
+
+    const styleMap = {
+      DJ30: { col: t.cobalt, tag: "30cm 双腿DJ" },
+      DJ45: { col: t.teal, tag: "45cm 高箱DJ" },
+      SL_L: { col: t.sky, tag: "左腿叉腰DJ" },
+      SL_R: { col: t.crimson, tag: "右腿叉腰DJ" },
+      TTS30: { col: t.amber, tag: "30cm 刹停TTS" },
+    };
+    ts.points.forEach((p) => {
+      if (p.stiffness_kn_kg == null) return;
+      const x = sx(p.ct_ms), y = sy(p.stiffness_kn_kg);
+      const st = styleMap[p.id] || { col: t.slate, tag: p.id };
+      ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2);
+      ctx.fillStyle = st.col; ctx.fill();
+      ctx.strokeStyle = t.bg; ctx.lineWidth = 1.8; ctx.stroke();
+
+      ctx.fillStyle = t.ink; ctx.font = `600 10.5px ${t.sans}`; ctx.textAlign = "left";
+      ctx.fillText(st.tag, x + 10, y + 3);
+      hits.push({
+        x, y, r: 10,
+        html: `<b>${p.label}</b><br>${p.raw_tts_ms ? `30cm 落地稳定 TTS: <b>${p.raw_tts_ms} ms</b>` : `触地时间 CT: <b>${p.ct_ms} ms</b> · RSI: <b>${p.rsi}</b>`}<br>归一化有效刚度/缓冲指数: <b>${p.stiffness_kn_kg} kN/m/kg</b>`,
+      });
+    });
+
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph); ctx.stroke();
+    ctx.fillStyle = t.muted; ctx.font = `10.5px ${t.mono}`; ctx.textAlign = "center";
+    [150, 200, 250, 300, 350].forEach((v) => ctx.fillText(`${v}ms`, sx(v), pad.t + ph + 14));
+    ctx.textAlign = "right";
+    [0.2, 0.4, 0.6, 0.8].forEach((v) => ctx.fillText(v.toFixed(1), pad.l - 6, sy(v) + 3));
+
+    ctx.fillStyle = t.ink2; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "center";
+    ctx.fillText("触地耗时 CT / 等效缓冲时窗 (ms)", pad.l + pw / 2, h - 10);
+    ctx.save(); ctx.translate(14, pad.t + ph / 2); ctx.rotate(-Math.PI / 2);
+    ctx.fillText("归一化垂直刚度 (kN/m/kg)", 0, 0); ctx.restore();
+  }
+
+  // =========================================================================
+  // CHART 7 (DEDICATED): 10-Hop Akimbo Stiffness-CT Phase Drift Trajectory
+  // =========================================================================
+  function drawHop10PhaseDriftChart(canvasId, { diagnosis }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    const h10 = diagnosis.hop10_detail;
+    if (!h10 || !h10.available || !h10.hops.length) {
+      drawEmptyNotice(ctx, w, h, t, "L2 降级模式未录入十连跳（叉腰）序列");
+      return;
+    }
+
+    const valid = h10.hops.filter((x) => !x.excluded_hop1);
+    const pad = { l: 54, r: 22, t: 26, b: 40 };
+    const pw = w - pad.l - pad.r;
+    const ph = h - pad.t - pad.b;
+
+    const cts = valid.map((p) => p.ct_ms);
+    const ks = valid.map((p) => p.k_kn_m_kg);
+    const ctMin = Math.min(140, Math.floor((Math.min(...cts) - 12) / 10) * 10);
+    const ctMax = Math.max(255, Math.ceil((Math.max(...cts) + 18) / 10) * 10);
+    const kMin = Math.max(0.15, Math.min(...ks) - 0.08);
+    const kMax = Math.max(0.85, Math.max(...ks) + 0.08);
+    const sx = (v) => pad.l + ((v - ctMin) / (ctMax - ctMin)) * pw;
+    const sy = (v) => pad.t + ph - ((v - kMin) / (kMax - kMin)) * ph;
+
+    // Grid
+    ctx.strokeStyle = t.grid; ctx.lineWidth = 1;
+    for (let c = ctMin; c <= ctMax; c += 25) {
+      ctx.beginPath(); ctx.moveTo(sx(c), pad.t); ctx.lineTo(sx(c), pad.t + ph); ctx.stroke();
+    }
+    for (let i = 0; i <= 4; i++) {
+      const kv = kMin + (i / 4) * (kMax - kMin);
+      ctx.beginPath(); ctx.moveTo(pad.l, sy(kv)); ctx.lineTo(pad.l + pw, sy(kv)); ctx.stroke();
+    }
+
+    // Optimal Top-Left Tight Cluster Zone
+    ctx.fillStyle = alpha(t.teal, 0.09);
+    ctx.fillRect(pad.l, pad.t, pw * 0.44, ph * 0.44);
+    ctx.fillStyle = t.teal; ctx.font = `600 10px ${t.sans}`; ctx.textAlign = "left";
+    ctx.fillText("理想高刚度团聚区（短触地·稳刚度）", pad.l + 8, pad.t + 14);
+
+    // Drift arrows hop 2 -> 10
+    for (let i = 0; i < valid.length - 1; i++) {
+      const a = valid[i], b = valid[i + 1];
+      const frac = i / (valid.length - 1);
+      const col = frac > 0.6 && h10.sdi_10_pct > 18 ? t.crimson : (frac > 0.45 ? t.amber : t.cobalt);
+      drawArrow(ctx, sx(a.ct_ms), sy(a.k_kn_m_kg), sx(b.ct_ms), sy(b.k_kn_m_kg), col, 2.2);
+    }
+
+    valid.forEach((p) => {
+      const x = sx(p.ct_ms), y = sy(p.k_kn_m_kg);
+      const isK = p.hop === h10.inflection_k;
+      if (isK) {
+        ctx.beginPath(); ctx.arc(x, y, 12, 0, Math.PI * 2);
+        ctx.strokeStyle = t.crimson; ctx.lineWidth = 2; ctx.setLineDash([3, 2]); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.beginPath(); ctx.arc(x, y, isK ? 7 : 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = isK ? t.crimson : (p.hop <= 4 ? t.cobalt : (h10.sdi_10_pct > 18 ? t.amber : t.teal));
+      ctx.fill();
+      ctx.fillStyle = "#ffffff"; ctx.font = `700 9px ${t.mono}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(String(p.hop), x, y);
+
+      if (isK) {
+        ctx.fillStyle = t.crimson; ctx.font = `700 10.5px ${t.sans}`; ctx.textAlign = "left";
+        ctx.fillText(`崩盘拐点 k=${p.hop} (截断→${Math.max(4, p.hop - 1)}次簇)`, x + 14, y - 8);
+      }
+      hits.push({
+        x, y, r: 10,
+        html: `<b>第 ${p.hop} 跳（叉腰去摆臂）</b>${isK ? " ⚠ 刚度崩盘拐点" : ""}<br>触地 CT: <b>${p.ct_ms} ms</b> · 腾空 FT: ${p.ft_ms} ms<br>垂直刚度: <b>${p.k_kn_m_kg} kN/m/kg</b> (${p.k_rel} BW/m)`,
+      });
+    });
+
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph); ctx.stroke();
+    ctx.fillStyle = t.muted; ctx.font = `10.5px ${t.mono}`; ctx.textAlign = "center"; ctx.textBaseline = "top";
+    for (let c = ctMin; c <= ctMax; c += 25) ctx.fillText(`${c}`, sx(c), pad.t + ph + 6);
+    ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    for (let i = 0; i <= 4; i++) {
+      const kv = kMin + (i / 4) * (kMax - kMin);
+      ctx.fillText(kv.toFixed(2), pad.l - 6, sy(kv));
+    }
+
+    ctx.fillStyle = t.ink2; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "center";
+    ctx.fillText("单跳触地时间 Tc (ms) — 向右下方漂移=刚度雪崩", pad.l + pw / 2, h - 10);
+    ctx.save(); ctx.translate(14, pad.t + ph / 2); ctx.rotate(-Math.PI / 2);
+    ctx.fillText("垂直下肢刚度 K (kN/m/kg)", 0, 0); ctx.restore();
+  }
+
+  // =========================================================================
+  // CHART 8 (DEDICATED): 10-Hop RSI Envelope, Early vs Late Bands & Decay Slope
+  // =========================================================================
+  function drawHop10DecayChart(canvasId, { diagnosis }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    const h10 = diagnosis.hop10_detail;
+    if (!h10 || !h10.available || !h10.hops.length) {
+      drawEmptyNotice(ctx, w, h, t, "L2 降级模式未录入十连跳（叉腰）序列");
+      return;
+    }
+
+    const pad = { l: 48, r: 48, t: 28, b: 38 };
+    const pw = w - pad.l - pad.r;
+    const ph = h - pad.t - pad.b;
+    const hops = h10.hops;
+    const rsis = hops.map((p) => p.rsi);
+    const rMin = Math.max(0.8, Math.floor((Math.min(...rsis) - 0.3) * 2) / 2);
+    const rMax = Math.max(3.2, Math.ceil((Math.max(...rsis) + 0.3) * 2) / 2);
+    const sx = (hop) => pad.l + ((hop - 0.5) / 10) * pw;
+    const syR = (v) => pad.t + ph - ((v - rMin) / (rMax - rMin)) * ph;
+    const syC = (ms) => pad.t + ph - ((Math.max(130, Math.min(280, ms)) - 130) / 150) * ph;
+
+    // Early (Hops 2-4) & Late (Hops 8-10) comparison shading
+    ctx.fillStyle = alpha(t.cobalt, 0.06);
+    ctx.fillRect(sx(1.5), pad.t, sx(4.5) - sx(1.5), ph);
+    ctx.fillStyle = alpha(h10.sdi_10_pct > 18 ? t.crimson : t.teal, 0.07);
+    ctx.fillRect(sx(7.5), pad.t, sx(10.5) - sx(7.5), ph);
+
+    ctx.font = `600 10px ${t.sans}`; ctx.textAlign = "center";
+    ctx.fillStyle = t.cobalt; ctx.fillText("前3跳均值窗 (2-4)", (sx(2) + sx(4)) / 2, pad.t + 12);
+    ctx.fillStyle = h10.sdi_10_pct > 18 ? t.crimson : t.teal;
+    ctx.fillText("末3跳维持窗 (8-10)", (sx(8) + sx(10)) / 2, pad.t + 12);
+
+    const barW = Math.min(26, (pw / 10) * 0.56);
+    hops.forEach((p) => {
+      const x = sx(p.hop), y = syR(p.rsi);
+      const col = p.excluded_hop1
+        ? alpha(t.slate, 0.35)
+        : (p.hop === h10.inflection_k ? t.crimson : alpha(t.cobalt, 0.72));
+      ctx.fillStyle = col;
+      ctx.fillRect(x - barW / 2, y, barW, pad.t + ph - y);
+
+      ctx.fillStyle = t.ink2; ctx.font = `9.5px ${t.mono}`; ctx.textAlign = "center";
+      ctx.fillText(p.rsi.toFixed(2), x, y - 5);
+      ctx.fillStyle = t.muted;
+      ctx.fillText(p.excluded_hop1 ? "1*" : String(p.hop), x, pad.t + ph + 13);
+
+      hits.push({
+        type: "rect", x: x - barW / 2 - 4, y: pad.t, w: barW + 8, h: ph,
+        html: `<b>第 ${p.hop} 跳${p.excluded_hop1 ? "（启动跳·剔除）" : ""}</b><br>RSI: <b>${p.rsi}</b> · CT: <b>${p.ct_ms} ms</b><br>跳高: ${p.h_cm} cm · 刚度: ${p.k_rel} BW/m`,
+      });
+    });
+
+    // Regression slope line (hops 2..10)
+    const y2 = h10.intercept_rsi + h10.slope_rsi * 2;
+    const y10 = h10.intercept_rsi + h10.slope_rsi * 10;
+    ctx.strokeStyle = h10.sdi_10_pct > 18 ? t.crimson : t.teal;
+    ctx.lineWidth = 2.2; ctx.setLineDash([6, 3]);
+    ctx.beginPath(); ctx.moveTo(sx(2), syR(y2)); ctx.lineTo(sx(10), syR(y10)); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // CT drift curve on right axis
+    ctx.strokeStyle = t.amber; ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    hops.filter((p) => !p.excluded_hop1).forEach((p, idx) => {
+      if (idx === 0) ctx.moveTo(sx(p.hop), syC(p.ct_ms)); else ctx.lineTo(sx(p.hop), syC(p.ct_ms));
+    });
+    ctx.stroke();
+
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph);
+    ctx.moveTo(pad.l + pw, pad.t); ctx.lineTo(pad.l + pw, pad.t + ph);
+    ctx.stroke();
+
+    ctx.fillStyle = t.cobalt; ctx.font = `10px ${t.mono}`; ctx.textAlign = "right";
+    for (let i = 0; i <= 4; i++) {
+      const rv = rMin + (i / 4) * (rMax - rMin);
+      ctx.fillText(rv.toFixed(1), pad.l - 5, syR(rv) + 3);
+    }
+    ctx.fillStyle = t.amber; ctx.textAlign = "left";
+    [150, 200, 250].forEach((c) => ctx.fillText(`${c}ms`, pad.l + pw + 4, syC(c) + 3));
+
+    ctx.fillStyle = t.ink2; ctx.font = `600 10.5px ${t.mono}`; ctx.textAlign = "center";
+    ctx.fillText(`RSI 10/5=${h10.rsi_10_5} · RFI₁₀=${h10.rfi_10_pct}% · SDI₁₀=${h10.sdi_10_pct}% · 斜率 k=${h10.slope_rsi}`, pad.l + pw / 2, h - 10);
+  }
+
+  // =========================================================================
+  // CHART 9 (NEW DEDICATED): Slow-SSC Strategy Quadrant (EUR vs CMJ TTT)
+  // =========================================================================
+  function drawSlowSscMatrixChart(canvasId, { diagnosis, squadPoints, activeAthleteId }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    const d = diagnosis.derived;
+    if (d.eur == null || d.cmj_ttt_ms == null) {
+      drawEmptyNotice(ctx, w, h, t, "未同时录入 CMJ 与 SJ 数据");
+      return;
+    }
+
+    const pad = { l: 52, r: 22, t: 26, b: 40 };
+    const pw = w - pad.l - pad.r;
+    const ph = h - pad.t - pad.b;
+    const xMin = 620, xMax = 960;
+    const yMin = 0.98, yMax = 1.38;
+    const sx = (ms) => pad.l + ((Math.min(xMax, Math.max(xMin, ms)) - xMin) / (xMax - xMin)) * pw;
+    const sy = (eur) => pad.t + ph - ((Math.min(yMax, Math.max(yMin, eur)) - yMin) / (yMax - yMin)) * ph;
+
+    // Grid
+    ctx.strokeStyle = t.grid; ctx.lineWidth = 1;
+    [650, 700, 750, 800, 850, 900, 950].forEach((v) => {
+      ctx.beginPath(); ctx.moveTo(sx(v), pad.t); ctx.lineTo(sx(v), pad.t + ph); ctx.stroke();
+    });
+    [1.05, 1.10, 1.15, 1.20, 1.25, 1.30].forEach((v) => {
+      ctx.beginPath(); ctx.moveTo(pad.l, sy(v)); ctx.lineTo(pad.l + pw, sy(v)); ctx.stroke();
+    });
+
+    // Golden Slow-SSC Corridor (EUR 1.10-1.22, TTT <= 800ms)
+    ctx.fillStyle = alpha(t.teal, 0.10);
+    ctx.fillRect(pad.l, sy(1.22), sx(800) - pad.l, sy(1.10) - sy(1.22));
+    // Dead-stop concentric deficit zone (EUR > 1.28)
+    ctx.fillStyle = alpha(t.crimson, 0.08);
+    ctx.fillRect(pad.l, pad.t, pw, sy(1.28) - pad.t);
+    // Slow-frog sluggish zone (TTT > 820ms)
+    ctx.fillStyle = alpha(t.amber, 0.08);
+    ctx.fillRect(sx(820), pad.t, pad.l + pw - sx(820), ph);
+
+    ctx.strokeStyle = t.amber; ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(sx(820), pad.t); ctx.lineTo(sx(820), pad.t + ph); ctx.stroke();
+    ctx.strokeStyle = t.crimson;
+    ctx.beginPath(); ctx.moveTo(pad.l, sy(1.28)); ctx.lineTo(pad.l + pw, sy(1.28)); ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.font = `600 10px ${t.sans}`;
+    ctx.fillStyle = t.crimson; ctx.textAlign = "left";
+    ctx.fillText("EUR > 1.28 · 死点启动滞后 (需安德森蹲/停顿SJ)", pad.l + 8, pad.t + 14);
+    ctx.fillStyle = t.teal;
+    ctx.fillText("黄金高效弹性区 (快起跳 · 均衡EUR)", pad.l + 8, sy(1.16));
+    ctx.fillStyle = t.amber; ctx.textAlign = "right";
+    ctx.fillText("TTT > 820ms · 慢蓄能拖沓区", pad.l + pw - 6, pad.t + ph - 8);
+    ctx.fillStyle = t.sky; ctx.textAlign = "left";
+    ctx.fillText("EUR < 1.10 · 刚性袋鼠 / 蓄能偏浅", pad.l + 8, pad.t + ph - 8);
+
+    // Squad points
+    (squadPoints || []).forEach((pt) => {
+      if (pt.athlete_id === activeAthleteId || pt.eur == null || pt.cmj_ttt_ms == null) return;
+      const x = sx(pt.cmj_ttt_ms), y = sy(pt.eur);
+      ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2);
+      ctx.fillStyle = alpha(t.slate, 0.35); ctx.fill();
+      ctx.strokeStyle = alpha(t.slate, 0.8); ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.fillStyle = t.muted; ctx.font = `9.5px ${t.mono}`; ctx.textAlign = "center";
+      ctx.fillText(pt.jersey || pt.name.slice(0, 2), x, y - 9);
+      hits.push({
+        x, y, r: 8,
+        html: `<b>${pt.name}</b><br>EUR: ${pt.eur} · TTT: ${pt.cmj_ttt_ms}ms · RSImod: ${pt.rsi_mod}`,
+      });
+    });
+
+    // Active athlete point (bubble radius reflects RSImod)
+    const ax = sx(d.cmj_ttt_ms), ay = sy(d.eur);
+    const ar = Math.max(8, Math.min(15, (d.rsi_mod || 0.55) * 20));
+    ctx.beginPath(); ctx.arc(ax, ay, ar, 0, Math.PI * 2);
+    ctx.fillStyle = alpha(t.cobalt, 0.88); ctx.fill();
+    ctx.strokeStyle = t.bg; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = "#ffffff"; ctx.font = `700 9.5px ${t.mono}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(d.rsi_mod ? d.rsi_mod.toFixed(2) : "-", ax, ay);
+
+    hits.push({
+      x: ax, y: ay, r: ar + 4,
+      html: `<b>当前运动员慢速 SSC 策略</b><br>CMJ/SJ (EUR): <b>${d.eur}</b> (${d.cmj_h_cm}cm / ${d.sj_h_cm}cm)<br>起跳耗时 TTT: <b>${d.cmj_ttt_ms} ms</b><br>CMJ-RSImod: <b>${d.rsi_mod} m/s</b>`,
+    });
+
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph); ctx.stroke();
+    ctx.fillStyle = t.muted; ctx.font = `10.5px ${t.mono}`; ctx.textAlign = "center"; ctx.textBaseline = "top";
+    [650, 700, 750, 800, 850, 900, 950].forEach((v) => ctx.fillText(`${v}`, sx(v), pad.t + ph + 6));
+    ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    [1.00, 1.10, 1.20, 1.30].forEach((v) => ctx.fillText(v.toFixed(2), pad.l - 6, sy(v)));
+
+    ctx.fillStyle = t.ink2; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "center";
+    ctx.fillText("CMJ 起跳总耗时 TTT (ms) — 越靠左启动越敏捷", pad.l + pw / 2, h - 10);
+    ctx.save(); ctx.translate(14, pad.t + ph / 2); ctx.rotate(-Math.PI / 2);
+    ctx.fillText("离心利用率 EUR (CMJ / SJ)", 0, 0); ctx.restore();
+  }
+
+  // =========================================================================
+  // CHART 10 (NEW DEDICATED): Anterior-Posterior Chain (APR) × Bilateral Deficit (BLD/USR)
+  // =========================================================================
+  function drawChainBilateralChart(canvasId, { diagnosis }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    const d = diagnosis.derived;
+
+    const mid = Math.round(w * 0.52);
+    // --- Left: Barbell Relative Strength vs Benchmarks + APR Balance Bar ---
+    const padL = { l: 74, r: 18, t: 28, b: 64 };
+    const lw = mid - padL.l - padL.r;
+    const lh = h - padL.t - padL.b;
+
+    ctx.fillStyle = t.ink; ctx.font = `700 11px ${t.sans}`; ctx.textAlign = "left";
+    ctx.fillText("前后动力链相对力量与 APR 平衡", 12, 15);
+
+    const bars = [
+      { lbl: "深蹲 SQ", val: d.sq_rel, bench: 2.0, min: 1.6, max: 2.8, unit: "BW" },
+      { lbl: "硬拉 DL", val: d.dl_rel, bench: 2.3, min: 1.9, max: 2.8, unit: "BW" },
+      { lbl: "高翻 PC", val: d.pc_rel, bench: 1.4, min: 1.05, max: 2.8, unit: "BW" },
+    ];
+    const rH = lh / bars.length;
+    bars.forEach((b, i) => {
+      const cy = padL.t + i * rH + rH / 2;
+      ctx.fillStyle = t.ink2; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+      ctx.fillText(b.lbl, padL.l - 8, cy);
+
+      // Track & benchmark marker
+      ctx.fillStyle = alpha(t.slate, 0.08);
+      ctx.fillRect(padL.l, cy - 9, lw, 18);
+      const bxBench = padL.l + (b.bench / b.max) * lw;
+      ctx.strokeStyle = t.teal; ctx.lineWidth = 1.5; ctx.setLineDash([3, 2]);
+      ctx.beginPath(); ctx.moveTo(bxBench, cy - 13); ctx.lineTo(bxBench, cy + 13); ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (b.val != null) {
+        const bw = Math.min(lw, (b.val / b.max) * lw);
+        const col = b.val < b.min ? t.crimson : (b.val >= b.bench ? t.teal : t.cobalt);
+        ctx.fillStyle = alpha(col, 0.84);
+        ctx.fillRect(padL.l, cy - 8, bw, 16);
+        ctx.fillStyle = col; ctx.font = `700 10.5px ${t.mono}`; ctx.textAlign = "left";
+        ctx.fillText(`${b.val.toFixed(2)}`, padL.l + bw + 5, cy);
+        hits.push({
+          type: "rect", x: padL.l, y: cy - 12, w: lw, h: 24,
+          html: `<b>${b.lbl} 相对力量</b><br>实测: <b>${b.val.toFixed(2)} BW</b><br>竞技下限: ${b.min} BW · 精英标尺: ${b.bench} BW`,
+        });
+      }
+    });
+
+    // APR Gauge Bar at Bottom-Left (0.65 .. 1.05, golden 0.78..0.90)
+    const gy = h - 32;
+    const gx = 16, gw = mid - 32;
+    const mapApr = (v) => gx + ((Math.min(1.06, Math.max(0.64, v)) - 0.64) / 0.42) * gw;
+    ctx.fillStyle = alpha(t.slate, 0.12); ctx.fillRect(gx, gy - 5, gw, 10);
+    ctx.fillStyle = alpha(t.teal, 0.35); ctx.fillRect(mapApr(0.78), gy - 5, mapApr(0.90) - mapApr(0.78), 10);
+    ctx.fillStyle = t.muted; ctx.font = `9.5px ${t.sans}`;
+    ctx.textAlign = "left"; ctx.fillText("后强前弱(<0.74)", gx, gy + 16);
+    ctx.textAlign = "center"; ctx.fillText("APR均衡 0.78-0.90", mapApr(0.84), gy + 16);
+    ctx.textAlign = "right"; ctx.fillText("前强后弱(>0.93)", gx + gw, gy + 16);
+    if (d.apr != null) {
+      const px = mapApr(d.apr);
+      ctx.beginPath(); ctx.arc(px, gy, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = (d.apr > 0.93 || d.apr < 0.74) ? t.crimson : t.cobalt; ctx.fill();
+      ctx.fillStyle = t.ink; ctx.font = `700 10px ${t.mono}`; ctx.textAlign = "center";
+      ctx.fillText(`APR=${d.apr.toFixed(2)}`, px, gy - 12);
+    }
+
+    // Divider
+    ctx.strokeStyle = t.grid;
+    ctx.beginPath(); ctx.moveTo(mid, 14); ctx.lineTo(mid, h - 14); ctx.stroke();
+
+    // --- Right: Bilateral vs Unilateral Reaction & BLD/USR ---
+    const padR = { l: mid + 42, r: 16, t: 30, b: 48 };
+    const rw = w - padR.l - padR.r;
+    const rh = h - padR.t - padR.b;
+    ctx.fillStyle = t.ink; ctx.font = `700 11px ${t.sans}`; ctx.textAlign = "left";
+    ctx.fillText("双腿 vs 叉腰单腿 RSI & 双侧亏损", mid + 14, 15);
+
+    const itemsR = [
+      { lbl: "双腿 DJ30", val: d.dj30_rsi_ft, col: t.cobalt },
+      { lbl: "左腿单跳", val: d.sl_l_rsi, col: t.sky },
+      { lbl: "右腿单跳", val: d.sl_r_rsi, col: (d.ila_rsi_pct || 0) > 15 ? t.crimson : t.teal },
+      { lbl: "左+右和", val: (d.sl_l_rsi && d.sl_r_rsi) ? +(d.sl_l_rsi + d.sl_r_rsi).toFixed(2) : null, col: t.violet },
+    ];
+    const maxR = Math.max(3.5, ...itemsR.map((x) => x.val || 0)) * 1.12;
+    const bwR = Math.min(34, (rw / itemsR.length) * 0.56);
+
+    itemsR.forEach((it, i) => {
+      const cx = padR.l + ((i + 0.5) / itemsR.length) * rw;
+      if (it.val != null) {
+        const bh = (it.val / maxR) * rh;
+        const y = padR.t + rh - bh;
+        ctx.fillStyle = alpha(it.col, 0.85);
+        ctx.fillRect(cx - bwR / 2, y, bwR, bh);
+        ctx.fillStyle = it.col; ctx.font = `700 10px ${t.mono}`; ctx.textAlign = "center";
+        ctx.fillText(it.val.toFixed(2), cx, y - 6);
+        hits.push({
+          type: "rect", x: cx - bwR / 2, y, w: bwR, h: bh,
+          html: `<b>${it.lbl}</b><br>RSI: <b>${it.val.toFixed(2)}</b><br>USR保有率: ${d.usr ?? "-"} · 双侧赤字 BLD: ${d.bld_h_pct ?? "-"}%`,
+        });
+      }
+      ctx.fillStyle = t.muted; ctx.font = `10px ${t.sans}`; ctx.textAlign = "center";
+      ctx.fillText(it.lbl, cx, padR.t + rh + 13);
+    });
+
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(padR.l, padR.t); ctx.lineTo(padR.l, padR.t + rh); ctx.lineTo(padR.l + rw, padR.t + rh); ctx.stroke();
+    ctx.fillStyle = t.ink2; ctx.font = `600 10px ${t.mono}`; ctx.textAlign = "center";
+    ctx.fillText(`USR=${d.usr ?? "-"} (红线<0.45) | BLD_H=${d.bld_h_pct ?? "-"}%`, padR.l + rw / 2, h - 12);
+  }
+
+  // =========================================================================
+  // CHART 11: Normative Modified Z-Score Bullet Chart (Anti-Radar Replacement!)
+  // =========================================================================
+  function drawBulletZChart(canvasId, { diagnosis }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    const items = (diagnosis.z_profile && diagnosis.z_profile.items) || [];
+    if (!items.length) return;
+
+    const pad = { l: 148, r: 58, t: 26, b: 30 };
+    const pw = w - pad.l - pad.r;
+    const ph = h - pad.t - pad.b;
+    const rowH = ph / items.length;
+    const zMin = -3.0, zMax = 3.0;
+    const sx = (z) => pad.l + ((z - zMin) / (zMax - zMin)) * pw;
+
+    ctx.fillStyle = alpha(t.slate, 0.13);
+    ctx.fillRect(sx(-0.675), pad.t, sx(0.675) - sx(-0.675), ph);
+
+    [-2, -1, 0, 1, 2].forEach((zv) => {
+      ctx.strokeStyle = zv === 0 ? t.ink2 : t.grid;
+      ctx.lineWidth = zv === 0 ? 1.5 : 1;
+      ctx.beginPath(); ctx.moveTo(sx(zv), pad.t); ctx.lineTo(sx(zv), pad.t + ph); ctx.stroke();
+      ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`; ctx.textAlign = "center";
+      ctx.fillText(zv === 0 ? "常模中位(0)" : `${zv > 0 ? "+" : ""}${zv}σ`, sx(zv), pad.t + ph + 14);
+    });
+
+    ctx.fillStyle = t.muted; ctx.font = `10px ${t.sans}`; ctx.textAlign = "center";
+    ctx.fillText("灰带 = 同位置 25%–75% 分位区间 (IQR)", sx(0), 14);
+
+    items.forEach((it, idx) => {
+      const cy = pad.t + idx * rowH + rowH / 2;
+      const barH = Math.min(13, rowH * 0.52);
+
+      ctx.fillStyle = t.ink; ctx.font = `500 11px ${t.sans}`; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+      ctx.fillText(it.label, pad.l - 8, cy);
+
+      ctx.fillStyle = alpha(t.slate, 0.06);
+      ctx.fillRect(pad.l, cy - barH / 2, pw, barH);
+
+      if (it.z_score != null) {
+        const zc = Math.max(zMin, Math.min(zMax, it.z_score));
+        const col = zc < -1.0 ? t.crimson : (zc < -0.35 ? t.amber : (zc >= 0.65 ? t.teal : t.cobalt));
+        const x0 = sx(0), x1 = sx(zc);
+        ctx.fillStyle = alpha(col, 0.88);
+        ctx.fillRect(Math.min(x0, x1), cy - barH / 2, Math.max(2, Math.abs(x1 - x0)), barH);
+
+        ctx.fillStyle = col; ctx.font = `700 10.5px ${t.mono}`; ctx.textAlign = "left";
+        ctx.fillText(`${zc >= 0 ? "+" : ""}${zc.toFixed(2)}`, pad.l + pw + 6, cy);
+      } else {
+        ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`; ctx.textAlign = "left";
+        ctx.fillText("缺省", pad.l + pw + 6, cy);
+      }
+
+      hits.push({
+        type: "rect", x: 0, y: cy - rowH / 2, w, h: rowH,
+        html: `<b>${it.label}</b><br>实测值: <b>${it.value ?? "未测"} ${it.unit}</b><br>同位置常模中位: ${it.median} (IQR: ${it.p25}–${it.p75})<br>修正 Z-Score: <b>${it.z_score ?? "-"}</b>`,
+      });
+    });
+  }
+
+  // =========================================================================
+  // CHART 12 (NEW DEDICATED): Mass-Strength Exchange Curve (-3..+3kg) & Top-5 ROI Bars
+  // =========================================================================
+  function drawSensitivityChart(canvasId, { diagnosis }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    const sens = diagnosis.sensitivity;
+    if (!sens || !sens.mass_curve) return;
+
+    const splitY = Math.round(h * 0.48);
+    // Top half: Mass-Strength Exchange Curve (-3kg to +3kg)
+    const padT = { l: 50, r: 46, t: 24, b: 28 };
+    const pw = w - padT.l - padT.r;
+    const phT = splitY - padT.t - padT.b;
+    const mc = sens.mass_curve;
+    const sx = (i) => padT.l + (i / (mc.length - 1)) * pw;
+    const imtps = mc.map((c) => c.imtp_rel);
+    const iMin = Math.min(...imtps) - 0.15, iMax = Math.max(...imtps) + 0.15;
+    const syI = (v) => padT.t + phT - ((v - iMin) / Math.max(0.1, iMax - iMin)) * phT;
+
+    ctx.fillStyle = t.ink; ctx.font = `700 11px ${t.sans}`; ctx.textAlign = "left";
+    ctx.fillText("体重-力量汇率曲线（固定绝对力下体重 ±3kg 对相对产力的影响）", padT.l, 14);
+
+    // 4.5 BW line if in range
+    if (4.5 >= iMin && 4.5 <= iMax) {
+      ctx.strokeStyle = alpha(t.teal, 0.7); ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(padT.l, syI(4.5)); ctx.lineTo(padT.l + pw, syI(4.5)); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    ctx.strokeStyle = t.cobalt; ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    mc.forEach((c, i) => (i === 0 ? ctx.moveTo(sx(i), syI(c.imtp_rel)) : ctx.lineTo(sx(i), syI(c.imtp_rel))));
+    ctx.stroke();
+
+    mc.forEach((c, i) => {
+      const x = sx(i), y = syI(c.imtp_rel);
+      const isCur = i === 3;
+      ctx.beginPath(); ctx.arc(x, y, isCur ? 6 : 4, 0, Math.PI * 2);
+      ctx.fillStyle = isCur ? t.crimson : t.cobalt; ctx.fill();
+      ctx.fillStyle = t.muted; ctx.font = `9.5px ${t.mono}`; ctx.textAlign = "center";
+      const delta = i - 3;
+      ctx.fillText(`${delta > 0 ? "+" : ""}${delta}kg`, x, padT.t + phT + 12);
+      hits.push({
+        x, y, r: 8,
+        html: `<b>模拟体重 ${c.mass_kg} kg (${delta >= 0 ? "+" : ""}${delta}kg)</b><br>IMTP_rel: <b>${c.imtp_rel} BW</b><br>SQ_rel: <b>${c.sq_rel} BW</b> · K_rel: <b>${c.k_rel} BW/m</b>`,
+      });
+    });
+
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(padT.l, padT.t); ctx.lineTo(padT.l, padT.t + phT); ctx.lineTo(padT.l + pw, padT.t + phT); ctx.stroke();
+    ctx.fillStyle = t.muted; ctx.font = `9.5px ${t.mono}`; ctx.textAlign = "right";
+    ctx.fillText(iMax.toFixed(2), padT.l - 5, padT.t + 6);
+    ctx.fillText(iMin.toFixed(2), padT.l - 5, padT.t + phT);
+
+    // Bottom half: Top-5 Marginal ROI Horizontal Ranking Bars
+    const rois = sens.top5_roi || sens.top3_roi || [];
+    const topB = splitY + 24;
+    const phB = h - topB - 14;
+    const rowH = phB / Math.max(1, rois.length);
+    const barL = 175, barW = w - barL - 52;
+
+    ctx.fillStyle = t.ink; ctx.font = `700 11px ${t.sans}`; ctx.textAlign = "left";
+    ctx.fillText("偏导数边际收益 Top 靶点排位 (6 周训练投入产出比 ROI)", 12, splitY + 13);
+
+    rois.forEach((r, idx) => {
+      const cy = topB + idx * rowH + rowH / 2;
+      ctx.fillStyle = t.ink2; ctx.font = `500 10.5px ${t.sans}`; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+      const lbl = r.target.length > 15 ? r.target.slice(0, 15) + "…" : r.target;
+      ctx.fillText(`#${idx + 1} ${lbl}`, barL - 8, cy);
+
+      ctx.fillStyle = alpha(t.slate, 0.08);
+      ctx.fillRect(barL, cy - 7, barW, 14);
+      const col = idx === 0 ? t.crimson : (idx === 1 ? t.amber : t.cobalt);
+      const fillW = (Math.min(100, r.roi_score) / 100) * barW;
+      ctx.fillStyle = alpha(col, 0.85);
+      ctx.fillRect(barL, cy - 7, fillW, 14);
+
+      ctx.fillStyle = col; ctx.font = `700 10.5px ${t.mono}`; ctx.textAlign = "left";
+      ctx.fillText(r.roi_score.toFixed(1), barL + fillW + 6, cy);
+      hits.push({
+        type: "rect", x: 0, y: cy - rowH / 2, w, h: rowH,
+        html: `<b>#${idx + 1} ${r.target}</b> (${r.leverage_type})<br>ROI 敏感度: <b>${r.roi_score}/100</b><br>${r.metric}<br>${r.why}`,
+      });
+    });
+  }
+
+  // =========================================================================
+  // CHART 13 (NEW DEDICATED): Conjugate Bayesian True-Fatigue Posterior Density
+  // =========================================================================
+  function drawBayesianFatigueChart(canvasId, { diagnosis }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    const gateB = diagnosis.gates.bayesian_fatigue;
+    const rb = gateB && gateB.rsimod_bayes;
+    if (!rb || !rb.available) {
+      drawEmptyNotice(ctx, w, h, t, "历史追踪不足 2 次，尚无法构建个体 4 周贝叶斯滚动先验分布");
+      return;
+    }
+
+    const pad = { l: 48, r: 22, t: 28, b: 40 };
+    const pw = w - pad.l - pad.r;
+    const ph = h - pad.t - pad.b;
+
+    const mu0 = rb.mu0, s0 = rb.sigma0;
+    const cur = rb.cur, te = rb.te;
+    const swcLine = mu0 - rb.swc;
+    const varPost = 1.0 / (1.0 / (s0 * s0) + 1.0 / (te * te));
+    const muPost = rb.mu_post;
+    const sdPost = Math.sqrt(varPost);
+
+    const xMin = Math.min(mu0 - 3.2 * s0, cur - 2.6 * te, swcLine - 0.05);
+    const xMax = Math.max(mu0 + 3.0 * s0, cur + 2.6 * te);
+    const gauss = (x, m, s) => Math.exp(-0.5 * Math.pow((x - m) / s, 2)) / (s * Math.sqrt(2 * Math.PI));
+
+    const yMax = Math.max(gauss(mu0, mu0, s0), gauss(muPost, muPost, sdPost), gauss(cur, cur, te)) * 1.15;
+    const sx = (v) => pad.l + ((v - xMin) / (xMax - xMin)) * pw;
+    const sy = (v) => pad.t + ph - (v / yMax) * ph;
+
+    // Shaded Posterior True-Fatigue Tail Area (theta < mu0 - SWC)
+    ctx.beginPath();
+    ctx.moveTo(sx(xMin), sy(0));
+    const steps = 160;
+    for (let i = 0; i <= steps; i++) {
+      const xv = xMin + (i / steps) * (swcLine - xMin);
+      if (xv > swcLine) break;
+      ctx.lineTo(sx(xv), sy(gauss(xv, muPost, sdPost)));
+    }
+    ctx.lineTo(sx(swcLine), sy(0));
+    ctx.closePath();
+    ctx.fillStyle = alpha(gateB.triggered ? t.crimson : t.amber, 0.25);
+    ctx.fill();
+
+    // Plot Prior (slate dashed), Likelihood/TE (sky dotted), Posterior (cobalt solid)
+    const drawCurve = (m, s, col, lw, dash = []) => {
+      ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.setLineDash(dash);
+      ctx.beginPath();
+      for (let i = 0; i <= 160; i++) {
+        const xv = xMin + (i / 160) * (xMax - xMin);
+        const yv = gauss(xv, m, s);
+        if (i === 0) ctx.moveTo(sx(xv), sy(yv)); else ctx.lineTo(sx(xv), sy(yv));
+      }
+      ctx.stroke(); ctx.setLineDash([]);
+    };
+    drawCurve(mu0, s0, alpha(t.slate, 0.85), 1.6, [5, 4]);
+    drawCurve(cur, te, alpha(t.sky, 0.7), 1.4, [2, 3]);
+    drawCurve(muPost, sdPost, t.cobalt, 2.5);
+
+    // SWC Threshold Line
+    ctx.strokeStyle = t.crimson; ctx.lineWidth = 1.6; ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(sx(swcLine), pad.t); ctx.lineTo(sx(swcLine), pad.t + ph); ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = t.crimson; ctx.font = `700 10.5px ${t.mono}`; ctx.textAlign = "right";
+    ctx.fillText(`SWC 红线 (${swcLine.toFixed(3)})`, sx(swcLine) - 5, pad.t + 16);
+    ctx.fillText(`P(真疲劳)=${gateB.posterior_prob_pct}%`, sx(swcLine) - 5, pad.t + 32);
+
+    // Today observation pin
+    ctx.beginPath(); ctx.arc(sx(cur), sy(0) - 5, 5, 0, Math.PI * 2);
+    ctx.fillStyle = t.cobalt; ctx.fill();
+    hits.push({
+      x: sx(muPost), y: sy(gauss(muPost, muPost, sdPost) * 0.5), r: 30,
+      html: `<b>共轭正态贝叶斯后验诊断</b><br>4周先验均值 μ₀: ${mu0} (σ₀=${s0})<br>今日实测 RSImod: <b>${cur}</b> (测量噪声 TE=${te})<br>后验真值均值 μ_post: <b>${muPost}</b><br>真疲劳概率 P(θ < μ₀-SWC): <b>${gateB.posterior_prob_pct}%</b> (阈值 >85%)`,
+    });
+
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph); ctx.stroke();
+    ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`; ctx.textAlign = "center";
+    for (let i = 0; i <= 4; i++) {
+      const xv = xMin + (i / 4) * (xMax - xMin);
+      ctx.fillText(xv.toFixed(2), sx(xv), pad.t + ph + 14);
+    }
+
+    ctx.font = `600 10px ${t.sans}`; ctx.textAlign = "left";
+    ctx.fillStyle = t.slate; ctx.fillText("-- 4周先验 N(μ₀,σ₀²)", pad.l + 8, 15);
+    ctx.fillStyle = t.sky; ctx.fillText("·· 当日测量噪声 TE", pad.l + 135, 15);
+    ctx.fillStyle = t.cobalt; ctx.fillText("— 贝叶斯后验真值分布", pad.l + 255, 15);
+  }
+
+  // =========================================================================
+  // CHART 14: Dual-Plate Fz_L(t) vs Fz_R(t) + TTS [0.95BW, 1.05BW] Envelope
+  // =========================================================================
+  function drawDualPlateWaveformChart(canvasId, { wf }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    if (!wf || !wf.series) {
+      drawEmptyNotice(ctx, w, h, t, "请加载或上传 1000Hz 双侧原始波形");
+      return;
+    }
+    const pad = { l: 48, r: 18, t: 24, b: 36 };
+    const pw = w - pad.l - pad.r;
+    const ph = h - pad.t - pad.b;
+    const ts = wf.series.t_ms;
+    const fl = wf.series.fz_l_bw;
+    const fr = wf.series.fz_r_bw;
+    const xMin = ts[0], xMax = ts[ts.length - 1];
+    const yMax = Math.max(2.6, Math.max(...fl, ...fr) * 1.12);
+    const sx = (v) => pad.l + ((v - xMin) / Math.max(1, xMax - xMin)) * pw;
+    const sy = (v) => pad.t + ph - (v / yMax) * ph;
+
+    // TTS Stabilization Band [0.475, 0.525] BW per plate after landing
+    if (wf.phases_ms && wf.phases_ms.landing != null) {
+      const lx = sx(wf.phases_ms.landing);
+      ctx.fillStyle = alpha(t.teal, 0.12);
+      ctx.fillRect(lx, sy(0.525), pad.l + pw - lx, sy(0.475) - sy(0.525));
+      if (wf.extracted_metrics && wf.extracted_metrics.tts_30_ms != null) {
+        const ttsX = sx(wf.phases_ms.landing + wf.extracted_metrics.tts_30_ms);
+        if (ttsX < pad.l + pw) {
+          ctx.strokeStyle = t.teal; ctx.lineWidth = 1.4; ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(ttsX, pad.t); ctx.lineTo(ttsX, pad.t + ph); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = t.teal; ctx.font = `600 9.5px ${t.mono}`; ctx.textAlign = "right";
+          ctx.fillText(`TTS 锁点 ${wf.extracted_metrics.tts_30_ms.toFixed(0)}ms`, ttsX - 4, pad.t + 16);
+        }
+      }
+    }
+
+    ctx.strokeStyle = t.grid; ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(pad.l, sy(0.5)); ctx.lineTo(pad.l + pw, sy(0.5)); ctx.stroke();
+    ctx.setLineDash([]);
+
+    const plot = (arr, col) => {
+      ctx.strokeStyle = col; ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      arr.forEach((v, i) => (i === 0 ? ctx.moveTo(sx(ts[i]), sy(v)) : ctx.lineTo(sx(ts[i]), sy(v))));
+      ctx.stroke();
+    };
+    plot(fl, t.cobalt);
+    plot(fr, t.crimson);
+
+    for (let i = 0; i < ts.length; i += 4) {
+      hits.push({
+        x: sx(ts[i]), y: sy(fl[i]), r: 7,
+        html: `<b>t = ${ts[i].toFixed(0)} ms</b><br>左板 Fz_L: ${fl[i]} BW · 右板 Fz_R: ${fr[i]} BW<br>瞬时双侧差: ${(fl[i] - fr[i]).toFixed(3)} BW`,
+      });
+    }
+
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph); ctx.stroke();
+    ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`; ctx.textAlign = "right";
+    [0, 0.5, 1.0, 1.5, 2.0, 2.5].filter((v) => v <= yMax).forEach((v) => ctx.fillText(`${v}BW`, pad.l - 5, sy(v) + 3));
+    ctx.textAlign = "center";
+    ctx.fillText("时间 (ms, 相对卸载启动点 t=0，绿带=落地 BW±5% 稳态通道)", pad.l + pw / 2, h - 10);
+
+    ctx.font = `600 10.5px ${t.sans}`; ctx.textAlign = "left";
+    ctx.fillStyle = t.cobalt; ctx.fillText("— 左板 Fz_L(t)", pad.l + 8, 14);
+    ctx.fillStyle = t.crimson; ctx.fillText("— 右板 Fz_R(t)", pad.l + 106, 14);
+  }
+
+  // =========================================================================
+  // CHART 15 (DEDICATED): RB-YMFDXA Cross-Scale Detrended Correlation rho_DCCA(s)
+  // =========================================================================
+  function drawMfdxaRhoChart(canvasId, { mf }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    if (!mf || !mf.available) {
+      drawEmptyNotice(ctx, w, h, t, (mf && mf.reason) || "无多重分形计算数据");
+      return;
+    }
+
+    const pad = { l: 48, r: 20, t: 26, b: 38 };
+    const pw = w - pad.l - pad.r;
+    const ph = h - pad.t - pad.b;
+    const scales = mf.scales_ms;
+    const rhos = mf.rho_dcca;
+    const sx = (i) => pad.l + (i / Math.max(1, scales.length - 1)) * pw;
+    const sy = (v) => pad.t + ph - ((Math.max(-0.2, Math.min(1.05, v)) + 0.2) / 1.25) * ph;
+
+    // Micro scale (<45ms) highlighting
+    const microEndIdx = scales.filter((s) => s <= 45).length - 1;
+    if (microEndIdx >= 0) {
+      ctx.fillStyle = alpha(t.amber, 0.11);
+      ctx.fillRect(pad.l, pad.t, sx(microEndIdx) - pad.l + 10, ph);
+      ctx.fillStyle = t.amber; ctx.font = `600 10px ${t.sans}`; ctx.textAlign = "left";
+      ctx.fillText("微尺度快速神经协同窗 (<45ms)", pad.l + 6, pad.t + 14);
+    }
+
+    // Threshold line rho = 0.72
+    ctx.strokeStyle = alpha(t.crimson, 0.55); ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(pad.l, sy(0.72)); ctx.lineTo(pad.l + pw, sy(0.72)); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = t.crimson; ctx.font = `9.5px ${t.mono}`; ctx.textAlign = "right";
+    ctx.fillText("微时序失步警戒 ρ=0.72", pad.l + pw - 6, sy(0.72) - 5);
+
+    ctx.strokeStyle = t.cobalt; ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    rhos.forEach((r, i) => (i === 0 ? ctx.moveTo(sx(i), sy(r)) : ctx.lineTo(sx(i), sy(r))));
+    ctx.stroke();
+
+    rhos.forEach((r, i) => {
+      const x = sx(i), y = sy(r);
+      ctx.beginPath(); ctx.arc(x, y, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = r < 0.72 ? t.crimson : t.cobalt; ctx.fill();
+      ctx.fillStyle = t.muted; ctx.font = `9.5px ${t.mono}`; ctx.textAlign = "center";
+      ctx.fillText(`${scales[i]}`, x, pad.t + ph + 13);
+      hits.push({
+        x, y, r: 9,
+        html: `<b>时间尺度 s = ${scales[i]} ms</b><br>去趋势互相关 ρ_DCCA = <b>${r}</b><br>双侧发力微时序延迟: ${mf.micro_lag_ms} ms`,
+      });
+    });
+
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph); ctx.stroke();
+    ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`; ctx.textAlign = "right";
+    [-0.2, 0.0, 0.4, 0.7, 1.0].forEach((v) => ctx.fillText(v.toFixed(1), pad.l - 5, sy(v) + 3));
+    ctx.fillStyle = t.ink2; ctx.font = `600 10.5px ${t.sans}`; ctx.textAlign = "center";
+    ctx.fillText("对数去趋势时间窗口尺度 s (ms)", pad.l + pw / 2, h - 10);
+  }
+
+  // =========================================================================
+  // CHART 16 (DEDICATED): Generalized Multifractal Hurst Spectrum H(q) & MBDI
+  // =========================================================================
+  function drawMfdxaHurstChart(canvasId, { mf }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    if (!mf || !mf.available) {
+      drawEmptyNotice(ctx, w, h, t, (mf && mf.reason) || "无多重分形谱数据");
+      return;
+    }
+
+    const pad = { l: 48, r: 20, t: 26, b: 38 };
+    const pw = w - pad.l - pad.r;
+    const ph = h - pad.t - pad.b;
+    const qs = mf.q_values;
+    const allH = [...mf.h_xy, ...mf.h_left, ...mf.h_right];
+    const hMin = Math.min(0.4, Math.min(...allH) - 0.15);
+    const hMax = Math.max(1.8, Math.max(...allH) + 0.15);
+    const sx = (i) => pad.l + (i / Math.max(1, qs.length - 1)) * pw;
+    const sy = (v) => pad.t + ph - ((v - hMin) / Math.max(0.2, hMax - hMin)) * ph;
+
+    // Shaded bilateral divergence area between H_L(q) and H_R(q)
+    ctx.beginPath();
+    mf.h_left.forEach((v, i) => (i === 0 ? ctx.moveTo(sx(i), sy(v)) : ctx.lineTo(sx(i), sy(v))));
+    for (let i = qs.length - 1; i >= 0; i--) ctx.lineTo(sx(i), sy(mf.h_right[i]));
+    ctx.closePath();
+    ctx.fillStyle = alpha(t.amber, 0.16);
+    ctx.fill();
+
+    const drawLine = (arr, col, lw, dash = []) => {
+      ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.setLineDash(dash);
+      ctx.beginPath();
+      arr.forEach((v, i) => (i === 0 ? ctx.moveTo(sx(i), sy(v)) : ctx.lineTo(sx(i), sy(v))));
+      ctx.stroke(); ctx.setLineDash([]);
+    };
+    drawLine(mf.h_left, t.cobalt, 2.0);
+    drawLine(mf.h_right, t.crimson, 2.0);
+    drawLine(mf.h_xy, t.teal, 2.2, [5, 3]);
+
+    qs.forEach((q, i) => {
+      const x = sx(i);
+      ctx.beginPath(); ctx.arc(x, sy(mf.h_xy[i]), 4, 0, Math.PI * 2);
+      ctx.fillStyle = t.teal; ctx.fill();
+      ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`; ctx.textAlign = "center";
+      ctx.fillText(`q=${q}`, x, pad.t + ph + 13);
+      hits.push({
+        x, y: sy(mf.h_xy[i]), r: 10,
+        html: `<b>阶数 q = ${q}</b><br>左板 H_L(q): <b>${mf.h_left[i]}</b> · 右板 H_R(q): <b>${mf.h_right[i]}</b><br>交叉 H_xy(q): <b>${mf.h_xy[i]}</b><br>谱宽 Δα = ${mf.delta_alpha} · MBDI = ${mf.mbdi_score}/100`,
+      });
+    });
+
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph); ctx.stroke();
+    ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`; ctx.textAlign = "right";
+    for (let i = 0; i <= 4; i++) {
+      const v = hMin + (i / 4) * (hMax - hMin);
+      ctx.fillText(v.toFixed(2), pad.l - 5, sy(v) + 3);
+    }
+
+    ctx.font = `600 10px ${t.sans}`; ctx.textAlign = "left";
+    ctx.fillStyle = t.cobalt; ctx.fillText("— 左板 H_L(q)", pad.l + 6, 14);
+    ctx.fillStyle = t.crimson; ctx.fillText("— 右板 H_R(q)", pad.l + 94, 14);
+    ctx.fillStyle = t.teal; ctx.fillText("-- 交叉 H_xy(q)", pad.l + 184, 14);
+    ctx.fillStyle = t.ink2; ctx.textAlign = "center";
+    ctx.fillText(`广义波动阶数 q（阴影面积 = 左右标度律非对称偏移 · Δα=${mf.delta_alpha}）`, pad.l + pw / 2, h - 10);
+  }
+
+  // =========================================================================
+  // CHART 17: Lab Pro Banister ODE Fatigue-Recovery & Tapering Window
+  // =========================================================================
+  function drawOdeTaperingChart(canvasId, { ode }) {
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+    if (!ode || !ode.series) return;
+
+    const pad = { l: 52, r: 48, t: 28, b: 38 };
+    const pw = w - pad.l - pad.r;
+    const ph = h - pad.t - pad.b;
+    const s = ode.series;
+    const days = s.rel_days;
+    const preds = s.predicted_rsimod;
+    const dMin = days[0], dMax = days[days.length - 1];
+    const allY = [...preds, ...s.observed_points.map((p) => p.rsimod)];
+    const yMin = Math.min(...allY) - 0.04;
+    const yMax = Math.max(...allY) + 0.04;
+    const fMax = Math.max(1.0, ...s.fitness, ...s.fatigue) * 1.18;
+
+    const sx = (d) => pad.l + ((d - dMin) / Math.max(1, dMax - dMin)) * pw;
+    const syP = (v) => pad.t + ph - ((v - yMin) / Math.max(0.05, yMax - yMin)) * ph;
+    const syF = (v) => pad.t + ph - (v / fMax) * ph;
+
+    // Daily load bars (subtle background histogram)
+    const maxW = Math.max(1.0, ...s.daily_load);
+    const barW = Math.max(2, pw / days.length - 2);
+    s.daily_load.forEach((wl, i) => {
+      const bh = (wl / maxW) * (ph * 0.25);
+      ctx.fillStyle = alpha(t.slate, 0.14);
+      ctx.fillRect(sx(days[i]) - barW / 2, pad.t + ph - bh, barW, bh);
+    });
+
+    const [w1, w2] = ode.optimal_window_days;
+    ctx.fillStyle = alpha(t.teal, 0.14);
+    ctx.fillRect(sx(w1), pad.t, sx(w2) - sx(w1), ph);
+    ctx.fillStyle = t.teal; ctx.font = `700 10.5px ${t.sans}`; ctx.textAlign = "center";
+    ctx.fillText(`最佳赛前减量窗 (+${w1} 至 +${w2} 天)`, (sx(w1) + sx(w2)) / 2, pad.t + 14);
+
+    ctx.strokeStyle = t.axis; ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(sx(0), pad.t); ctx.lineTo(sx(0), pad.t + ph); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`; ctx.textAlign = "left";
+    ctx.fillText("今日(0d) → 14天减量预测", sx(0) + 5, pad.t + ph - 8);
+
+    const plotArr = (arr, yFn, col, lw, dash = []) => {
+      ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.setLineDash(dash);
+      ctx.beginPath();
+      arr.forEach((v, i) => (i === 0 ? ctx.moveTo(sx(days[i]), yFn(v)) : ctx.lineTo(sx(days[i]), yFn(v))));
+      ctx.stroke(); ctx.setLineDash([]);
+    };
+    plotArr(s.fitness, syF, alpha(t.teal, 0.55), 1.6, [3, 3]);
+    plotArr(s.fatigue, syF, alpha(t.crimson, 0.55), 1.6, [3, 3]);
+    plotArr(preds, syP, t.cobalt, 2.6);
+
+    s.observed_points.forEach((pt) => {
+      const x = sx(pt.rel_day), y = syP(pt.rsimod);
+      ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2);
+      ctx.fillStyle = t.cobalt; ctx.fill();
+      ctx.strokeStyle = t.bg; ctx.lineWidth = 1.5; ctx.stroke();
+      hits.push({
+        x, y, r: 9,
+        html: `<b>实测点 (${pt.rel_day}d)</b><br>CMJ-RSImod: <b>${pt.rsimod}</b>`,
+      });
+    });
+
+    const pkX = sx(ode.optimal_taper_day), pkY = syP(ode.peak_predicted_rsimod);
+    ctx.beginPath(); ctx.arc(pkX, pkY, 6.5, 0, Math.PI * 2);
+    ctx.fillStyle = t.teal; ctx.fill();
+    hits.push({
+      x: pkX, y: pkY, r: 10,
+      html: `<b>预测巅峰日 (+${ode.optimal_taper_day} 天)</b><br>预测 CMJ-RSImod: <b>${ode.peak_predicted_rsimod}</b> (+${Math.max(0, ode.predicted_gain_pct)}%)`,
+    });
+
+    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph); ctx.stroke();
+    ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`; ctx.textAlign = "right";
+    for (let i = 0; i <= 4; i++) {
+      const v = yMin + (i / 4) * (yMax - yMin);
+      ctx.fillText(v.toFixed(2), pad.l - 6, syP(v) + 3);
+    }
+    ctx.textAlign = "center";
+    for (let d = Math.ceil(dMin / 7) * 7; d <= dMax; d += 7) {
+      ctx.fillText(`${d > 0 ? "+" : ""}${d}d`, sx(d), pad.t + ph + 14);
+    }
+
+    ctx.font = `10px ${t.sans}`; ctx.textAlign = "left";
+    ctx.fillStyle = t.cobalt; ctx.fillText("— 预测就绪度 (RSImod)", pad.l + 8, pad.t + 14);
+    ctx.fillStyle = t.teal; ctx.fillText("-- 体能 g(t)", pad.l + 148, pad.t + 14);
+    ctx.fillStyle = t.crimson; ctx.fillText("-- 疲劳 h(t)", pad.l + 225, pad.t + 14);
+    ctx.fillStyle = t.muted; ctx.fillText("■ 日训练负荷 w(t)", pad.l + 305, pad.t + 14);
+  }
+
+  function exportCanvasPng(canvasId, filenamePrefix = "forceplate_chart") {
+    const cv = document.getElementById(canvasId);
+    if (!cv) return;
+    const link = document.createElement("a");
+    link.download = `${filenamePrefix}_${canvasId}.png`;
+    link.href = cv.toDataURL("image/png");
+    link.click();
+  }
+
+  return {
+    drawDsiQuadrantChart,
+    drawImtpIgnitionChart,
+    drawPhaseWaveformChart,
+    drawAsymmetryButterflyChart,
+    drawDjBoxCurveChart,
+    drawTriStatePhaseChart,
+    drawHop10PhaseDriftChart,
+    drawHop10DecayChart,
+    drawSlowSscMatrixChart,
+    drawChainBilateralChart,
+    drawBulletZChart,
+    drawSensitivityChart,
+    drawBayesianFatigueChart,
+    drawDualPlateWaveformChart,
+    drawMfdxaRhoChart,
+    drawMfdxaHurstChart,
+    drawOdeTaperingChart,
+    exportCanvasPng,
+  };
+})();

@@ -1,0 +1,1191 @@
+/**
+ * Force Plate Biomechanics Workbench — Main Application Controller.
+ * Orchestrates:
+ *   - One Core, Dual Role Views (Head Coach Brief Screen vs S&C / Lab Deep Workbench)
+ *   - Live Interactive Parameter Sandbox hitting Black-Box /api/v1/diagnose
+ *   - All 6+ Decision-Grade Charts + Normative Bullet Chart + Lab Pro MF-DXA & ODE Charts
+ *   - Channel A Manual 11-Metric Entry, Batch CSV Import, and Dirty Data Gate Alerting
+ *   - Channel B 1000Hz Dual-Plate Waveform Processing & RB-YMFDXA Live Analysis
+ *   - Coach Accept/Reject Override Persistence + Head Coach One-Click Plan Sync
+ *   - Commercial Black-Box API Vendor Adapter Sandbox (VALD / Hawkin / Domestic / Dirty)
+ */
+(function () {
+  const API = window.WorkbenchAPI;
+  const Charts = window.WorkbenchCharts;
+
+  const state = {
+    role: "lab", // 'coach' | 'lab'
+    activeTab: "charts",
+    meta: null,
+    squad: null,
+    activeAthleteId: "ATH_A",
+    normOverride: null,
+    analysis: null,       // Full response from /api/v1/athletes/<id>/analysis
+    liveDiag: null,       // Current diagnosis (either measured or sandbox-overridden)
+    livePresc: null,      // Current prescription diff
+    sandboxDirty: false,
+    sandboxTimer: null,
+    activeWf: null,       // Active Lab Pro waveform analysis
+    ingestMode: "manual", // 'manual' | 'csv'
+    pendingRejectRule: null,
+  };
+
+  // Vendor JSON Presets for Black-Box API Negotiation Demo
+  const API_PRESETS = {
+    vald_net: {
+      vendor: "vald_net",
+      athlete_id: "DEMO_VALD",
+      bw_kg: 82.0,
+      sq_1rm: 155,
+      dl_1rm: 192,
+      pc_1rm: 98,
+      imtp_pf_n: 3320,
+      imtp_is_net_force: true,
+      imtp_250_pct: 74,
+      imtp_rfd: 10800,
+      cmj_h_cm: 49.0,
+      cmj_pf_bw: 3.15,
+      cmj_ttt_ms: 790,
+      cmj_asym_ecc: 9.2,
+      sj_h_cm: 42.8,
+      dj30_rsi_ft: 2.32,
+      dj30_ct_ms: 185,
+      dj45_rsi_ft: 2.02,
+      sldj_l_h_cm: 24.5,
+      sldj_l_ct_ms: 215,
+      sldj_r_h_cm: 21.8,
+      sldj_r_ct_ms: 244,
+      sdi_10_pct: 19.5,
+      tts_30_ms: 1180,
+      land_pf_bw: 4.10,
+    },
+    hawkin_jh: {
+      vendor: "hawkin",
+      athlete_id: "DEMO_HAWKIN",
+      bw_kg: 76.0,
+      sq_1rm: 144,
+      dl_1rm: 175,
+      pc_1rm: 96,
+      imtp_pf_bw: 5.05,
+      imtp_250_pct: 84,
+      imtp_rfd: 13200,
+      cmj_h_cm: 52.0,
+      cmj_pf_bw: 3.55,
+      cmj_ttt_ms: 740,
+      sj_h_cm: 45.5,
+      dj30_rsi_jh: 2.15,
+      dj30_ct_ms: 176,
+      dj45_rsi_ft: 2.55,
+      sldj_l_h_cm: 27.0,
+      sldj_l_ct_ms: 206,
+      sldj_r_h_cm: 26.2,
+      sldj_r_ct_ms: 211,
+      sdi_10_pct: 11.2,
+      tts_30_ms: 920,
+      land_pf_bw: 3.45,
+    },
+    l2_field: {
+      vendor: "domestic_field",
+      athlete_id: "DEMO_L2",
+      bw_kg: 75.0,
+      sq_1rm: 132,
+      dl_1rm: 160,
+      pc_1rm: 80,
+      cmj_h_cm: 46.5,
+      cmj_pf_bw: 3.10,
+      cmj_ttt_ms: 785,
+      sj_h_cm: 40.8,
+      dj30_rsi_ft: 2.22,
+      dj30_ct_ms: 194,
+      tts_30_ms: 1050,
+    },
+    l3_season: {
+      vendor: "domestic_monitor",
+      athlete_id: "ATH_D",
+      bw_kg: 80.0,
+      cmj_h_cm: 48.2,
+      cmj_pf_bw: 3.35,
+      cmj_ttt_ms: 825,
+    },
+    dirty_cheat: {
+      vendor: "domestic_raw",
+      athlete_id: "DEMO_DIRTY",
+      bw_kg: 80.0,
+      sq_1rm: 180,
+      dl_1rm: 210,
+      pc_1rm: 105,
+      imtp_pf_n: 2100,
+      cmj_h_cm: 46.0,
+      cmj_pf_bw: 3.10,
+      cmj_ttt_ms: 760,
+      sj_h_cm: 50.5,
+      sj_pre_dip_pct: 8.4,
+      dj30_rsi_ft: 2.20,
+      dj30_ct_ms: 185,
+      tts_30_ms: 1050,
+      tts_stable_end: false,
+    },
+  };
+
+  const DEFAULT_BATCH_CSV = `athlete_id,athlete_name,sport_position,bw_kg,sq_1rm,dl_1rm,pc_1rm,imtp_pf_bw,imtp_250_pct,imtp_rfd,cmj_h_cm,cmj_pf_bw,cmj_ttt_ms,cmj_asym_ecc,sj_h_cm,dj30_rsi_ft,dj30_ct_ms,dj45_rsi_ft,sldj_l_h_cm,sldj_l_ct_ms,sldj_r_h_cm,sldj_r_ct_ms,sdi_10_pct,tts_30_ms,land_pf_bw,tts_stable_end
+ATH_CSV_1,李晨阳·批量L1,basketball_guard,76.5,148,180,96,5.10,83,13100,52.0,3.58,735,4.2,45.8,2.52,174,2.48,27.0,204,25.9,210,11.5,930,3.50,true
+ATH_CSV_2,周楷·批量L2缺IMTP,basketball_forward,83.0,142,174,84,,,,47.5,3.22,795,7.5,41.6,2.24,196,,23.5,222,22.0,235,,1060,3.85,true
+ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,45.0,3.05,770,5.0,49.8,2.15,188,2.00,22.0,220,21.0,228,14.0,1040,3.80,false`;
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function esc(s) {
+    return String(s == null ? "-" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  let toastTimer = null;
+  function showToast(msg, isError = false) {
+    const el = $("toast");
+    if (!el) return;
+    el.textContent = msg;
+    el.className = "toast" + (isError ? " is-error" : "");
+    el.style.display = "block";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.style.display = "none"; }, 3600);
+  }
+
+  // =========================================================================
+  // Initialization
+  // =========================================================================
+  async function init() {
+    bindEvents();
+    const [metaRes, squadRes] = await Promise.all([API.getMeta(), API.getSquad()]);
+    if (metaRes.ok) {
+      state.meta = metaRes.data;
+      renderApiContract();
+    }
+    if (squadRes.ok) {
+      state.squad = squadRes.data;
+      renderCoachSquad();
+      renderLabRoster();
+      if (state.squad.roster.length && !state.squad.roster.some((r) => r.athlete.id === state.activeAthleteId)) {
+        state.activeAthleteId = state.squad.roster[0].athlete.id;
+      }
+    }
+    $("api-req-json").value = JSON.stringify(API_PRESETS.vald_net, null, 2);
+    $("batch-csv-text").value = DEFAULT_BATCH_CSV;
+
+    await loadAthlete(state.activeAthleteId);
+    await refreshOverrideAudit();
+  }
+
+  async function refreshSquad() {
+    const res = await API.getSquad();
+    if (res.ok) {
+      state.squad = res.data;
+      renderCoachSquad();
+      renderLabRoster();
+    }
+  }
+
+  async function loadAthlete(athleteId) {
+    state.activeAthleteId = athleteId;
+    state.sandboxDirty = false;
+    renderLabRoster();
+    const res = await API.getAthleteAnalysis(athleteId, state.normOverride);
+    if (!res.ok) {
+      showToast("加载运动员分析失败: " + (res.data.error || res.status), true);
+      return;
+    }
+    state.analysis = res.data;
+    state.liveDiag = res.data.diagnosis;
+    state.livePresc = res.data.prescription;
+    state.activeWf = res.data.waveforms.current;
+
+    // Sync norm selector unless manually overridden
+    if (!state.normOverride && state.analysis.athlete.sport_position) {
+      $("norm-select").value = state.analysis.athlete.sport_position;
+    }
+
+    syncSandboxSlidersFromDiag(state.liveDiag);
+    renderAllViews();
+  }
+
+  function syncSandboxSlidersFromDiag(diag) {
+    const d = diag.derived;
+    const imtp = d.imtp_rel != null ? d.imtp_rel : 4.80;
+    const asym = d.ila_rsi_pct != null ? d.ila_rsi_pct : 6.0;
+    const tts = d.tts_30_ms != null ? d.tts_30_ms : 980;
+    const sdi = d.sdi_10_pct != null ? d.sdi_10_pct : 13.0;
+
+    $("sb-imtp").value = Math.max(3.1, Math.min(6.4, imtp)).toFixed(2);
+    $("sb-imtp-val").textContent = `${imtp.toFixed(2)} BW`;
+
+    const riskPct = Math.round(Math.max(0, Math.min(100, Math.max((asym / 25) * 100, ((tts - 800) / 1100) * 100))));
+    $("sb-risk").value = String(riskPct);
+    $("sb-risk-val").textContent = `${asym.toFixed(1)}% · ${Math.round(tts)}ms`;
+
+    $("sb-sdi").value = Math.max(4, Math.min(32, sdi)).toFixed(1);
+    $("sb-sdi-val").textContent = `${sdi.toFixed(1)}%`;
+
+    $("sandbox-status").textContent = state.sandboxDirty ? "沙盘推演中（未改原库）" : "实测基线模式";
+    $("sandbox-status").className = "code-chip mono" + (state.sandboxDirty ? " is-amber" : "");
+  }
+
+  function triggerSandboxDiagnose() {
+    if (!state.analysis) return;
+    clearTimeout(state.sandboxTimer);
+    state.sandboxTimer = setTimeout(async () => {
+      const base = Object.assign({}, state.analysis.diagnosis.normalized_input);
+      const imtpVal = parseFloat($("sb-imtp").value);
+      const riskPct = parseFloat($("sb-risk").value);
+      const sdiVal = parseFloat($("sb-sdi").value);
+      const asymVal = Number(((riskPct / 100) * 25.0).toFixed(1));
+      const ttsVal = Math.round(800 + (riskPct / 100) * 1100);
+
+      $("sb-imtp-val").textContent = `${imtpVal.toFixed(2)} BW`;
+      $("sb-risk-val").textContent = `${asymVal.toFixed(1)}% · ${ttsVal}ms`;
+      $("sb-sdi-val").textContent = `${sdiVal.toFixed(1)}%`;
+
+      // Construct clean stateless payload for Black-Box /api/v1/diagnose
+      const payload = {
+        athlete_id: state.activeAthleteId,
+        sport_position: $("norm-select").value,
+        bw_kg: base.bw_kg,
+        sq_1rm: base.sq_1rm,
+        dl_1rm: base.dl_1rm,
+        pc_1rm: base.pc_1rm,
+        imtp_pf_bw: imtpVal,
+        imtp_250_pct: base.imtp_250_pct,
+        imtp_rfd: base.imtp_rfd,
+        cmj_h_cm: base.cmj_h_m ? base.cmj_h_m * 100 : null,
+        cmj_pf_bw: base.cmj_pf_bw,
+        cmj_ttt_ms: base.cmj_ttt_s ? base.cmj_ttt_s * 1000 : null,
+        cmj_asym_con: base.cmj_asym_con,
+        cmj_asym_ecc: Number((asymVal * 0.85).toFixed(1)),
+        sj_h_cm: base.sj_h_m ? base.sj_h_m * 100 : null,
+        dj30_ct_ms: base.dj30_ct_s ? base.dj30_ct_s * 1000 : null,
+        dj30_ft_ms: base.dj30_ft_s ? base.dj30_ft_s * 1000 : null,
+        dj45_ct_ms: base.dj45_ct_s ? base.dj45_ct_s * 1000 : null,
+        dj45_ft_ms: base.dj45_ft_s ? base.dj45_ft_s * 1000 : null,
+        sldj_l_h_cm: base.sldj_l_h_m ? base.sldj_l_h_m * 100 : 24.5,
+        sldj_l_ct_ms: base.sldj_l_ct_s ? base.sldj_l_ct_s * 1000 : 215,
+        sldj_r_h_cm: base.sldj_r_h_m ? base.sldj_r_h_m * 100 : 22.0,
+        sldj_r_ct_ms: base.sldj_r_ct_s ? base.sldj_r_ct_s * 1000 : 230,
+        sl_asym_override: asymVal,
+        sdi_10_pct: sdiVal,
+        tts_30_ms: ttsVal,
+        land_pf_bw: Number((3.2 + (riskPct / 100) * 1.9).toFixed(2)),
+        tts_asym: Number((asymVal * 0.92).toFixed(1)),
+      };
+
+      const res = await API.diagnose(payload);
+      if (res.ok) {
+        state.sandboxDirty = true;
+        state.liveDiag = res.data.diagnosis;
+        state.livePresc = res.data.prescription;
+        $("sandbox-status").textContent = `沙盘推演中 (${res.data.compute_ms}ms)`;
+        $("sandbox-status").className = "code-chip mono is-amber";
+        renderAllViews();
+      }
+    }, 65);
+  }
+
+  // =========================================================================
+  // Master Render Dispatch
+  // =========================================================================
+  function renderAllViews() {
+    if (!state.liveDiag || !state.livePresc) return;
+    renderHeaderBanner();
+    renderCoachSelectedDetail();
+    renderMetricsLedgerAndSubtypes();
+    renderPrescriptionTab();
+    renderLabProTab();
+    renderVisibleCharts();
+  }
+
+  function renderVisibleCharts() {
+    if (!state.liveDiag || !state.analysis) return;
+    if (state.role !== "lab") return;
+
+    if (state.activeTab === "charts") {
+      const sqPts = state.squad ? state.squad.squad_dsi_points : [];
+      Charts.drawDsiQuadrantChart("chart-dsi", {
+        diagnosis: state.liveDiag,
+        squadPoints: sqPts,
+        ellipse: state.squad ? state.squad.squad_confidence_ellipse : null,
+        trajectory: state.analysis.trajectory_3,
+        activeAthleteId: state.activeAthleteId,
+      });
+      Charts.drawImtpIgnitionChart("chart-imtp", { diagnosis: state.liveDiag });
+      Charts.drawPhaseWaveformChart("chart-waveform", { waveforms: state.analysis.waveforms });
+      Charts.drawAsymmetryButterflyChart("chart-butterfly", { diagnosis: state.liveDiag });
+      Charts.drawDjBoxCurveChart("chart-dj-box", { diagnosis: state.liveDiag });
+      Charts.drawTriStatePhaseChart("chart-tristate", { diagnosis: state.liveDiag });
+      Charts.drawHop10PhaseDriftChart("chart-hop10-phase", { diagnosis: state.liveDiag });
+      Charts.drawHop10DecayChart("chart-hop10-decay", { diagnosis: state.liveDiag });
+      Charts.drawSlowSscMatrixChart("chart-ssc-matrix", {
+        diagnosis: state.liveDiag,
+        squadPoints: sqPts,
+        activeAthleteId: state.activeAthleteId,
+      });
+      Charts.drawChainBilateralChart("chart-chain-bilateral", { diagnosis: state.liveDiag });
+      updateChartCaptions();
+    } else if (state.activeTab === "norms") {
+      Charts.drawBulletZChart("chart-bullet", { diagnosis: state.liveDiag });
+      Charts.drawSensitivityChart("chart-sensitivity", { diagnosis: state.liveDiag });
+    } else if (state.activeTab === "prescription") {
+      Charts.drawBayesianFatigueChart("chart-bayesian", { diagnosis: state.liveDiag });
+      const gb = state.liveDiag.gates.bayesian_fatigue;
+      $("cap-bayesian").className = "decision-caption" + (gb.triggered ? " is-alert" : "");
+      $("cap-bayesian").textContent = gb.triggered
+        ? `真疲劳熔断触发：后验概率 P=${gb.posterior_prob_pct}% (>85%)，已剥离测量误差 TE，全局高神经负荷组数 ×${gb.volume_coeff.toFixed(2)}。`
+        : `贝叶斯状态：${gb.status}（P=${gb.posterior_prob_pct}% < 85% 熔断阈值，当前周容量系数 ×${gb.volume_coeff.toFixed(2)}，强度系数 ×${gb.intensity_coeff.toFixed(2)}）。`;
+    } else if (state.activeTab === "labpro") {
+      Charts.drawDualPlateWaveformChart("chart-dualplate", { wf: state.activeWf });
+      Charts.drawMfdxaRhoChart("chart-mfdxa-rho", { mf: state.activeWf && state.activeWf.multifractal });
+      Charts.drawMfdxaHurstChart("chart-mfdxa-hurst", { mf: state.activeWf && state.activeWf.multifractal });
+      Charts.drawOdeTaperingChart("chart-ode", { ode: state.liveDiag.ode_tapering });
+    }
+  }
+
+  // =========================================================================
+  // Render: Head Coach Brief View (主教练极简作战屏)
+  // =========================================================================
+  function renderCoachSquad() {
+    if (!state.squad) return;
+    const c = state.squad.counts;
+    $("kpi-red").textContent = c.red;
+    $("kpi-amber").textContent = c.amber;
+    $("kpi-green").textContent = c.green;
+    $("kpi-total").textContent = c.total;
+
+    const tbody = $("coach-roster-tbody");
+    tbody.innerHTML = state.squad.roster.map((r) => {
+      const light = r.readiness.light;
+      const chipCls = light === "RED" ? "is-crimson" : (light === "AMBER" ? "is-amber" : "is-teal");
+      const activeCls = r.athlete.id === state.activeAthleteId ? "style='background:var(--cobalt-soft)'" : "";
+      return `
+        <tr class="is-clickable" data-coach-ath="${esc(r.athlete.id)}" ${activeCls}>
+          <td><span class="code-chip ${chipCls}">${esc(r.readiness.light_label)}</span></td>
+          <td><b>${esc(r.athlete.name)}</b> <span class="mono" style="color:var(--ink-muted)">${esc(r.athlete.jersey)}</span></td>
+          <td><span class="code-chip">${esc(r.tier.tier)}</span></td>
+          <td>${esc(r.archetype.name)}</td>
+          <td class="mono"><b>×${r.readiness.volume_coeff.toFixed(2)}</b></td>
+          <td>${r.gates.p0_any_veto ? '<span class="code-chip is-crimson">P0 锁定</span>' : '<span class="code-chip is-teal">放行</span>'}</td>
+        </tr>`;
+    }).join("");
+
+    tbody.querySelectorAll("tr[data-coach-ath]").forEach((tr) => {
+      tr.addEventListener("click", async () => {
+        await loadAthlete(tr.dataset.coachAth);
+        renderCoachSquad();
+      });
+    });
+  }
+
+  function renderCoachSelectedDetail() {
+    if (!state.analysis || !state.liveDiag || !state.livePresc) return;
+    const ath = state.analysis.athlete;
+    const rd = state.liveDiag.readiness;
+    const adj = state.livePresc.adjusted_ratios;
+    $("coach-sel-name").textContent = `${ath.name} ${ath.jersey || ""}`;
+    $("coach-sel-meta").textContent = `${ath.team} · ${state.liveDiag.norm_library.label} · 测试日 ${state.analysis.test_date}`;
+
+    const chip = $("coach-sel-light");
+    chip.textContent = rd.light_label;
+    chip.className = "code-chip " + (rd.light === "RED" ? "is-crimson" : (rd.light === "AMBER" ? "is-amber" : "is-teal"));
+
+    const itemCls = rd.light === "RED" ? "is-red" : (rd.light === "AMBER" ? "is-amber" : "is-green");
+    $("coach-redline-list").innerHTML = rd.coach_redlines.map((line, i) => `
+      <li class="redline-item ${itemCls}">
+        <span class="redline-num">${i + 1}</span>
+        <span>${esc(line)}</span>
+      </li>`).join("");
+
+    $("coach-ratio-brief").textContent =
+      `周训练配比：双侧:单侧 ${adj.bilateral}:${adj.unilateral} · 蹲:拉 ${adj.squat}:${adj.hinge} · 容量系数 ×${rd.volume_coeff.toFixed(2)} · 强度系数 ×${rd.intensity_coeff.toFixed(2)}`;
+  }
+
+  // =========================================================================
+  // Render: Left Lab Roster & Top Safety Gate Banner
+  // =========================================================================
+  function renderLabRoster() {
+    if (!state.squad) return;
+    $("rail-count").textContent = state.squad.roster.length;
+    const list = $("lab-roster-list");
+    list.innerHTML = state.squad.roster.map((r) => {
+      const active = r.athlete.id === state.activeAthleteId ? " is-active" : "";
+      const dsiStr = r.key_metrics.dsi != null ? `DSI ${r.key_metrics.dsi.toFixed(2)}` : "L3监控";
+      const vetoTag = r.gates.p0_any_veto ? `<span style="color:var(--crimson);font-weight:700;">P0锁</span>` : `<span style="color:var(--teal);">PASS</span>`;
+      return `
+        <button type="button" class="roster-item${active}" data-lab-ath="${esc(r.athlete.id)}">
+          <div class="roster-row-top">
+            <span class="roster-name">
+              <span class="traffic-dot ${esc(r.readiness.light)}"></span>
+              <span>${esc(r.athlete.name)}</span>
+            </span>
+            <span class="code-chip">${esc(r.tier.tier)}</span>
+          </div>
+          <div class="roster-meta">
+            <span>${esc(dsiStr)} · ${esc(r.key_metrics.bw_kg)}kg</span>
+            ${vetoTag}
+          </div>
+        </button>`;
+    }).join("");
+
+    list.querySelectorAll("button[data-lab-ath]").forEach((btn) => {
+      btn.addEventListener("click", () => loadAthlete(btn.dataset.labAth));
+    });
+  }
+
+  function renderHeaderBanner() {
+    const diag = state.liveDiag;
+    const d = diag.derived;
+    const gateA = diag.gates.safety_mahalanobis;
+    const gateB = diag.gates.bayesian_fatigue;
+    const arch = diag.archetype;
+
+    const bar = $("safety-lock-bar");
+    if (gateA.veto || gateB.triggered) {
+      bar.className = "safety-lock-bar is-veto";
+      const why = gateA.veto ? gateA.reasons.join(" ｜ ") : `贝叶斯真疲劳后验概率 ${gateB.posterior_prob_pct}% (>85%)`;
+      $("safety-lock-text").textContent = `SAFETY GATE LOCKED · P0 一票否决已接管处方 — ${why}`;
+    } else if (gateA.warning || gateB.status === "CAUTION") {
+      bar.className = "safety-lock-bar is-warn";
+      $("safety-lock-text").textContent = `SAFETY GATE ADVISORY · 中度偏载或疲劳预警（放行主项，执行 P3 定向补偿）`;
+    } else {
+      bar.className = "safety-lock-bar is-pass";
+      $("safety-lock-text").textContent = `SAFETY GATE CLEARED · 四维马氏距离与贝叶斯疲劳校验全部绿灯放行`;
+    }
+    $("safety-lock-metrics").textContent = `D_M² = ${gateA.d_m2.toFixed(2)} (红线 13.28, p=${gateA.p_value}) | 贝叶斯疲劳 P = ${gateB.posterior_prob_pct}%`;
+
+    $("diag-arch-code").textContent = arch.code;
+    $("diag-arch-name").textContent = arch.name + (arch.frozen_l3 ? " [L3 冻结继承]" : "");
+    $("diag-tier-badge").textContent = diag.tier.label;
+    $("diag-tier-badge").className = "code-chip " + (diag.tier.tier === "L1" ? "is-teal" : "is-amber");
+    $("diag-l2-code").textContent = diag.l2_5d24_code.code;
+    $("diag-l2-code").title = diag.l2_5d24_code.desc;
+    $("diag-dsi-readout").textContent = `DSI ${d.dsi ?? "-"} · BCR ${d.bcr ?? "-"} · IMTP ${d.imtp_rel ?? "-"}BW${d.imtp_is_proxy ? "(代理)" : ""}`;
+    $("diag-bw-date").textContent = `BW ${d.bw_kg} kg (${d.bw_n} N) · ${diag.normalized_input.test_date}`;
+    $("diag-bottleneck").textContent = `核心生理瓶颈：${arch.bottleneck}（${arch.note}）`;
+
+    // Gate & Triggered Subtypes Pills
+    const pills = [
+      {
+        txt: `250ms 兑现率 ${d.eta_250 ?? "-"}% ${d.eta_250 != null && d.eta_250 >= 80 ? "≥80%达标" : "<80%滞后"}`,
+        cls: d.eta_250 != null && d.eta_250 < 80 ? "is-fail" : "is-ok",
+      },
+      {
+        txt: `峰值 RFD ${d.rfd_peak ?? "-"} N/s ${d.rfd_peak != null && d.rfd_peak >= 12000 ? "≥12k达标" : "<12k偏低"}`,
+        cls: d.rfd_peak != null && d.rfd_peak < 12000 ? "is-warn" : "is-ok",
+      },
+      {
+        txt: `单腿叉腰失衡 ${d.ila_rsi_pct ?? "-"}% / 30cm TTS ${d.tts_30_ms ?? "-"}ms`,
+        cls: gateA.veto ? "is-fail" : (gateA.warning ? "is-warn" : "is-ok"),
+      },
+      {
+        txt: `十连跳衰减 SDI₁₀ ${d.sdi_10_pct ?? "-"}%`,
+        cls: (d.sdi_10_pct || 0) > 18 ? "is-warn" : "is-ok",
+      },
+    ];
+    diag.subtypes.triggered.forEach((st) => {
+      pills.push({
+        txt: `${st.code} · ${st.short} [${st.priority}]`,
+        cls: st.priority === "P0" ? "is-fail" : "is-warn",
+      });
+    });
+    $("gate-telemetry-strip").innerHTML = pills
+      .map((p) => `<span class="gate-pill ${p.cls}">${esc(p.txt)}</span>`)
+      .join("");
+  }
+
+  function updateChartCaptions() {
+    const diag = state.liveDiag;
+    const d = diag.derived;
+    const gateA = diag.gates.safety_mahalanobis;
+    const wf = state.analysis.waveforms;
+    const bc = diag.box_curve;
+    const h10 = diag.hop10_detail;
+
+    // Cap 1: DSI
+    let capDsi = `DSI = ${d.dsi ?? "-"}，IMTP = ${d.imtp_rel ?? "-"} BW，BCR = ${d.bcr ?? "-"}：`;
+    if (d.dsi != null && d.dsi > 0.80) capDsi += "落入右上红区（DSI > 0.80），神经动用已榨干，必须扩容大重量深蹲/硬拉。";
+    else if (d.dsi != null && d.dsi < 0.60) capDsi += "落入右下蓝区（DSI < 0.60），有劲使不出，砍慢速大重量改练悬挂高翻与 VBT 弹道跳。";
+    else if (d.imtp_rel != null && d.imtp_rel < 4.50) capDsi += "IMTP 低于 4.50 BW 下限，优先补强绝对力量底座。";
+    else capDsi += "双指标落入黄金均衡走廊（IMTP 4.5–6.0 BW & DSI 0.60–0.80），执行法式对比组推高功率峰度。";
+    $("cap-dsi").textContent = capDsi;
+
+    // Cap 2: IMTP Ignition
+    const imtpWarn = (d.eta_250 != null && d.eta_250 < 80) || (d.rfd_peak != null && d.rfd_peak < 12000);
+    $("cap-imtp").className = "decision-caption" + (imtpWarn ? " is-alert" : "");
+    $("cap-imtp").textContent = imtpWarn
+      ? `实战 250ms 仅兑现峰值力的 ${d.eta_250 ?? "-"}%（标尺 ≥80%），峰值 RFD=${d.rfd_peak ?? "-"} N/s，阴影缺口代表实战触地窗口内来不及调动的沉睡力量。`
+      : `250ms 峰值兑现率 ${d.eta_250 ?? "-"}% ≥ 80%，峰值 RFD=${d.rfd_peak ?? "-"} N/s 达标，早期神经点火斜率陡峭。`;
+
+    // Cap 3: Phase Waveform
+    const tttDiff = wf.ttt_delta_ms;
+    const brkDiff = wf.braking_impulse_delta_ns;
+    $("cap-waveform").className = "decision-caption" + (tttDiff > 45 ? " is-alert" : "");
+    $("cap-waveform").textContent =
+      `较 PB 基线起跳耗时变化 ${tttDiff >= 0 ? "+" : ""}${tttDiff}ms，离心制动冲量差 ${brkDiff >= 0 ? "+" : ""}${brkDiff} N·s` +
+      (tttDiff > 45 ? " — 警告：存在靠深蹲拉长 TTT 维持跳高的隐性神经疲劳代偿！" : " — 制动斜率与起跳节奏接近 PB 基准。");
+
+    // Cap 4: Butterfly + Mahalanobis
+    $("cap-butterfly").className = "decision-caption" + (gateA.veto ? " is-alert" : "");
+    $("cap-butterfly").textContent = gateA.mahalanobis_only_hidden
+      ? `核心预警：四项单项虽未逐一突破红线，但马氏距离 D_M²=${gateA.d_m2} > 13.28 (p=${gateA.p_value})，精准抓出传统单阈值软件漏报的多维隐性代偿！`
+      : (gateA.veto
+        ? `高危失衡拦截：${gateA.reasons[0]}（弱侧 ${d.weak_side}，已触发 P0 熔断）。`
+        : `四层任务对称度与马氏距离 D_M²=${gateA.d_m2} 均处健康椭球内，未见明显偏载代偿。`);
+
+    // Cap 5: DJ Box Curve
+    $("cap-dj").className = "decision-caption" + (bc.yield_locked_30 ? " is-alert" : "");
+    $("cap-dj").textContent = bc.available
+      ? (bc.yield_locked_30
+        ? `45cm 较 30cm 发生高冲击离心屈服 (Γ=${d.gamma_dj})，触发腱器官抑制：本周跳深箱高强制锁死 ≤30cm，触地严控 ≤190ms。`
+        : `多箱高拐点图锁定最优训练箱高 = ${bc.optimal_box_cm}cm（RSI=${bc.optimal_rsi}，CT=${bc.optimal_ct_ms}ms ≤ 250ms 红线）。`)
+      : "未录入跳深数据。";
+
+    // Cap 6: 30cm Tri-State Phase Space
+    const fragile = (d.dj30_rsi_ft || 0) >= 2.35 && (d.tts_30_ms || 0) > 1300;
+    $("cap-tristate").className = "decision-caption" + ((fragile || (d.usr != null && d.usr < 0.45)) ? " is-alert" : "");
+    $("cap-tristate").textContent = fragile
+      ? `弹-刹解离高危：30cm 跌落跳 RSI=${d.dj30_rsi_ft} 排前列，但同高度落地 TTS=${d.tts_30_ms}ms (>1300ms) 且冲击 ${d.land_pf_bw}BW — 典型高刚度脆性弹簧！`
+      : `30cm 双腿 RSI=${d.dj30_rsi_ft ?? "-"}，单腿弱侧保有率 USR=${d.usr ?? "-"}，落地 TTS=${d.tts_30_ms ?? "-"}ms（${(d.usr != null && d.usr < 0.45) ? "单腿支撑塌陷，需强化单侧锁髋" : "同高三态衔接均衡"}）。`;
+
+    // Cap 7: 10-Hop Phase Drift
+    $("cap-hop10").className = "decision-caption" + ((h10.sdi_10_pct || 0) > 18 ? " is-alert" : "");
+    $("cap-hop10").textContent = h10.available
+      ? ((h10.sdi_10_pct || 0) > 18
+        ? `去摆臂十连跳刚度衰减 SDI₁₀=${h10.sdi_10_pct}% (>18% 红线)，自第 ${h10.inflection_k || 6} 跳起发生刚度雪崩漂移：P3 簇组截断为每簇 ${Math.max(4, (h10.inflection_k || 6) - 1)} 次。`
+        : `第 2→10 跳紧聚左上角稳态区，主动相对刚度 K_rel=${h10.k_rel} BW/m，刚度衰减 SDI₁₀=${h10.sdi_10_pct}% 维持稳健。`)
+      : "L2 降级模式未采集十连跳数据。";
+
+    // Cap 8: 10-Hop Decay Envelope
+    $("cap-hop10-decay").className = "decision-caption" + ((h10.rfi_10_pct || 0) > 18 ? " is-alert" : "");
+    $("cap-hop10-decay").textContent = h10.available
+      ? `剔除第 1 跳后 RSI₁₀/₅=${h10.rsi_10_5}，弹性耐力衰减 RFI₁₀=${h10.rfi_10_pct}%，逐跳回归斜率 k=${h10.slope_rsi}，刚性-顺应比 SCR=${h10.scr ?? "-"}。`
+      : "L2 降级模式未采集十连跳数据。";
+
+    // Cap 9: Slow-SSC EUR vs TTT
+    const slowWarn = (d.eur != null && d.eur > 1.25) || (d.cmj_ttt_ms != null && d.cmj_ttt_ms > 820);
+    $("cap-ssc").className = "decision-caption" + (slowWarn ? " is-alert" : "");
+    $("cap-ssc").textContent = d.eur != null
+      ? (d.eur > 1.25
+        ? `EUR=${d.eur} (>1.25) 且 CMJ 耗时 ${d.cmj_ttt_ms}ms：过度依赖反向深蹲借力，静止启动与二次起跳受限，P2 注入 2s 底部停顿 Pause SJ。`
+        : (d.cmj_ttt_ms > 820
+          ? `起跳耗时 TTT=${d.cmj_ttt_ms}ms (>820ms 拖沓) 伴随 RSImod=${d.rsi_mod}：存在靠极深慢蹲换高度的青蛙型代偿，需强化快速制动转换。`
+          : `慢速 SSC 落入高效区间：EUR=${d.eur} (CMJ ${d.cmj_h_cm}cm / SJ ${d.sj_h_cm}cm)，TTT=${d.cmj_ttt_ms}ms，RSImod=${d.rsi_mod} m/s。`))
+      : "未同时录入 CMJ 与 SJ 数据。";
+
+    // Cap 10: Anterior-Posterior & Bilateral Deficit
+    const chainWarn = (d.apr != null && (d.apr > 0.93 || d.apr < 0.74)) || (d.usr != null && d.usr < 0.45);
+    $("cap-chain").className = "decision-caption" + (chainWarn ? " is-alert" : "");
+    $("cap-chain").textContent =
+      `前后链力矩比 APR=${d.apr ?? "-"} (H/K=${d.hk_ratio ?? "-"}，均衡 0.78–0.90)；双侧亏损 BLD_H=${d.bld_h_pct ?? "-"}%，单双腿比 UBR=${d.ubr_rsi ?? "-"}` +
+      (d.apr != null && d.apr > 0.93 ? " — 前强后弱，蹲:拉重配至 30:70 补后链防拉伤。"
+        : (d.apr != null && d.apr < 0.74 ? " — 后强前弱，蹲:拉重配至 70:30 补膝离心制动。" : " — 前后动力链结构均衡。"));
+  }
+
+  // =========================================================================
+  // Render: Tab 2 (Normative Bullet, Mass Exchange, 11-Metric Ledger, 14-Subtype Audit)
+  // =========================================================================
+  function renderMetricsLedgerAndSubtypes() {
+    const diag = state.liveDiag;
+    const d = diag.derived;
+    const ft = diag.formula_traces;
+    $("bullet-norm-subtitle").textContent =
+      `当前基准常模：${diag.norm_library.label} · 灰带=25%–75% IQR · 竖线=常模中位 · 彩条=修正 Z-Score`;
+
+    // Mass-Strength Exchange Rate table
+    const sens = diag.sensitivity;
+    const labels = ["减重 -2.0 kg", "当前实测体重", "增肌 +2.0 kg"];
+    $("mass-exchange-tbody").innerHTML = sens.mass_scenarios.map((sc, i) => `
+      <tr ${i === 1 ? 'style="background:var(--cobalt-soft);font-weight:700;"' : ""}>
+        <td>${labels[i]}</td>
+        <td class="mono">${sc.mass_kg} kg</td>
+        <td class="mono">${sc.imtp_rel} BW</td>
+        <td class="mono">${sc.sq_rel} BW</td>
+        <td class="mono">${sc.k_rel} BW/m</td>
+      </tr>`).join("");
+    $("mass-breakeven-note").textContent =
+      `体重-力量损益平衡汇率：每增肌 +2.0 kg，深蹲 1RM 至少需同步提升 +${sens.breakeven_sq_gain_kg} kg（IMTP 峰值力需增 +${sens.breakeven_imtp_gain_n} N）方可保持相对产力不掉档。`;
+
+    $("top3-roi-list").innerHTML = sens.top3_roi.map((r, i) => `
+      <div class="chain-cell" style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <div>
+          <div><b>#${i + 1} ${esc(r.target)}</b> <span class="code-chip is-cobalt">${esc(r.leverage_type)}</span></div>
+          <div class="panel-subtitle">${esc(r.metric)} — ${esc(r.why)}</div>
+        </div>
+        <div class="mono" style="font-size:15px;font-weight:700;color:var(--cobalt);white-space:nowrap;">ROI ${r.roi_score}</div>
+      </div>`).join("");
+
+    // 11-Metric + Derived White-Box Ledger
+    const tiles = [
+      { k: "1. 深蹲 1RM / SQ_rel", v: `${diag.normalized_input.sq_1rm ?? "-"} kg`, tag: `${d.sq_rel ?? "-"} BW`, f: "SQ_1RM / BW_kg", warn: (d.sq_rel || 9) < 1.6 },
+      { k: "2. 硬拉 1RM / APR", v: `${diag.normalized_input.dl_1rm ?? "-"} kg`, tag: `APR ${d.apr ?? "-"}`, f: ft.apr || "SQ / DL", warn: d.apr != null && (d.apr > 0.93 || d.apr < 0.74) },
+      { k: "3. 悬挂高翻 / BCR", v: `${diag.normalized_input.pc_1rm ?? "-"} kg`, tag: `BCR ${d.bcr ?? "-"}`, f: ft.bcr || "PC / SQ", warn: d.bcr != null && d.bcr < 0.60 },
+      { k: "4. IMTP 峰值力", v: `${d.imtp_rel ?? "-"} BW`, tag: d.imtp_is_proxy ? "L2回归代理" : `η250 ${d.eta_250 ?? "-"}%`, f: ft.imtp_rel || "PF_IMTP / BW_N", alert: d.imtp_rel != null && d.imtp_rel < 4.50 },
+      { k: "5. CMJ / DSI", v: `${d.cmj_h_cm ?? "-"} cm · ${d.cmj_pf_bw ?? "-"}BW`, tag: `DSI ${d.dsi ?? "-"}`, f: ft.dsi || "PF_CMJ / PF_IMTP", warn: d.dsi != null && (d.dsi < 0.60 || d.dsi > 0.80) },
+      { k: "6. SJ / 离心利用 EUR", v: `${d.sj_h_cm ?? "-"} cm`, tag: `EUR ${d.eur ?? "-"}`, f: ft.eur || "H_CMJ / H_SJ", warn: d.eur != null && (d.eur > 1.25 || d.eur < 1.08) },
+      { k: "CMJ-RSImod / TTT", v: `${d.rsi_mod ?? "-"} m/s`, tag: `TTT ${d.cmj_ttt_ms ?? "-"}ms`, f: ft.rsi_mod || "H_CMJ / TTT", warn: d.rsi_mod != null && d.rsi_mod < 0.45 },
+      { k: "7. 30cm 跌落跳", v: `RSI ${d.dj30_rsi_ft ?? "-"}`, tag: `CT ${d.dj30_ct_ms ?? "-"}ms`, f: ft.dj30_rsi_ft || "FT / CT", warn: (d.dj30_ct_ms || 0) > 220 },
+      { k: "8. 45cm 高箱 DJ / Γ", v: `RSI ${d.dj45_rsi_ft ?? "-"}`, tag: `Γ ${d.gamma_dj ?? "-"}`, f: ft.gamma_dj || "RSI_45 / RSI_30", warn: d.gamma_dj != null && d.gamma_dj < 0.90 },
+      { k: "9. 叉腰单腿跌落跳", v: `失衡 ${d.ila_rsi_pct ?? "-"}%`, tag: `USR ${d.usr ?? "-"}`, f: ft.ila_rsi || "|L-R|/max", alert: (d.ila_rsi_pct || 0) > 15 },
+      { k: "10. 十连跳叉腰刚度", v: `K_rel ${d.k_rel ?? "-"} BW/m`, tag: `SDI₁₀ ${d.sdi_10_pct ?? "-"}%`, f: ft.sdi_10 || "Morin 弹簧刚度模型", warn: (d.sdi_10_pct || 0) > 18 },
+      { k: "11. 30cm 落地 TTS", v: `${d.tts_30_ms ?? "-"} ms`, tag: `冲击 ${d.land_pf_bw ?? "-"}BW`, f: ft.tts_30 || "连续500ms稳态通道", alert: (d.tts_30_ms || 0) > 1300 },
+    ];
+    $("metrics-ledger-grid").innerHTML = tiles.map((m) => `
+      <div class="metric-card ${m.alert ? "is-alert" : (m.warn ? "is-warn" : "")}" title="${esc(m.f)}">
+        <div class="metric-card-top">
+          <span>${esc(m.k)}</span>
+          <span class="code-chip ${m.alert ? "is-crimson" : (m.warn ? "is-amber" : "")}">${esc(m.tag)}</span>
+        </div>
+        <div class="metric-card-val">${esc(m.v)}</div>
+        <div class="metric-card-formula">${esc(m.f)}</div>
+      </div>`).join("");
+
+    const alog = diag.alignment_log || [];
+    $("alignment-count-chip").textContent = `口径对齐日志: ${alog.length} 条`;
+    $("alignment-log-box").textContent = alog.length ? "口径自动清洗记录：" + alog.join(" ｜ ") : "口径检查：所有输入字段均已对齐标准 SI 总力 / RSI_FT 口径。";
+
+    // 14-Subtype Boolean Truth Table
+    $("subtypes-audit-tbody").innerHTML = diag.subtypes.all_14.map((s) => `
+      <tr class="${s.triggered ? "is-row-hit" : ""}">
+        <td><span class="code-chip ${s.triggered ? "is-crimson" : ""}">${s.triggered ? "TRUE · 命中" : "FALSE"}</span></td>
+        <td class="mono"><b>${esc(s.code)}</b></td>
+        <td><span class="code-chip ${s.priority === "P0" ? "is-crimson" : "is-cobalt"}">${esc(s.priority)}</span></td>
+        <td><b>${esc(s.name)}</b><br><span class="panel-subtitle">${esc(s.dimension)}</span></td>
+        <td class="mono" style="font-size:11px;">${esc(s.formula_doc)}</td>
+        <td class="mono" style="font-size:11px;">${esc(s.observed)}</td>
+      </tr>`).join("");
+  }
+
+  // =========================================================================
+  // Render: Tab 3 (Deterministic Prescription Diff & White-Box Attribution)
+  // =========================================================================
+  function renderPrescriptionTab() {
+    const p = state.livePresc;
+    const base = p.baseline_ratios;
+    const adj = p.adjusted_ratios;
+
+    $("ratio-compare-grid").innerHTML = `
+      <div class="ratio-box">
+        <div class="panel-subtitle">双侧 : 单侧 配比重构</div>
+        <div class="mono" style="font-size:15px;font-weight:700;margin-top:3px;">
+          ${base.bilateral}:${base.unilateral} <span style="color:var(--cobalt)">→ ${adj.bilateral}:${adj.unilateral}</span>
+        </div>
+        <div class="stacked-bar">
+          <div style="width:${adj.bilateral}%;background:var(--cobalt)" title="双侧 ${adj.bilateral}%"></div>
+          <div style="width:${adj.unilateral}%;background:var(--amber)" title="单侧 ${adj.unilateral}%"></div>
+        </div>
+      </div>
+      <div class="ratio-box">
+        <div class="panel-subtitle">蹲类(前链) : 拉类(后链) 配比重构</div>
+        <div class="mono" style="font-size:15px;font-weight:700;margin-top:3px;">
+          ${base.squat}:${base.hinge} <span style="color:var(--cobalt)">→ ${adj.squat}:${adj.hinge}</span>
+        </div>
+        <div class="stacked-bar">
+          <div style="width:${adj.squat}%;background:var(--teal)" title="蹲类 ${adj.squat}%"></div>
+          <div style="width:${adj.hinge}%;background:var(--slate-trace)" title="拉类 ${adj.hinge}%"></div>
+        </div>
+      </div>
+      <div class="ratio-box">
+        <div class="panel-subtitle">四大模块权重（最大力 / 弹道 / 增强式 / 稳定）</div>
+        <div class="mono" style="font-size:13px;font-weight:700;margin-top:4px;">
+          ${adj.weights.max_strength}% / ${adj.weights.ballistic_olympic}% / ${adj.weights.plyometric}% / ${adj.weights.stability_aux}%
+        </div>
+        <div class="stacked-bar">
+          <div style="width:${adj.weights.max_strength}%;background:var(--cobalt)" title="最大力量"></div>
+          <div style="width:${adj.weights.ballistic_olympic}%;background:var(--teal)" title="快速/奥举"></div>
+          <div style="width:${adj.weights.plyometric}%;background:var(--amber)" title="增强式"></div>
+          <div style="width:${adj.weights.stability_aux}%;background:var(--crimson)" title="制动稳定"></div>
+        </div>
+      </div>`;
+
+    // White-Box Attribution Trace Cards
+    $("diff-cards-container").innerHTML = p.diff_cards.map((c) => {
+      const rejected = c.coach_decision === "rejected";
+      const patchCls = c.severity === "veto" ? "patch-veto" : "patch-add";
+      return `
+        <div class="diff-card sev-${esc(c.severity)} ${rejected ? "is-rejected" : ""}">
+          <div class="diff-head">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="code-chip ${c.level === "P0" ? "is-crimson" : "is-cobalt"}">${esc(c.level)}</span>
+              <strong>${esc(c.title)}</strong>
+              <span class="code-chip mono">${esc(c.status_tag)}</span>
+              ${rejected ? `<span class="code-chip is-amber">教练已驳回：${esc(c.coach_reason || "保留原计划")}</span>` : ""}
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-sm ${!rejected ? "btn-teal" : ""}" data-diff-accept="${esc(c.rule_id)}">采纳</button>
+              <button type="button" class="btn btn-sm ${rejected ? "btn-danger" : ""}" data-diff-reject="${esc(c.rule_id)}" data-diff-title="${esc(c.title)}">驳回</button>
+            </div>
+          </div>
+          <div class="diff-chain">
+            <div class="chain-cell">
+              <div class="chain-label">1. 触发指标与实测值 → 偏离判据</div>
+              <div class="mono" style="font-size:11.5px;"><b>${esc(c.trace.trigger_metric)}</b></div>
+              <div class="panel-subtitle">${esc(c.trace.deviation_expr)}</div>
+            </div>
+            <div class="chain-cell">
+              <div class="chain-label">2. 生物力学机制判定</div>
+              <div>${esc(c.trace.mechanism)}</div>
+            </div>
+          </div>
+          <div class="diff-patch">
+            <div class="patch-del">- 原计划：${esc(c.trace.original_action)}</div>
+            <div class="${patchCls}">+ 覆写后：${esc(c.trace.override_action)} 【${esc(c.trace.params_badge)}】</div>
+          </div>
+        </div>`;
+    }).join("");
+
+    // Bind Accept / Reject buttons
+    $("diff-cards-container").querySelectorAll("button[data-diff-accept]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const res = await API.saveDecision({
+          athlete_id: state.activeAthleteId,
+          session_id: state.analysis.session_id,
+          rule_id: btn.dataset.diffAccept,
+          status: "accepted",
+          reason: "教练采纳规则引擎建议",
+        });
+        if (res.ok) {
+          showToast("已采纳该条覆写并刷新周课表");
+          await loadAthlete(state.activeAthleteId);
+          await refreshOverrideAudit();
+        }
+      });
+    });
+    $("diff-cards-container").querySelectorAll("button[data-diff-reject]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.pendingRejectRule = btn.dataset.diffReject;
+        $("reject-rule-summary").textContent = `规则节点：${btn.dataset.diffReject} · ${btn.dataset.diffTitle}`;
+        $("reject-reason-input").value = "";
+        $("dlg-reject").showModal();
+      });
+    });
+
+    // Final Weekly Plan Table
+    $("final-plan-tbody").innerHTML = p.final_weekly_plan.map((s) => `
+      <tr>
+        <td class="mono"><b>${esc(s.day)}</b></td>
+        <td>${esc(s.slot)}</td>
+        <td><b>${esc(s.exercise)}</b></td>
+        <td class="mono" style="font-size:11.5px;">${esc(s.prescription)}</td>
+        <td>${s.override_note ? `<span class="code-chip is-cobalt">${esc(s.override_note)}</span>` : '<span class="panel-subtitle">基准保留</span>'}</td>
+      </tr>`).join("");
+  }
+
+  async function refreshOverrideAudit() {
+    const res = await API.getOverrideAudit();
+    if (!res.ok) return;
+    const rows = res.data.items || [];
+    $("override-audit-tbody").innerHTML = rows.length
+      ? rows.map((r) => `
+          <tr>
+            <td class="mono" style="font-size:11px;">${esc(r.updated_at.replace("T", " "))}</td>
+            <td>${esc(r.athlete_name || r.athlete_id)}</td>
+            <td class="mono">${esc(r.rule_id)}</td>
+            <td><span class="code-chip ${r.status === "rejected" ? "is-amber" : "is-teal"}">${r.status === "rejected" ? "已驳回" : "已采纳"}</span></td>
+            <td>${esc(r.reason || "-")}</td>
+          </tr>`).join("")
+      : `<tr><td colspan="5" style="text-align:center;color:var(--ink-muted)">暂无教练驳回或手工覆写记录</td></tr>`;
+  }
+
+  // =========================================================================
+  // Render: Tab 4 (Lab Pro: 1000Hz Channel B, RB-YMFDXA, ODE Tapering)
+  // =========================================================================
+  function renderLabProTab() {
+    const wf = state.activeWf;
+    const ode = state.liveDiag.ode_tapering;
+    if (!wf) return;
+
+    const em = wf.extracted_metrics;
+    const cal = wf.calibration;
+    const mf = wf.multifractal || {};
+
+    // Dirty check banner for SJ cheat or unstable TTS
+    const alertBox = $("wf-dirty-alert");
+    const wfIssues = [];
+    if (wf.dirty_data_checks && wf.dirty_data_checks.sj_cheat_flag) {
+      wfIssues.push(`SJ 预蹲作弊拦截：起跳前出现 ${wf.dirty_data_checks.sj_pre_dip_pct_bw}% BW 反向卸载波谷 (>5% BW)，判定当次 SJ 无效！`);
+    }
+    if (wf.dirty_data_checks && !wf.dirty_data_checks.tts_stable_end) {
+      wfIssues.push("落地测试末端未连续 500ms 收敛至 [0.95BW, 1.05BW]，当次落地稳定试跳无效。");
+    }
+    if (wfIssues.length) {
+      alertBox.classList.remove("hidden");
+      alertBox.innerHTML = `<b>通道 B 原始波形生理学硬校验拦截：</b><ul>${wfIssues.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+    } else {
+      alertBox.classList.add("hidden");
+    }
+
+    const cards = [
+      { k: "静立基线校准体重", v: `${cal.bw_kg} kg (${cal.bw_n} N)`, tag: `σ_quiet ${cal.sigma_quiet_n}N` },
+      { k: "冲量-动量法跳高", v: `${em.cmj_h_cm} cm`, tag: `TTT ${em.cmj_ttt_ms}ms` },
+      { k: "双侧分时相冲量差", v: `推进 ${Math.abs(em.cmj_asym_con_pct)}% · 制动 ${Math.abs(em.cmj_asym_ecc_pct)}%`, tag: `落地 ${Math.abs(em.land_asym_pct)}%` },
+      { k: "RB-YMFDXA / MBDI 协同风险", v: mf.available ? `${mf.mbdi_score} / 100` : "-", tag: mf.risk_level || "-", alert: mf.risk_level === "HIGH" },
+    ];
+    $("wf-summary-grid").innerHTML = cards.map((c) => `
+      <div class="metric-card ${c.alert ? "is-alert" : ""}">
+        <div class="metric-card-top"><span>${esc(c.k)}</span><span class="code-chip ${c.alert ? "is-crimson" : ""}">${esc(c.tag)}</span></div>
+        <div class="metric-card-val">${esc(c.v)}</div>
+      </div>`).join("");
+
+    $("cap-mfdxa").className = "decision-caption" + (mf.risk_level === "HIGH" ? " is-alert" : "");
+    $("cap-mfdxa").textContent = mf.available
+      ? `高阶数学护城河诊断：${mf.summary}` + (Math.abs(em.cmj_asym_con_pct) < 5 && mf.risk_level === "HIGH"
+        ? " 【降维打击示例：总推进冲量差 <5% 看似对称，但双腿跨尺度微时序已发生显著神经失步！】" : "")
+      : "无多重分形结果。";
+
+    $("cap-ode").textContent = ode.summary + `（最小二乘拟合 RMSE = ${ode.fit_rmse}，观测节点 = ${ode.series.observed_points.length} 次）`;
+  }
+
+  // =========================================================================
+  // Render: Tab 5 (API Contract Table)
+  // =========================================================================
+  function renderApiContract() {
+    if (!state.meta || !state.meta.api_contract) return;
+    $("api-contract-tbody").innerHTML = state.meta.api_contract.endpoints.map((ep) => `
+      <tr>
+        <td><span class="code-chip is-cobalt">${esc(ep.method)}</span></td>
+        <td class="mono"><b>${esc(ep.path)}</b></td>
+        <td>${esc(ep.desc)}</td>
+      </tr>`).join("");
+  }
+
+  // =========================================================================
+  // Events Binding
+  // =========================================================================
+  function bindEvents() {
+    // Role Switcher (Head Coach vs S&C Lab)
+    $("btn-role-coach").addEventListener("click", () => setRole("coach"));
+    $("btn-role-lab").addEventListener("click", () => setRole("lab"));
+    $("btn-coach-to-lab").addEventListener("click", () => setRole("lab"));
+
+    // Theme Toggle
+    $("btn-theme-toggle").addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "light";
+      const next = cur === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", next);
+      $("btn-theme-toggle").textContent = next === "dark" ? "深色仪器" : "浅色仪器";
+      renderVisibleCharts();
+    });
+
+    // Sport/Position Norm Switcher
+    $("norm-select").addEventListener("change", async (e) => {
+      state.normOverride = e.target.value;
+      await loadAthlete(state.activeAthleteId);
+      showToast(`已切换常模库：${e.target.options[e.target.selectedIndex].text}`);
+    });
+
+    // Workspace Tabs
+    document.querySelectorAll(".tab-btn[data-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.activeTab = btn.dataset.tab;
+        document.querySelectorAll(".tab-btn[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b === btn)));
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("is-active", p.id === `panel-${state.activeTab}`));
+        requestAnimationFrame(() => renderVisibleCharts());
+      });
+    });
+
+    // Live Sandbox Sliders
+    ["sb-imtp", "sb-risk", "sb-sdi"].forEach((id) => {
+      $(id).addEventListener("input", triggerSandboxDiagnose);
+    });
+    $("btn-sandbox-reset").addEventListener("click", () => {
+      if (!state.analysis) return;
+      state.sandboxDirty = false;
+      state.liveDiag = state.analysis.diagnosis;
+      state.livePresc = state.analysis.prescription;
+      syncSandboxSlidersFromDiag(state.liveDiag);
+      renderAllViews();
+      showToast("已还原为当前运动员实测基线数据");
+    });
+
+    // PNG Chart Exporters
+    document.querySelectorAll("button[data-export-canvas]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        Charts.exportCanvasPng(btn.dataset.exportCanvas, state.activeAthleteId);
+        showToast("图表高清 PNG 已导出");
+      });
+    });
+
+    // Report Exports (Clinical HTML/PDF & LaTeX)
+    $("btn-export-html").addEventListener("click", () => {
+      const q = state.normOverride ? `&norm=${encodeURIComponent(state.normOverride)}` : "";
+      window.open(`/api/v1/export/html?athlete_id=${encodeURIComponent(state.activeAthleteId)}${q}`, "_blank");
+    });
+    $("btn-export-latex").addEventListener("click", () => {
+      const q = state.normOverride ? `&norm=${encodeURIComponent(state.normOverride)}` : "";
+      window.location.href = `/api/v1/export/latex?athlete_id=${encodeURIComponent(state.activeAthleteId)}${q}`;
+      showToast("正在导出 XeLaTeX 双语诊断源码 (.tex)");
+    });
+
+    // Head Coach & Lab One-Click Sync
+    const doSync = async (syncedBy) => {
+      const res = await API.syncPlan({
+        athlete_id: state.activeAthleteId,
+        session_id: state.analysis.session_id,
+        synced_by: syncedBy,
+        summary: {
+          archetype: state.liveDiag.archetype.code,
+          redlines: state.liveDiag.readiness.coach_redlines,
+          ratios: state.livePresc.adjusted_ratios,
+        },
+      });
+      if (res.ok) {
+        const msg = `同步成功 [回执 #${res.data.sync_id} · ${res.data.synced_at.replace("T", " ")}] 已写入本周体能执行计划`;
+        $("coach-sync-receipt").textContent = msg;
+        showToast(msg);
+      }
+    };
+    $("btn-coach-sync").addEventListener("click", () => doSync("主教练作战屏"));
+    $("btn-sync-from-lab").addEventListener("click", () => doSync("体能师深度工作台"));
+
+    // Accept All Diffs
+    $("btn-accept-all-diff").addEventListener("click", async () => {
+      for (const card of state.livePresc.diff_cards) {
+        await API.saveDecision({
+          athlete_id: state.activeAthleteId,
+          session_id: state.analysis.session_id,
+          rule_id: card.rule_id,
+          status: "accepted",
+          reason: "一键全部采纳",
+        });
+      }
+      await loadAthlete(state.activeAthleteId);
+      await refreshOverrideAudit();
+      showToast("已一键采纳当前球员全部确定性课表覆写");
+    });
+
+    // Reject Dialog
+    const closeReject = () => $("dlg-reject").close();
+    $("btn-close-reject").addEventListener("click", closeReject);
+    $("btn-cancel-reject").addEventListener("click", closeReject);
+    $("btn-confirm-reject").addEventListener("click", async () => {
+      if (!state.pendingRejectRule) return;
+      const reason = $("reject-reason-input").value.trim() || "教练临场判断保留原计划";
+      const res = await API.saveDecision({
+        athlete_id: state.activeAthleteId,
+        session_id: state.analysis.session_id,
+        rule_id: state.pendingRejectRule,
+        status: "rejected",
+        reason,
+      });
+      closeReject();
+      if (res.ok) {
+        showToast("已驳回该覆写并记录偏好至规则校准库");
+        await loadAthlete(state.activeAthleteId);
+        await refreshOverrideAudit();
+      }
+    });
+
+    // Data Ingest Dialog (Channel A Manual + Batch CSV)
+    const openIngest = (mode = "manual") => {
+      state.ingestMode = mode;
+      $("ingest-dirty-box").classList.add("hidden");
+      $("batch-csv-report").innerHTML = "";
+      toggleIngestMode(mode);
+      $("dlg-ingest").showModal();
+    };
+    $("btn-open-ingest").addEventListener("click", () => openIngest("manual"));
+    $("btn-rail-new").addEventListener("click", () => openIngest("manual"));
+    $("btn-rail-wf").addEventListener("click", () => {
+      setRole("lab");
+      document.querySelector('.tab-btn[data-tab="labpro"]').click();
+    });
+    $("btn-mode-manual").addEventListener("click", () => toggleIngestMode("manual"));
+    $("btn-mode-csv").addEventListener("click", () => toggleIngestMode("csv"));
+    $("btn-close-ingest").addEventListener("click", () => $("dlg-ingest").close());
+    $("btn-cancel-ingest").addEventListener("click", () => $("dlg-ingest").close());
+
+    // Quick Fill Buttons inside Manual Form
+    const setField = (name, val) => {
+      const el = document.querySelector(`#form-manual-ingest [name="${name}"]`);
+      if (el) el.value = val;
+    };
+    $("btn-fill-l2").addEventListener("click", () => {
+      setField("athlete_id", "ATH_L2_NEW");
+      setField("athlete_name", "吴俊豪·L2场地级");
+      setField("imtp_pf_bw", ""); setField("imtp_250_pct", ""); setField("imtp_rfd", "");
+      setField("sdi_10_pct", "");
+      setField("sq_1rm", "146"); setField("dl_1rm", "176"); setField("pc_1rm", "86");
+      setField("cmj_h_cm", "48.0"); setField("sj_h_cm", "42.0"); setField("tts_stable_end", "true");
+      showToast("已填充 L2 场地常规级示例（缺 IMTP 与十连跳）");
+    });
+    $("btn-fill-l3").addEventListener("click", () => {
+      setField("athlete_id", "ATH_D");
+      setField("athlete_name", "张子轩 · 档案D");
+      ["sq_1rm", "dl_1rm", "pc_1rm", "imtp_pf_bw", "imtp_250_pct", "imtp_rfd", "sj_h_cm", "dj30_rsi_ft", "dj30_ct_ms", "dj45_rsi_ft", "dj45_ct_ms", "sldj_l_h_cm", "sldj_l_ct_ms", "sldj_r_h_cm", "sldj_r_ct_ms", "sdi_10_pct", "tts_30_ms", "land_pf_bw"].forEach((k) => setField(k, ""));
+      setField("bw_kg", "80.0");
+      setField("cmj_h_cm", "47.5"); setField("cmj_pf_bw", "3.30"); setField("cmj_ttt_ms", "840");
+      showToast("已填充 L3 赛季周监控示例（仅 CMJ，模拟显著疲劳跌落）");
+    });
+    $("btn-fill-dirty").addEventListener("click", () => {
+      setField("athlete_id", "ATH_DIRTY_TEST");
+      setField("athlete_name", "脏数据拦截测试");
+      setField("bw_kg", "80.0");
+      setField("sq_1rm", "185");
+      setField("imtp_pf_bw", "2.40");
+      setField("cmj_h_cm", "45.0");
+      setField("sj_h_cm", "51.0");
+      setField("tts_stable_end", "false");
+      showToast("已填充违背生理学硬约束的伪数据，点击提交测试拦截弹窗");
+    });
+
+    // File picker for Batch CSV
+    $("batch-csv-file").addEventListener("change", async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      $("batch-csv-text").value = await f.text();
+    });
+
+    // Submit Ingest
+    $("btn-submit-ingest").addEventListener("click", async () => {
+      $("ingest-dirty-box").classList.add("hidden");
+      if (state.ingestMode === "manual") {
+        const fd = new FormData($("form-manual-ingest"));
+        const payload = {};
+        for (const [k, v] of fd.entries()) {
+          if (v !== "") payload[k] = v;
+        }
+        const res = await API.ingestSummary(payload);
+        if (!res.ok && res.data.blocked_by_dirty_gate) {
+          const errs = res.data.dirty_data_gate.errors || [];
+          $("ingest-dirty-box").classList.remove("hidden");
+          $("ingest-dirty-box").innerHTML =
+            `<b>生理学硬校验（Dirty Data Gate）已拦截伪数据入库！</b><ul>${errs.map((e) => `<li><code>${esc(e.code)}</code>：${esc(e.message)}</li>`).join("")}</ul>`;
+          showToast("检测到违背生物力学硬约束的数据，已拦截入库", true);
+          return;
+        }
+        if (res.ok) {
+          $("dlg-ingest").close();
+          await refreshSquad();
+          await loadAthlete(res.data.athlete_id);
+          showToast(`入库成功 (${res.data.tier.label})，已实时刷新工作台`);
+        } else {
+          showToast("入库失败: " + (res.data.error || res.status), true);
+        }
+      } else {
+        const csvText = $("batch-csv-text").value.trim();
+        const res = await API.ingestCsv(csvText);
+        if (res.ok) {
+          const d = res.data;
+          $("batch-csv-report").innerHTML = `
+            <div class="decision-caption" style="margin-bottom:8px;">
+              批量导入完成：共 <b>${d.total_rows}</b> 行，成功入库 <b>${d.imported}</b> 行，Dirty Data Gate 拦截 <b>${d.blocked}</b> 行。
+            </div>
+            <table class="data-table">
+              <thead><tr><th>行号</th><th>运动员</th><th>结果</th><th>分级</th><th>校验详情</th></tr></thead>
+              <tbody>
+                ${d.rows.map((r) => `
+                  <tr class="${r.accepted ? "" : "is-row-hit"}">
+                    <td class="mono">${r.row}</td>
+                    <td>${esc(r.athlete_name)}</td>
+                    <td><span class="code-chip ${r.accepted ? "is-teal" : "is-crimson"}">${r.accepted ? "已入库" : "已拦截"}</span></td>
+                    <td class="mono">${esc(r.tier)}</td>
+                    <td style="font-size:11px;">${r.accepted ? (r.alignment_notes.join("；") || "生理学硬校验通过") : esc(r.errors.join("；"))}</td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>`;
+          await refreshSquad();
+          showToast(`批量 CSV 处理完毕：入库 ${d.imported} 条，拦截 ${d.blocked} 条`);
+        }
+      }
+    });
+
+    // Channel B Waveform Demos & CSV Upload
+    const runWfRequest = async (payload, label) => {
+      const res = await API.ingestWaveform(payload);
+      if (!res.ok) {
+        showToast("1000Hz 波形解析失败: " + (res.data.error || res.status), true);
+        return;
+      }
+      state.activeWf = res.data.waveform;
+      renderLabProTab();
+      renderVisibleCharts();
+      showToast(`通道 B 波形解析完成：${label}`);
+    };
+    $("btn-wf-demo-hidden").addEventListener("click", () => runWfRequest({ demo_mode: "hidden_desync", fs: 1000 }, "隐性微时序失步案例 (MBDI 报警)"));
+    $("btn-wf-demo-elite").addEventListener("click", () => runWfRequest({ demo_mode: "healthy_elite", fs: 1000 }, "健康精英同步波形"));
+    $("btn-wf-demo-sjcheat").addEventListener("click", () => runWfRequest({ demo_mode: "sj_cheat", fs: 1000 }, "SJ 预蹲作弊波形拦截验证"));
+    $("wf-csv-input").addEventListener("change", async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const text = await f.text();
+      await runWfRequest({ csv_text: text, fs: 1000, test_type: "CMJ" }, f.name);
+    });
+
+    // Tab 5: Cloud Black-Box API Sandbox
+    document.querySelectorAll("button[data-api-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = API_PRESETS[btn.dataset.apiPreset];
+        if (p) $("api-req-json").value = JSON.stringify(p, null, 2);
+      });
+    });
+    const sendApiDemo = async (endpoint) => {
+      let body;
+      try {
+        body = JSON.parse($("api-req-json").value);
+      } catch (err) {
+        showToast("JSON 格式语法错误: " + err.message, true);
+        return;
+      }
+      const res = endpoint === "diagnose" ? await API.diagnose(body) : await API.ingestSummary(body);
+      $("api-res-meta").textContent = `HTTP ${res.status} · 往返耗时 ${res.ms} ms · ${res.ok ? "OK" : "INTERCEPTED / ERROR"}`;
+      // Show concise commercial API output slice so reviewers immediately see clean structure
+      const displayObj = endpoint === "diagnose" && res.ok
+        ? {
+            api_version: res.data.api_version,
+            compute_ms: res.data.compute_ms,
+            tier: res.data.diagnosis.tier,
+            alignment_log: res.data.diagnosis.alignment_log,
+            dirty_data_gate: res.data.diagnosis.dirty_data_gate,
+            gates: res.data.diagnosis.gates,
+            archetype: res.data.diagnosis.archetype,
+            l2_5d24_code: res.data.diagnosis.l2_5d24_code,
+            triggered_subtypes: res.data.diagnosis.subtypes.triggered_codes,
+            prescription_diff_summary: res.data.prescription.diff_cards.map((c) => ({
+              level: c.level,
+              rule_id: c.rule_id,
+              override: c.trace.override_action,
+            })),
+          }
+        : res.data;
+      $("api-res-json").textContent = JSON.stringify(displayObj, null, 2);
+      if (endpoint === "ingest" && res.ok) await refreshSquad();
+    };
+    $("btn-api-send-diag").addEventListener("click", () => sendApiDemo("diagnose"));
+    $("btn-api-send-ingest").addEventListener("click", () => sendApiDemo("ingest"));
+
+    // Window resize redraw
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => renderVisibleCharts(), 120);
+    });
+  }
+
+  function setRole(role) {
+    state.role = role;
+    $("btn-role-coach").setAttribute("aria-selected", String(role === "coach"));
+    $("btn-role-lab").setAttribute("aria-selected", String(role === "lab"));
+    $("view-coach").classList.toggle("hidden", role !== "coach");
+    $("view-lab").classList.toggle("hidden", role !== "lab");
+    if (role === "lab") requestAnimationFrame(() => renderVisibleCharts());
+  }
+
+  function toggleIngestMode(mode) {
+    state.ingestMode = mode;
+    $("btn-mode-manual").className = "btn btn-sm" + (mode === "manual" ? " btn-primary" : "");
+    $("btn-mode-csv").className = "btn btn-sm" + (mode === "csv" ? " btn-primary" : "");
+    $("form-manual-ingest").classList.toggle("hidden", mode !== "manual");
+    $("form-csv-ingest").classList.toggle("hidden", mode !== "csv");
+    $("btn-submit-ingest").textContent = mode === "manual" ? "执行硬校验并入库" : "执行批量 CSV 清洗与导入";
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();

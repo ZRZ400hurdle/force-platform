@@ -1,0 +1,53 @@
+/**
+ * Client wrapper for the local Black-Box Biomechanics REST API (/api/v1/*).
+ */
+window.WorkbenchAPI = (function () {
+  const telemetry = [];
+
+  async function request(method, path, body = null) {
+    const t0 = performance.now();
+    const opts = {
+      method,
+      headers: { "Content-Type": "application/json" },
+    };
+    if (body !== null) {
+      opts.body = JSON.stringify(body);
+    }
+    const resp = await fetch(path, opts);
+    const elapsed = +(performance.now() - t0).toFixed(1);
+    let data = null;
+    const text = await resp.text();
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { raw: text };
+    }
+    telemetry.unshift({
+      time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+      method,
+      path,
+      status: resp.status,
+      ms: elapsed,
+    });
+    if (telemetry.length > 30) telemetry.pop();
+    return { ok: resp.ok, status: resp.status, data, ms: elapsed };
+  }
+
+  return {
+    getHealth: () => request("GET", "/api/v1/health"),
+    getMeta: () => request("GET", "/api/v1/meta"),
+    getSquad: () => request("GET", "/api/v1/squad"),
+    getAthleteAnalysis: (id, norm) => {
+      const q = norm ? `?norm=${encodeURIComponent(norm)}` : "";
+      return request("GET", `/api/v1/athletes/${encodeURIComponent(id)}/analysis${q}`);
+    },
+    diagnose: (payload) => request("POST", "/api/v1/diagnose", payload),
+    ingestSummary: (payload) => request("POST", "/api/v1/ingest/summary", payload),
+    ingestCsv: (csvText) => request("POST", "/api/v1/ingest/csv", { csv_text: csvText }),
+    ingestWaveform: (payload) => request("POST", "/api/v1/ingest/waveform", payload),
+    saveDecision: (payload) => request("POST", "/api/v1/prescription/decision", payload),
+    syncPlan: (payload) => request("POST", "/api/v1/prescription/sync", payload),
+    getOverrideAudit: () => request("GET", "/api/v1/audit/overrides"),
+    getTelemetry: () => telemetry,
+  };
+})();

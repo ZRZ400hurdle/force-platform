@@ -1,0 +1,754 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>力台数据解读工作台 · Force Plate Biomechanics Workbench</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="app-shell">
+
+  <!-- Top Precision Instrument Bar -->
+  <header class="topbar">
+    <div class="brand-group">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <rect x="1.5" y="11" width="5.5" height="3" stroke="#93c5fd" stroke-width="1.4"/>
+          <rect x="9" y="11" width="5.5" height="3" stroke="#34d399" stroke-width="1.4"/>
+          <path d="M2 9.5L4.5 9.5L6.2 3.2L8.2 8.2L10.4 2.2L12.5 9.5L14 9.5" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/>
+        </svg>
+      </span>
+      <span class="brand-title">力台神经肌肉数据解读工作台</span>
+      <span class="brand-sub">DETERMINISTIC ENGINE v2.0 · BLACK-BOX API</span>
+    </div>
+
+    <!-- One Core, Dual Role Views -->
+    <div class="role-switch" role="tablist" aria-label="视图模式切换">
+      <button type="button" class="role-btn" id="btn-role-coach" role="tab" aria-selected="false">主教练作战屏</button>
+      <button type="button" class="role-btn" id="btn-role-lab" role="tab" aria-selected="true">体能师 / 科研深度工作台</button>
+    </div>
+
+    <div class="topbar-actions">
+      <select id="norm-select" class="topbar-select" title="切换专项位置常模库（重算修正 Z-Score）" aria-label="专项常模库">
+        <option value="basketball_guard">篮球 · 后卫 (BB-G)</option>
+        <option value="basketball_forward">篮球 · 锋线 (BB-F)</option>
+        <option value="basketball_center">篮球 · 内线 (BB-C)</option>
+        <option value="football">足球 · 场地对抗 (FB)</option>
+        <option value="volleyball">排球 · 纵跳专项 (VB)</option>
+        <option value="track_jumps">田径 · 跳跃专项 (TJ)</option>
+      </select>
+      <button type="button" class="btn btn-dark" id="btn-open-ingest">数据录入 / 导入</button>
+      <button type="button" class="btn btn-dark" id="btn-export-html">临床报告 (PDF)</button>
+      <button type="button" class="btn btn-dark" id="btn-export-latex">导出 LaTeX</button>
+      <button type="button" class="btn btn-dark" id="btn-theme-toggle" title="切换深浅仪器面板">浅色仪器</button>
+    </div>
+  </header>
+
+  <!-- ====================================================================
+       VIEW 1: HEAD COACH BRIEF SCREEN (主教练极简作战屏)
+       ==================================================================== -->
+  <main id="view-coach" class="coach-view hidden" aria-label="主教练极简作战屏">
+    <section class="coach-kpi-strip" id="coach-kpis">
+      <div class="kpi-box is-red">
+        <div class="kpi-label">红灯 · 安全 / 疲劳熔断</div>
+        <div class="kpi-val" id="kpi-red">-</div>
+      </div>
+      <div class="kpi-box is-amber">
+        <div class="kpi-label">黄灯 · 定向短板纠偏</div>
+        <div class="kpi-val" id="kpi-amber">-</div>
+      </div>
+      <div class="kpi-box is-green">
+        <div class="kpi-label">绿灯 · 达标全量放行</div>
+        <div class="kpi-val" id="kpi-green">-</div>
+      </div>
+      <div class="kpi-box is-cobalt">
+        <div class="kpi-label">在库监控球员总数</div>
+        <div class="kpi-val" id="kpi-total">-</div>
+      </div>
+    </section>
+
+    <section class="coach-grid">
+      <!-- Squad Readiness Traffic-Light Board -->
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">全队就绪度红黄绿灯榜单</h2>
+            <span class="panel-subtitle">点击任意球员查看本周 3 条极简红线并一键同步周计划（零力学黑话）</span>
+          </div>
+          <span class="code-chip is-cobalt" id="coach-team-date">最新队测</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="coach-roster-table">
+            <thead>
+              <tr>
+                <th>状态灯</th>
+                <th>球员 / 号码</th>
+                <th>分级</th>
+                <th>核心定位结论</th>
+                <th>周容量系数</th>
+                <th>安全锁</th>
+              </tr>
+            </thead>
+            <tbody id="coach-roster-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Selected Athlete 3 Crisp Redlines + One-Click Sync -->
+      <div class="redline-card" id="coach-detail-card">
+        <div class="panel-head" style="padding-bottom: 10px;">
+          <div>
+            <h2 class="panel-title" id="coach-sel-name">请选择球员</h2>
+            <span class="panel-subtitle" id="coach-sel-meta">-</span>
+          </div>
+          <span class="code-chip" id="coach-sel-light">-</span>
+        </div>
+
+        <div>
+          <div class="panel-subtitle" style="margin-bottom: 8px; font-weight: 600;">本周训练红线提示（每条 ≤ 20 字）</div>
+          <ol class="redline-list" id="coach-redline-list"></ol>
+        </div>
+
+        <div class="decision-caption" id="coach-ratio-brief">周训练配比：双侧:单侧 55:45 · 蹲:拉 50:50</div>
+
+        <div style="display:flex; gap:8px; margin-top:4px;">
+          <button type="button" class="btn btn-primary" style="flex:1; height:36px; font-weight:600;" id="btn-coach-sync">
+            一键同步至本周体能计划
+          </button>
+          <button type="button" class="btn" style="height:36px;" id="btn-coach-to-lab">
+            进入深度力学拆解
+          </button>
+        </div>
+        <div class="panel-subtitle mono" id="coach-sync-receipt"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ====================================================================
+       VIEW 2: S&C COACH / RESEARCH DEEP WORKBENCH (体能师与科研深度工作台)
+       ==================================================================== -->
+  <div id="view-lab" class="lab-shell">
+    <!-- Left Roster Sidebar -->
+    <aside class="roster-rail" aria-label="运动员队列">
+      <div class="rail-head">
+        <span class="rail-title">测试队列 ROSTER</span>
+        <span class="code-chip" id="rail-count">0</span>
+      </div>
+      <div class="roster-list" id="lab-roster-list"></div>
+      <div class="rail-footer">
+        <button type="button" class="btn btn-primary" id="btn-rail-new">+ 录入新测 / 批量 CSV</button>
+        <button type="button" class="btn" id="btn-rail-wf">通道 B · 1000Hz 波形导入</button>
+      </div>
+    </aside>
+
+    <!-- Main Analytical Workspace -->
+    <main class="main-workspace">
+      <!-- Top Safety Gate Banner + Coupled Archetype Summary -->
+      <section class="diag-banner" aria-label="安全门控与主耦合画像">
+        <div class="safety-lock-bar is-pass" id="safety-lock-bar">
+          <span id="safety-lock-text">SAFETY GATE: 检查中...</span>
+          <span class="mono" id="safety-lock-metrics">D_M² = - | Bayesian P = -</span>
+        </div>
+        <div class="diag-body">
+          <div class="diag-headline-row">
+            <h1 class="diag-arch-title">
+              <span class="code-chip is-cobalt" id="diag-arch-code">A00</span>
+              <span id="diag-arch-name">加载中...</span>
+              <span class="code-chip" id="diag-tier-badge">L1</span>
+              <span class="code-chip" id="diag-l2-code" title="向下兼容 5 维 24 亚型底座编码">5D24</span>
+            </h1>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <span class="code-chip is-cobalt mono" id="diag-dsi-readout">DSI - · BCR -</span>
+              <span class="panel-subtitle mono" id="diag-bw-date">BW - kg</span>
+            </div>
+          </div>
+          <p class="diag-subtext" id="diag-bottleneck">-</p>
+          <div class="gate-telemetry-strip" id="gate-telemetry-strip"></div>
+        </div>
+      </section>
+
+      <!-- Workspace Navigation Tabs -->
+      <nav class="tab-nav" role="tablist" aria-label="分析工作区标签页">
+        <button type="button" class="tab-btn" data-tab="charts" role="tab" aria-selected="true">决策级诊断图表 (10大核心视图)</button>
+        <button type="button" class="tab-btn" data-tab="norms" role="tab" aria-selected="false">常模子弹图 · 敏感度 · 14亚型审计</button>
+        <button type="button" class="tab-btn" data-tab="prescription" role="tab" aria-selected="false">P0–P3 确定性课表 Diff · 贝叶斯疲劳</button>
+        <button type="button" class="tab-btn" data-tab="labpro" role="tab" aria-selected="false">Lab Pro · 1000Hz波形 / 多重分形 / ODE减量</button>
+        <button type="button" class="tab-btn" data-tab="api" role="tab" aria-selected="false">数据治理与云端黑盒 API 交付演示</button>
+      </nav>
+
+      <!-- ================================================================
+           TAB 1: 6 DECISION-GRADE CHARTS + LIVE SANDBOX
+           ================================================================ -->
+      <section class="tab-panel is-active" id="panel-charts">
+        <!-- Live Interactive Parameter Sandbox -->
+        <div class="sandbox-bar">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div>
+              <strong style="font-size:12.5px;">实时耦合参数沙盘（黑盒 API 即时联动验证）</strong>
+              <span class="panel-subtitle" style="margin-left:8px;">拖动滑块实时调用 /api/v1/diagnose 重算象限、马氏距离、定型与 P0–P3 课表补丁</span>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <span class="code-chip mono" id="sandbox-status">实测基线模式</span>
+              <button type="button" class="btn btn-sm" id="btn-sandbox-reset">还原实测值</button>
+            </div>
+          </div>
+          <div class="sandbox-sliders">
+            <div class="slider-field">
+              <div class="slider-top">
+                <label for="sb-imtp">IMTP 相对峰值力 (BW)</label>
+                <span class="slider-val" id="sb-imtp-val">5.20 BW</span>
+              </div>
+              <input type="range" id="sb-imtp" class="inst-range" min="3.10" max="6.40" step="0.05" value="5.20">
+            </div>
+            <div class="slider-field">
+              <div class="slider-top">
+                <label for="sb-risk">单侧失衡 &amp; 30cm TTS 风险滑块</label>
+                <span class="slider-val" id="sb-risk-val">17.5% · 1580ms</span>
+              </div>
+              <input type="range" id="sb-risk" class="inst-range" min="0" max="100" step="1" value="70">
+            </div>
+            <div class="slider-field">
+              <div class="slider-top">
+                <label for="sb-sdi">十连跳叉腰刚度衰减 SDI₁₀ (%)</label>
+                <span class="slider-val" id="sb-sdi-val">14.0%</span>
+              </div>
+              <input type="range" id="sb-sdi" class="inst-range" min="4.0" max="32.0" step="0.5" value="14.0">
+            </div>
+          </div>
+        </div>
+
+        <!-- Row 1: Chart 1 (DSI Quadrant) + Chart 2 (IMTP Ignition Ladder) -->
+        <div class="chart-grid-2">
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">1. DSI × IMTP × BCR 双轨靶向图与近 3 次轨迹</h3>
+                <span class="panel-subtitle">气泡半径=高翻转化率 BCR · 外环颜色=250ms兑现80% · 灰椭圆=全队95%置信域</span>
+              </div>
+              <button type="button" class="btn btn-sm" data-export-canvas="chart-dsi">导出 PNG</button>
+            </div>
+            <div class="chart-canvas-wrap tall"><canvas id="chart-dsi"></canvas></div>
+            <div class="decision-caption" id="cap-dsi">-</div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">2. IMTP 点火阶梯与 12,000 N/s 斜率包络图</h3>
+                <span class="panel-subtitle">100ms 神经点火窗 · 250ms 实战 80% 兑现靶线 · 阴影面积=来不及调动的沉睡力量</span>
+              </div>
+              <button type="button" class="btn btn-sm" data-export-canvas="chart-imtp">导出 PNG</button>
+            </div>
+            <div class="chart-canvas-wrap tall"><canvas id="chart-imtp"></canvas></div>
+            <div class="decision-caption" id="cap-imtp">-</div>
+          </article>
+        </div>
+
+        <!-- Row 2: Chart 3 (Phase-Aligned F-t & v-t) + Chart 4 (4-Layer Asymmetry Butterfly + Mahalanobis) -->
+        <div class="chart-grid-2">
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">3. 时相对齐双波形叠加图 (Phase-Aligned F-t &amp; v-t)</h3>
+                <span class="panel-subtitle">本次实线 vs 个人最佳 PB 虚线（启动点对齐）· 专抓拉长 TTT 伪装弹跳高度的隐性疲劳</span>
+              </div>
+              <button type="button" class="btn btn-sm" data-export-canvas="chart-waveform">导出 PNG</button>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="chart-waveform"></canvas></div>
+            <div class="decision-caption" id="cap-waveform">-</div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">4. 跨任务四层双侧不对称蝴蝶图 + 马氏距离风控仪</h3>
+                <span class="panel-subtitle">±10% 预警带 · ±15% 高危红线 · 戳破双腿总输出假性对称与多指标隐性代偿</span>
+              </div>
+              <button type="button" class="btn btn-sm" data-export-canvas="chart-butterfly">导出 PNG</button>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="chart-butterfly"></canvas></div>
+            <div class="decision-caption" id="cap-butterfly">-</div>
+          </article>
+        </div>
+
+        <!-- Row 3: Chart 5 (Multi-Box DJ Optimal Curve) + Chart 6 (30cm Tri-State Phase Space) -->
+        <div class="chart-grid-2">
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">5. 多箱高 DJ 拐点与最优训练箱高锁定曲线 (20/30/45/60cm)</h3>
+                <span class="panel-subtitle">左轴 RSI_FT 柱折线 · 右轴触地 CT 折线 · 250ms 红线自动锁定最优箱高与 Γ_DJ 屈服阈值</span>
+              </div>
+              <button type="button" class="btn btn-sm" data-export-canvas="chart-dj-box">导出 PNG</button>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="chart-dj-box"></canvas></div>
+            <div class="decision-caption" id="cap-dj">-</div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">6. 30cm 同高三态相空间对比图 (刹停 TTS ↔ 双腿 DJ ↔ 单腿叉腰)</h3>
+                <span class="panel-subtitle">同重力势能下剥离「能弹不能刹」脆性弹簧、高箱离心屈服与单腿支撑刚度掉档</span>
+              </div>
+              <button type="button" class="btn btn-sm" data-export-canvas="chart-tristate">导出 PNG</button>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="chart-tristate"></canvas></div>
+            <div class="decision-caption" id="cap-tristate">-</div>
+          </article>
+        </div>
+
+        <!-- Row 4: Chart 7 (10-Hop Phase Space Drift) + Chart 8 (10-Hop RSI Decay Envelope) -->
+        <div class="chart-grid-2">
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">7. 连续十次叉腰跳「刚度-触地」相空间漂移轨迹 (第 2→10 跳)</h3>
+                <span class="panel-subtitle">全程去摆臂 · 箭头向右下方雪崩漂移即标出刚度崩盘拐点 k，直接锁定 P3 簇组截断次数</span>
+              </div>
+              <button type="button" class="btn btn-sm" data-export-canvas="chart-hop10-phase">导出 PNG</button>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="chart-hop10-phase"></canvas></div>
+            <div class="decision-caption" id="cap-hop10">-</div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">8. 连续十次叉腰跳逐跳 RSI 包络与线性衰减斜率联图</h3>
+                <span class="panel-subtitle">按 10/5 RJT 协议剔除第 1 跳 · 对比前 3 跳与末 3 跳维持窗 · 叠加逐跳 CT 漂移折线</span>
+              </div>
+              <button type="button" class="btn btn-sm" data-export-canvas="chart-hop10-decay">导出 PNG</button>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="chart-hop10-decay"></canvas></div>
+            <div class="decision-caption" id="cap-hop10-decay">-</div>
+          </article>
+        </div>
+
+        <!-- Row 5: Chart 9 (Slow-SSC Strategy Matrix) + Chart 10 (Anterior-Posterior & Bilateral Deficit) -->
+        <div class="chart-grid-2">
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">9. 慢速 SSC 战略四象限图 (离心利用率 EUR × 起跳耗时 TTT)</h3>
+                <span class="panel-subtitle">气泡大小映射 RSImod · 叠加全队定位 · 一眼识别袋鼠型 / 慢蓄能青蛙型 / 死点受限型</span>
+              </div>
+              <button type="button" class="btn btn-sm" data-export-canvas="chart-ssc-matrix">导出 PNG</button>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="chart-ssc-matrix"></canvas></div>
+            <div class="decision-caption" id="cap-ssc">-</div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">10. 前后动力链力矩平衡 (APR) × 双侧亏损 (BLD / USR) 耦合图</h3>
+                <span class="panel-subtitle">左：重训三项相对力量与 APR 指针 · 右：双腿 DJ30 vs 左/右单腿叉腰 RSI 与双侧赤字</span>
+              </div>
+              <button type="button" class="btn btn-sm" data-export-canvas="chart-chain-bilateral">导出 PNG</button>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="chart-chain-bilateral"></canvas></div>
+            <div class="decision-caption" id="cap-chain">-</div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TAB 2: NORMATIVE Z-SCORE BULLET CHART, 11-METRIC LEDGER & 14-SUBTYPE AUDIT
+           ================================================================ -->
+      <section class="tab-panel" id="panel-norms">
+        <div class="chart-grid-2">
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">11. 专项常模修正 Z-Score 子弹条（替代花瓶雷达图）</h3>
+                <span class="panel-subtitle" id="bullet-norm-subtitle">灰带=同位置 25%–75% 分位区间 · 竖线=常模中位数 · 彩条=个人 Modified Z-Score</span>
+              </div>
+              <button type="button" class="btn btn-sm" data-export-canvas="chart-bullet">导出 PNG</button>
+            </div>
+            <div class="chart-canvas-wrap tall" style="height:400px;"><canvas id="chart-bullet"></canvas></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">12. 体重-力量汇率曲线 (±3 kg) 与偏导边际收益 Top 5 排位图</h3>
+                <span class="panel-subtitle">直观可视化增肌/减重损益平衡点与下阶段 6 周投入产出比最高的优先训练靶点</span>
+              </div>
+              <button type="button" class="btn btn-sm" data-export-canvas="chart-sensitivity">导出 PNG</button>
+            </div>
+            <div class="chart-canvas-wrap tall" style="height:310px;"><canvas id="chart-sensitivity"></canvas></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>体重情景</th><th>模拟体重</th><th>IMTP_rel (BW)</th><th>SQ_rel (BW)</th><th>相对刚度 K_rel (BW/m)</th></tr>
+                </thead>
+                <tbody id="mass-exchange-tbody"></tbody>
+              </table>
+            </div>
+            <div class="decision-caption" id="mass-breakeven-note">-</div>
+            <div id="top3-roi-list" style="display:flex; flex-direction:column; gap:6px;"></div>
+          </article>
+        </div>
+
+        <!-- 11-Item Measured & Derived Ledger with Formula Proofs -->
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">11 项输入与 12+ 生物力学派生指标白盒账本</h3>
+              <span class="panel-subtitle">每项读数下方附实时代入计算公式，杜绝黑箱估值</span>
+            </div>
+            <span class="code-chip mono" id="alignment-count-chip">口径对齐日志: 0 条</span>
+          </div>
+          <div class="metric-grid" id="metrics-ledger-grid"></div>
+          <div id="alignment-log-box" class="panel-subtitle mono" style="margin-top:4px;"></div>
+        </article>
+
+        <!-- 14-Subtype Boolean Audit Table -->
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">14 大运动员亚型并行布尔扫描真值表 (Deterministic Boolean Audit)</h3>
+              <span class="panel-subtitle">严格展示全部 14 项数学触发边界、当前观测向量与布尔命中状态</span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>状态</th>
+                  <th>编码</th>
+                  <th>优先级</th>
+                  <th>维度与亚型名称</th>
+                  <th>严格数学布尔判据</th>
+                  <th>当前实测向量</th>
+                </tr>
+              </thead>
+              <tbody id="subtypes-audit-tbody"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- ================================================================
+           TAB 3: DETERMINISTIC PRESCRIPTION DIFF (P0 -> P3) & BAYESIAN GATE
+           ================================================================ -->
+      <section class="tab-panel" id="panel-prescription">
+        <div class="chart-grid-2">
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">周负荷守恒与配比动态重构（基准模板 → 覆写后）</h3>
+                <span class="panel-subtitle">所有组次、强度、VBT 速度与箱高参数 100% 由确定性状态机生成，零 LLM 编造</span>
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button type="button" class="btn btn-teal btn-sm" id="btn-accept-all-diff">一键全部采纳</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-sync-from-lab">同步至周计划</button>
+              </div>
+            </div>
+            <div class="ratio-compare" id="ratio-compare-grid" style="grid-template-columns:1fr;"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">13. 贝叶斯真疲劳共轭后验分布图 (Gate B · 剥离测量噪声 TE)</h3>
+                <span class="panel-subtitle">先验 N(μ₀,σ₀²) + 当日观测 TE → 精确后验尾概率 P(θ &lt; μ₀−SWC)，仅 &gt;85% 触发砍量</span>
+              </div>
+              <button type="button" class="btn btn-sm" data-export-canvas="chart-bayesian">导出 PNG</button>
+            </div>
+            <div class="chart-canvas-wrap short"><canvas id="chart-bayesian"></canvas></div>
+            <div class="decision-caption" id="cap-bayesian">-</div>
+          </article>
+        </div>
+
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">白盒归因溯源链（P0 安全/疲劳熔断 → P1 力-速配比 → P2 微观参数 → P3 刚度簇组）</h3>
+              <span class="panel-subtitle">教练可针对单个球员驳回任意覆写，系统自动将驳回理由记录入库用于后续规则调优</span>
+            </div>
+          </div>
+          <div class="diff-card-list" id="diff-cards-container"></div>
+        </article>
+
+        <div class="chart-grid-2">
+          <article class="panel">
+            <div class="panel-head">
+              <h3 class="panel-title">本周可执行体能课表（已应用采纳的 Diff 补丁）</h3>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>日程</th><th>训练模块</th><th>执行动作</th><th>量化负荷 / 速度 / 触地约束</th><th>覆写来源</th></tr>
+                </thead>
+                <tbody id="final-plan-tbody"></tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">教练驳回与规则校准审计日志 (SQLite 持久化)</h3>
+                <span class="panel-subtitle">记录人工干预偏好，为规则引擎阈值迭代提供实证依据</span>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>时间</th><th>球员</th><th>规则节点</th><th>决定</th><th>教练备注</th></tr>
+                </thead>
+                <tbody id="override-audit-tbody"></tbody>
+              </table>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TAB 4: LAB PRO MOAT (1000Hz CHANNEL B, RB-YMFDXA MULTIFRACTAL & ODE TAPERING)
+           ================================================================ -->
+      <section class="tab-panel" id="panel-labpro">
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">通道 B · 1000Hz 双板 Fz(t) 原始波形解析与双侧多重分形耦合 (RB-YMFDXA / MBDI)</h3>
+              <span class="panel-subtitle">面向成都体育学院等科研场景：自研统一基线校准、冲量-动量积分与跨时间尺度微时序失步诊断</span>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">
+              <button type="button" class="btn btn-sm btn-primary" id="btn-wf-demo-hidden">加载演示：总冲量对称但微时序失步</button>
+              <button type="button" class="btn btn-sm" id="btn-wf-demo-elite">加载演示：健康精英同步波形</button>
+              <button type="button" class="btn btn-sm btn-danger" id="btn-wf-demo-sjcheat">加载演示：SJ 预蹲作弊波形拦截</button>
+              <label class="btn btn-sm" style="margin:0;">
+                上传 1000Hz CSV
+                <input type="file" id="wf-csv-input" accept=".csv,.txt" style="display:none;">
+              </label>
+            </div>
+          </div>
+
+          <div id="wf-dirty-alert" class="dirty-alert hidden"></div>
+
+          <div class="metric-grid" id="wf-summary-grid"></div>
+
+          <div>
+            <div class="panel-head" style="border-bottom:none; padding-bottom:4px;">
+              <span class="panel-subtitle" style="font-weight:700;">14. 双侧独立力台 1000Hz Fz_L(t) vs Fz_R(t) 全时相波形与着地 [0.95BW, 1.05BW] 稳态包络</span>
+              <button type="button" class="btn btn-sm" data-export-canvas="chart-dualplate">导出 PNG</button>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="chart-dualplate"></canvas></div>
+          </div>
+
+          <div class="chart-grid-2">
+            <div>
+              <div class="panel-head" style="border-bottom:none; padding-bottom:4px;">
+                <span class="panel-subtitle" style="font-weight:700;">15. RB-YMFDXA 跨时间尺度去趋势互相关 ρ_DCCA(s)</span>
+                <button type="button" class="btn btn-sm" data-export-canvas="chart-mfdxa-rho">导出 PNG</button>
+              </div>
+              <div class="chart-canvas-wrap"><canvas id="chart-mfdxa-rho"></canvas></div>
+            </div>
+            <div>
+              <div class="panel-head" style="border-bottom:none; padding-bottom:4px;">
+                <span class="panel-subtitle" style="font-weight:700;">16. 双侧广义多重分形 Hurst 谱 H_L(q) / H_R(q) / H_xy(q)</span>
+                <button type="button" class="btn btn-sm" data-export-canvas="chart-mfdxa-hurst">导出 PNG</button>
+              </div>
+              <div class="chart-canvas-wrap"><canvas id="chart-mfdxa-hurst"></canvas></div>
+            </div>
+          </div>
+          <div class="decision-caption" id="cap-mfdxa">-</div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">17. 力台 CMJ-RSImod × VBT 速度漂移 · Banister 双室 ODE 疲劳-恢复动力学预测</h3>
+              <span class="panel-subtitle">SciPy 最小二乘实时拟合个体体能常数 τ₁ 与疲劳衰减常数 τ₂，精准定位赛前最佳减量（Tapering）窗口</span>
+            </div>
+            <button type="button" class="btn btn-sm" data-export-canvas="chart-ode">导出 PNG</button>
+          </div>
+          <div class="chart-canvas-wrap"><canvas id="chart-ode"></canvas></div>
+          <div class="decision-caption" id="cap-ode">-</div>
+        </article>
+      </section>
+
+      <!-- ================================================================
+           TAB 5: DATA GOVERNANCE & CLOUD BLACK-BOX API COMMERCIAL ISOLATION
+           ================================================================ -->
+      <section class="tab-panel" id="panel-api">
+        <div class="chart-grid-2">
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">云端黑盒 API 商业交付隔离沙盘（谈判现场实时演示）</h3>
+                <span class="panel-subtitle">硬件端仅 POST 清洗后特征或 1000Hz 力流，核心 14/24 字典、阈值与 Diff 引擎物理隔离在自有服务端</span>
+              </div>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">
+              <button type="button" class="btn btn-sm btn-primary" data-api-preset="vald_net">模拟 VALD 净力口径 JSON</button>
+              <button type="button" class="btn btn-sm" data-api-preset="hawkin_jh">模拟 Hawkin RSI_JH 换算</button>
+              <button type="button" class="btn btn-sm" data-api-preset="l2_field">模拟 L2 缺 IMTP 降级</button>
+              <button type="button" class="btn btn-sm" data-api-preset="l3_season">模拟 L3 赛季周监控</button>
+              <button type="button" class="btn btn-sm btn-danger" data-api-preset="dirty_cheat">模拟脏数据拦截 (SJ作弊+IMTP滑脱)</button>
+            </div>
+            <div class="field">
+              <label for="api-req-json">硬件端 POST 请求载荷 (POST /api/v1/diagnose 或 /api/v1/ingest/summary)</label>
+              <textarea id="api-req-json" rows="10"></textarea>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button type="button" class="btn btn-primary" id="btn-api-send-diag">发送至黑盒诊断接口 /api/v1/diagnose</button>
+              <button type="button" class="btn" id="btn-api-send-ingest">测试生理学硬校验入库 /api/v1/ingest/summary</button>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h3 class="panel-title">黑盒 API 实时返回 JSON 与计算耗时</h3>
+                <span class="panel-subtitle mono" id="api-res-meta">等待请求...</span>
+              </div>
+            </div>
+            <pre class="json-view" id="api-res-json" style="max-height:360px;">点击左侧任意硬件厂商模拟按钮即可现场验证口径对齐、脏数据拦截与黑盒 JSON 输出。</pre>
+          </article>
+        </div>
+
+        <article class="panel">
+          <div class="panel-head">
+            <h3 class="panel-title">REST API 接口契约目录与本会话调用遥测</h3>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>方法</th><th>接口路径</th><th>能力与商业隔离边界说明</th></tr></thead>
+              <tbody id="api-contract-tbody"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- ======================================================================
+     NATIVE <dialog>: CHANNEL A MANUAL 11-METRIC ENTRY & BATCH CSV IMPORT
+     ====================================================================== -->
+<dialog id="dlg-ingest" class="inst-dialog" aria-labelledby="dlg-ingest-title">
+  <div class="dialog-head">
+    <strong id="dlg-ingest-title">通道 A · 数据接入与生理学硬校验（Dirty Data Gate）</strong>
+    <button type="button" class="btn btn-sm" id="btn-close-ingest">关闭</button>
+  </div>
+  <div class="dialog-body">
+    <div style="display:flex; gap:8px; border-bottom:1px solid var(--border-hairline); padding-bottom:8px;">
+      <button type="button" class="btn btn-sm btn-primary" id="btn-mode-manual">11 项手工录入 / 增补测试</button>
+      <button type="button" class="btn btn-sm" id="btn-mode-csv">批量 CSV 导入（含脏数据拦截）</button>
+    </div>
+
+    <div id="ingest-dirty-box" class="dirty-alert hidden"></div>
+
+    <!-- Manual 11-metric Form -->
+    <form id="form-manual-ingest">
+      <div class="form-grid">
+        <div class="field"><label>运动员 ID</label><input name="athlete_id" value="ATH_NEW_01" required></div>
+        <div class="field"><label>姓名</label><input name="athlete_name" value="赵启航" required></div>
+        <div class="field"><label>测试日期</label><input name="test_date" type="date" value="2026-12-13"></div>
+        <div class="field">
+          <label>专项常模</label>
+          <select name="sport_position">
+            <option value="basketball_guard">篮球 · 后卫</option>
+            <option value="basketball_forward">篮球 · 锋线</option>
+            <option value="basketball_center">篮球 · 内线</option>
+            <option value="football">足球</option>
+            <option value="volleyball">排球</option>
+            <option value="track_jumps">田径跳跃</option>
+          </select>
+        </div>
+
+        <div class="field"><label>体重 BW (kg)</label><input name="bw_kg" type="number" step="0.1" value="79.0" required></div>
+        <div class="field"><label>1. 深蹲 1RM (kg)</label><input name="sq_1rm" type="number" step="0.5" value="150"></div>
+        <div class="field"><label>2. 硬拉 1RM (kg)</label><input name="dl_1rm" type="number" step="0.5" value="182"></div>
+        <div class="field"><label>3. 悬挂高翻 1RM (kg)</label><input name="pc_1rm" type="number" step="0.5" value="96"></div>
+
+        <div class="field"><label>4. IMTP 峰值力 (BW, 留空→L2)</label><input name="imtp_pf_bw" type="number" step="0.05" value="4.95"></div>
+        <div class="field"><label>IMTP 250ms 兑现 (%)</label><input name="imtp_250_pct" type="number" step="1" value="81"></div>
+        <div class="field"><label>IMTP 峰值 RFD (N/s)</label><input name="imtp_rfd" type="number" step="100" value="12600"></div>
+        <div class="field"><label>5. CMJ 高度 (cm)</label><input name="cmj_h_cm" type="number" step="0.1" value="50.5"></div>
+
+        <div class="field"><label>CMJ 相对峰值力 (BW)</label><input name="cmj_pf_bw" type="number" step="0.02" value="3.45"></div>
+        <div class="field"><label>CMJ 起跳耗时 TTT (ms)</label><input name="cmj_ttt_ms" type="number" step="5" value="760"></div>
+        <div class="field"><label>CMJ 离心制动不对称 (%)</label><input name="cmj_asym_ecc" type="number" step="0.5" value="6.5"></div>
+        <div class="field"><label>6. SJ 蹲跳高度 (cm)</label><input name="sj_h_cm" type="number" step="0.1" value="44.2"></div>
+
+        <div class="field"><label>7. 30cm 跌落跳 RSI_FT</label><input name="dj30_rsi_ft" type="number" step="0.02" value="2.45"></div>
+        <div class="field"><label>30cm 跌落跳触地 CT (ms)</label><input name="dj30_ct_ms" type="number" step="1" value="178"></div>
+        <div class="field"><label>8. 45cm 高箱 DJ RSI_FT</label><input name="dj45_rsi_ft" type="number" step="0.02" value="2.38"></div>
+        <div class="field"><label>45cm 高箱触地 CT (ms)</label><input name="dj45_ct_ms" type="number" step="1" value="192"></div>
+
+        <div class="field"><label>9. 左腿叉腰跌落跳 H (cm)</label><input name="sldj_l_h_cm" type="number" step="0.1" value="25.5"></div>
+        <div class="field"><label>左腿叉腰触地 CT (ms)</label><input name="sldj_l_ct_ms" type="number" step="1" value="212"></div>
+        <div class="field"><label>右腿叉腰跌落跳 H (cm)</label><input name="sldj_r_h_cm" type="number" step="0.1" value="23.8"></div>
+        <div class="field"><label>右腿叉腰触地 CT (ms)</label><input name="sldj_r_ct_ms" type="number" step="1" value="224"></div>
+
+        <div class="field"><label>10. 十连跳叉腰衰减 SDI₁₀ (%)</label><input name="sdi_10_pct" type="number" step="0.5" value="13.5"></div>
+        <div class="field"><label>11. 30cm 落地稳定 TTS (ms)</label><input name="tts_30_ms" type="number" step="10" value="980"></div>
+        <div class="field"><label>30cm 落地峰值冲击 (BW)</label><input name="land_pf_bw" type="number" step="0.05" value="3.75"></div>
+        <div class="field">
+          <label>落地末端 500ms 稳态校验</label>
+          <select name="tts_stable_end">
+            <option value="true">有效（已稳定于 BW±5%）</option>
+            <option value="false">无效（末端未收敛稳态）</option>
+          </select>
+        </div>
+      </div>
+      <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm" id="btn-fill-l2">填充 L2 场地降级示例</button>
+        <button type="button" class="btn btn-sm" id="btn-fill-l3">填充 L3 赛季周测示例</button>
+        <button type="button" class="btn btn-sm btn-danger" id="btn-fill-dirty">填充脏数据测试（验证硬校验拦截）</button>
+      </div>
+    </form>
+
+    <!-- Batch CSV Form -->
+    <div id="form-csv-ingest" class="hidden">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <span class="panel-subtitle">支持直接选择本地 CSV 文件或粘贴多行队列数据，逐行执行口径对齐与脏数据拦截</span>
+        <label class="btn btn-sm" style="margin:0;">
+          选择 CSV 文件
+          <input type="file" id="batch-csv-file" accept=".csv,.txt" style="display:none;">
+        </label>
+      </div>
+      <textarea id="batch-csv-text" rows="7" style="width:100%; font-family:var(--font-mono); font-size:11px; padding:8px;"></textarea>
+      <div id="batch-csv-report" style="margin-top:10px;"></div>
+    </div>
+  </div>
+  <div class="dialog-foot">
+    <button type="button" class="btn" id="btn-cancel-ingest">取消</button>
+    <button type="button" class="btn btn-primary" id="btn-submit-ingest">执行校验并入库</button>
+  </div>
+</dialog>
+
+<!-- Coach Reject Reason Dialog -->
+<dialog id="dlg-reject" class="inst-dialog" style="max-width:440px;">
+  <div class="dialog-head">
+    <strong>驳回确定性覆写规则并记录偏好</strong>
+    <button type="button" class="btn btn-sm" id="btn-close-reject">关闭</button>
+  </div>
+  <div class="dialog-body">
+    <div class="panel-subtitle" id="reject-rule-summary">-</div>
+    <div class="field">
+      <label for="reject-reason-input">驳回理由（用于后续规则引擎阈值校准）</label>
+      <textarea id="reject-reason-input" rows="3" placeholder="例如：明日有关键联赛，本条主项调整顺延至下周一执行"></textarea>
+    </div>
+  </div>
+  <div class="dialog-foot">
+    <button type="button" class="btn" id="btn-cancel-reject">取消</button>
+    <button type="button" class="btn btn-danger" id="btn-confirm-reject">确认驳回并留痕</button>
+  </div>
+</dialog>
+
+<!-- Shared Floating Interactive Tooltip & Toast -->
+<div id="chart-tooltip" class="chart-tooltip" role="tooltip"></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="/js/api.js"></script>
+<script src="/js/charts.js"></script>
+<script src="/js/app.js"></script>
+</body>
+</html>
