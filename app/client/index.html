@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>力台工作台 · 联合诊断</title>
+<link rel="icon" href="/coach.ico">
+<link rel="stylesheet" href="/quick.css">
+<script src="/quick.js" defer></script>
+</head>
+<body>
+<header>
+  <nav><div class="brand"><img src="/coach.ico" alt="" width="34" height="34">力台工作台 <small id="env"></small></div>
+    <div id="gateway" role="status"><i></i><span>云端生物力学推理网关 · <b id="connection">连接中</b></span>
+      <span class="meter">剩余诊断算力配额 <strong id="quota">—</strong> 次 <span id="plan"></span></span>
+    </div>
+    <button id="licenseOpen">管理授权</button>
+  </nav>
+</header>
+<main>
+  <div class="toolbar">
+    <h1>力台联合分析</h1>
+    <select id="example" aria-label="加载典型演示案例">
+      <option value="">加载典型演示案例</option>
+      <option value="1">案例 1 · 单腿支撑与快速借力</option>
+      <option value="2">案例 2 · 落地冲击与回弹</option>
+      <option value="3">案例 3 · 左右偏载与发力脱节</option>
+    </select>
+    <button id="new">新建场次</button>
+    <button class="primary" id="import">＋ 导入曲线</button>
+  </div>
+  <div class="workspace">
+    <div class="left">
+      <section class="card session">
+        <div class="row"><h2>本次测试</h2><span id="identity"></span><span class="badge" id="mode"></span></div>
+        <div id="slots" aria-label="测试槽位"></div>
+        <div class="foot"><span>点空位添加，点已测项目切换曲线</span><button id="remove" class="link">移除当前曲线</button></div>
+      </section>
+      <section class="card chart">
+        <div class="row"><h2 id="chartName">力与时间</h2><span id="duration"></span>
+          <div class="legend"><button data-series="Fz" aria-pressed="true">总力</button><button data-series="Fz_left" aria-pressed="true">左</button><button data-series="Fz_right" aria-pressed="true">右</button></div>
+        </div>
+        <div id="plot" aria-label="垂直力与时间曲线">
+          <canvas id="curve"></canvas><div id="handles"></div><div id="bubble" hidden></div><div id="readout" hidden></div>
+          <div id="empty" hidden>导入一条曲线或选择顶部演示案例</div>
+        </div>
+        <div id="controls">
+          <label>特征点 <select id="point" aria-label="选择特征点"></select></label>
+          <label><input type="number" id="time" aria-label="特征点时间" step="any" min="0"> 毫秒</label>
+          <button id="restore" class="link">还原标记</button>
+        </div>
+        <div id="compute" class="foot"><span>拖动竖线或输入时间。调整结束后自动重算，每次扣 1 次。</span>
+          <button id="run" class="primary">诊断本次 · 1 次</button></div>
+      </section>
+      <div id="message" role="status"></div>
+    </div>
+    <section class="card decision" aria-label="教练决策报告">
+      <div id="brief">
+        <div class="lead">
+          <div class="row"><h2>教练速览</h2><span id="reportState">待诊断</span></div>
+          <h3 id="headline">选择曲线，查看训练重点</h3>
+          <div id="chain"></div>
+        </div>
+        <div class="body">
+          <div class="row"><h2>四项表现</h2><span id="risk" class="badge">待测</span></div>
+          <div id="bars"></div>
+          <div id="warnings"></div>
+          <div class="row issues"><h2>动作观察</h2><small>点标签定位曲线</small></div>
+          <div id="issues"></div>
+          <div class="advice"><b>训练方向</b><p id="tip">完成诊断后查看调整建议。</p></div>
+          <details id="details"><summary>查看底层数据</summary><div id="metrics"></div></details>
+          <small>训练筛查仅提示需要复核的表现，不能用于确诊伤病。</small>
+        </div>
+      </div>
+      <div id="lock" hidden>
+        <div><span class="shield">⚠</span><h2 id="lockTitle"></h2><p id="lockText"></p>
+          <label>输入新授权码 / 刷新配额<input type="password" id="unlockKey" autocomplete="off" placeholder="留空可刷新当前配额"></label>
+          <button id="unlock" class="primary">刷新配额</button><p id="unlockNote" role="status"></p>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+<dialog id="license">
+  <form id="licenseForm"><h2>管理授权</h2><p id="licenseInfo"></p>
+    <label>授权码<input id="key" type="password" autocomplete="off" placeholder="留空刷新当前配额"></label>
+    <p role="status" id="licenseNote"></p>
+    <div class="actions"><button type="button" data-close>取消</button><button class="primary">应用并刷新</button></div>
+  </form>
+</dialog>
+<dialog id="input">
+  <form id="recordForm"><h2 id="inputTitle">导入曲线</h2>
+    <div class="pair">
+      <label>队员编号<input id="athlete" maxlength="64" required></label>
+      <label>本次场次编号<input id="session" maxlength="64" required></label>
+    </div>
+    <div id="dataFields">
+      <label>测试动作<select id="type"></select></label>
+      <div class="pair">
+        <label>采样率（Hz）<input type="number" id="fs" min="100" max="5000" value="1000" required></label>
+        <label>体重（公斤）<input type="number" id="mass" min="10" max="400" step="any" placeholder="静站段可自动识别"></label>
+      </div>
+      <label id="dropLabel" hidden>跌落高度（厘米）<input type="number" id="drop" min="1" max="300" step="any" value="30"></label>
+      <label>选择 CSV 或 JSON<input type="file" id="file" accept=".csv,.txt,.json"></label>
+      <small>力值单位为牛顿。支持 Fz 或 Fz_left / Fz_right、Fz_L / Fz_R。时间列 time_s 或 time_ms 优先于所填采样率。请保留完整动作与静站段。</small>
+    </div>
+    <p id="inputInfo"></p><p id="inputError" role="alert"></p>
+    <div class="actions"><button type="button" data-close>取消</button><button class="primary" id="submitRecord">导入</button></div>
+  </form>
+</dialog>
+</body></html>

@@ -29,6 +29,26 @@ def _tex_escape(text: Any) -> str:
     return s
 
 
+def standard_lines(diagnosis):
+    f = diagnosis["standards"]
+    m, p = f["monitoring"], f["phase"]
+    yield f"CMJ · {f['label']} / 当日 {f['today_label']} · {diagnosis['readiness']['light_label']} · {f['version']}"
+    yield " / ".join(f["trace"])
+    yield f"个人监测 {m['flag']} · 基线 {m['baseline'] or '待测'} · {m['note']}"
+    if m["drop_pct"] is not None:
+        yield f"本次较基线下降 {m['drop_pct']:.2f}% · 高负荷容量系数 {diagnosis['readiness']['volume_coeff']:.2f}"
+    if diagnosis["derived"]["imtp_is_proxy"]:
+        yield "IMTP 与 DSI 为回归估算，未用于正式分组。"
+    yield f"向心净冲量 {p['total'] if p['total'] is not None else '—'} N·s · {p['quartile'] or '未分档'} · P1 / P2 = {p['p1'] if p['p1'] is not None else '—'} / {p['p2'] if p['p2'] is not None else '—'} · {p['quadrant'] or p['note']}"
+    yield from f["actions"]
+    yield "图 1 为精英双脚助跑跳样本，图 3–6 为篮球分位。训练参考不能单独用于伤病诊断。"
+    for r in f["rows"]:
+        if r["value"] is not None:
+            yield f"{r['label']} {r['value']:.5g} {r['unit']} · {r['result']} · {r['reference']}（{r['source']}）"
+    if not diagnosis["waveform_attached"]:
+        yield "本次未导入波形，MBDI 模拟数据仅用于演示。"
+
+
 def generate_latex_report(
     athlete: dict[str, Any],
     diagnosis: dict[str, Any],
@@ -36,8 +56,9 @@ def generate_latex_report(
     mf_data: dict[str, Any] | None = None,
 ) -> str:
     """Generates a XeLaTeX-ready bilingual (Chinese/English) biomechanics report."""
-    d = diagnosis["derived"]
-    gate_a = diagnosis["gates"]["safety_mahalanobis"]
+    d = {k: "-" if v is None else round(v, 4) if isinstance(v, float) else v
+         for k, v in diagnosis["derived"].items()}
+    gate_a = {k: "-" if v is None else v for k, v in diagnosis["gates"]["safety_mahalanobis"].items()}
     gate_b = diagnosis["gates"]["bayesian_fatigue"]
     arch = diagnosis["archetype"]
     tier = diagnosis["tier"]
@@ -50,7 +71,7 @@ def generate_latex_report(
             f"    {_tex_escape(st['code'])} & {_tex_escape(st['priority'])} & {_tex_escape(st['name'])} & {_tex_escape(st['observed'])} \\\\"
         )
     if not triggered_rows:
-        triggered_rows.append(r"    -- & PASS & 无异常亚型触发 (All Metrics in Corridor) & -- \\")
+        triggered_rows.append(r"    -- & -- & 已测项未触发亚型，缺测不判定 & -- \\")
 
     diff_rows = []
     for card in prescription["diff_cards"]:
@@ -61,7 +82,7 @@ def generate_latex_report(
         )
 
     mf_section = ""
-    if mf_data and mf_data.get("available"):
+    if diagnosis["waveform_attached"] and mf_data and mf_data.get("available"):
         mf_section = f"""
 \\section*{{五、高阶双侧多重分形耦合诊断 / Bilateral Multifractal Analysis (RB-YMFDXA / MBDI)}}
 \\begin{{itemize}}
@@ -72,6 +93,9 @@ def generate_latex_report(
 \\end{{itemize}}
 """
 
+    standards_text = "\n".join(_tex_escape(line) + r"\par" for line in standard_lines(diagnosis))
+    plan_text = "\n".join(_tex_escape(slot["day"] + " · " + slot["exercise"] + " · " + slot["prescription"]) + r"\par"
+                          for slot in prescription["final_weekly_plan"])
     return f"""% !TEX program = xelatex
 \\documentclass[10pt,a4paper]{{article}}
 \\usepackage{{ctex}}
@@ -83,7 +107,7 @@ def generate_latex_report(
 \\definecolor{{tealok}}{{HTML}}{{0F766E}}
 
 \\title{{\\textbf{{力台神经肌肉生物力学诊断与确定性处方报告}} \\\\ \\large Force Plate Neuromuscular Diagnostics \\& Deterministic Prescription Report}}
-\\author{{力台数据解读工作台 · 确定性算法内核 v2.0}}
+\\author{{力台数据解读工作台 · 确定性算法内核 v2.1}}
 \\date{{{now_str}}}
 
 \\begin{{document}}
@@ -100,14 +124,16 @@ def generate_latex_report(
 \\hrule
 \\vspace{{0.6em}}
 
+\\section*{{数据标准与当日调整}}
+{standards_text}
 \\section*{{一、顶层双门控与耦合定型 / Top-Level Dual Gates \\& Primary Archetype}}
 \\begin{{itemize}}
     \\item \\textbf{{主耦合画像 (Primary Archetype):}} {_tex_escape(arch['code'])} · {_tex_escape(arch['name'])} \\\\
           \\emph{{生理瓶颈:}} {_tex_escape(arch['bottleneck'])}
     \\item \\textbf{{门控 A · 安全与马氏距离隐性代偿 (Safety \\& Mahalanobis Gate):}} \\textbf{{{_tex_escape(gate_a['status'])}}} ---
           $D_M^2 = {gate_a['d_m2']}$ ($\\chi^2_{{4,0.99}} = {gate_a['critical_99']}$, $p = {gate_a['p_value']}$)
-    \\item \\textbf{{门控 B · 贝叶斯真疲劳概率 (Bayesian True-Fatigue Gate):}} \\textbf{{{_tex_escape(gate_b['status'])}}} ---
-          $P(\\Delta_{{\\text{{true}}}} < -\\text{{SWC}}) = {gate_b['posterior_prob_pct']}\\%$ (容量系数 $\\times {gate_b['volume_coeff']}$ / 强度系数 $\\times {gate_b['intensity_coeff']}$)
+    \\item \\textbf{{门控 B · 贝叶斯下降概率（模型参考）:}} \\textbf{{{_tex_escape(gate_b['status'])}}} ---
+          $P(\\Delta_{{\\text{{true}}}} < -\\text{{SWC}}) = {gate_b['posterior_prob_pct']}\\%$ (容量系数 $\\times {diagnosis['readiness']['volume_coeff']}$ / 强度系数 $\\times {diagnosis['readiness']['intensity_coeff']}$)
 \\end{{itemize}}
 
 \\section*{{二、12项核心派生生物力学指标 / Derived Biomechanical Metrics}}
@@ -146,6 +172,8 @@ $\\text{{ILA}}_{{\\text{{RSI}}}}$ & {d['ila_rsi_pct']}\\% & USR & {d['usr']} & $
 \\bottomrule
 \\end{{longtable}}
 
+\\subsection*{{当日调整后的训练计划}}
+{plan_text}
 {mf_section}
 
 \\section*{{六、力台 × VBT 跨周期减量窗口预测 / Banister ODE Tapering Forecast}}
@@ -174,7 +202,7 @@ def generate_printable_html_report(
         f"<tr><td><code>{esc(s['code'])}</code></td><td><b>{esc(s['priority'])}</b></td>"
         f"<td>{esc(s['name'])}</td><td><code>{esc(s['observed'])}</code></td></tr>"
         for s in diagnosis["subtypes"]["triggered"]
-    ) or "<tr><td colspan='4'>所有 14 项异常亚型布尔判据均未触发（指标落入目标走廊）</td></tr>"
+    ) or "<tr><td colspan='4'>已测项未触发亚型，缺测不判定</td></tr>"
 
     diff_rows = "".join(
         f"<tr><td><b>{esc(c['level'])}</b></td><td>{esc(c['title'])}<br><small>{esc(c['trace']['trigger_metric'])}</small></td>"
@@ -185,7 +213,7 @@ def generate_printable_html_report(
     )
 
     mf_html = ""
-    if mf_data and mf_data.get("available"):
+    if diagnosis["waveform_attached"] and mf_data and mf_data.get("available"):
         mf_html = (
             f"<h2>5. Lab Pro 双侧多重分形耦合诊断 (RB-YMFDXA / MBDI)</h2>"
             f"<p>{esc(mf_data['summary'])}</p>"
@@ -224,11 +252,13 @@ def generate_printable_html_report(
   <div><b>生成时间:</b> <code>{now_str}</code></div>
 </div>
 
+<h2>数据标准与当日调整</h2>
+<ul>{''.join('<li>' + esc(line) + '</li>' for line in standard_lines(diagnosis))}</ul>
 <h2>1. 顶层双门控与主耦合画像 (Top-Level Dual Gates &amp; Archetype)</h2>
 <p>
-  <span class="badge {'veto' if gate_a['veto'] else 'pass'}">门控 A · 安全/马氏距离: {esc(gate_a['status'])} (D_M²={gate_a['d_m2']}, p={gate_a['p_value']})</span>
+  <span class="badge {'veto' if gate_a['veto'] else 'pass'}">门控 A · 安全/马氏距离: {esc(gate_a['status'])} (D_M²={esc(gate_a['d_m2'])}, p={esc(gate_a['p_value'])})</span>
   &nbsp;
-  <span class="badge {'veto' if gate_b['triggered'] else 'pass'}">门控 B · 贝叶斯真疲劳: {esc(gate_b['status'])} (P={gate_b['posterior_prob_pct']}%)</span>
+  <span class="badge {'veto' if gate_b['triggered'] else 'pass'}">门控 B · 贝叶斯模型参考: {esc(gate_b['status'])} (P={gate_b['posterior_prob_pct']}%)</span>
 </p>
 <p><b>主耦合画像:</b> <code>{esc(arch['code'])}</code> {esc(arch['name'])} — {esc(arch['bottleneck'])}</p>
 
@@ -255,6 +285,10 @@ def generate_printable_html_report(
   {diff_rows}
 </table>
 
+<h3>当日调整后的训练计划</h3>
+<table><tr><th>日程</th><th>模块</th><th>动作</th><th>执行说明</th></tr>
+{''.join('<tr>' + ''.join('<td>' + esc(slot[k]) + '</td>' for k in ('day','slot','exercise','prescription')) + '</tr>' for slot in prescription["final_weekly_plan"])}
+</table>
 {mf_html}
 
 <h2>6. 跨周期 ODE 疲劳-恢复与赛前减量窗口 (Banister ODE Tapering)</h2>

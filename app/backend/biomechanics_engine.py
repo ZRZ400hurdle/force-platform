@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import math
 from typing import Any
+from datetime import date
+from . import standards
 
 import numpy as np
 from scipy import optimize, stats
@@ -50,48 +52,6 @@ def _epley_1rm(weight_kg: float, reps: int = 1) -> float:
     return weight_kg * (1.0 + reps / 30.0)
 
 
-def _generate_hop10_from_summary(
-    bw_kg: float,
-    dj30_rsi_ft: float,
-    dj30_ct_s: float,
-    sdi_10_pct: float,
-) -> list[dict[str, float]]:
-    """
-    Construct a physically consistent 10-hop (indices 1..10) akimbo sequence when
-    only summary scalars (SDI_10, DJ30 baseline) are provided by legacy hardware.
-    Explicitly marked as summary-reconstructed; when raw per-hop arrays exist, raw arrays are used directly.
-    """
-    hops = []
-    # Hop 1 is the initiation hop (excluded from 10/5 RJT calculation)
-    base_ct = max(0.145, min(0.245, dj30_ct_s * 0.96))
-    base_rsi = max(1.30, dj30_rsi_ft * 1.02)
-    # Match target SDI_10 stiffness decay across hops 2..10
-    decay_frac = max(0.02, min(0.45, sdi_10_pct / 100.0))
-    for i in range(1, 11):
-        if i == 1:
-            ct_i = base_ct * 1.18
-            rsi_i = base_rsi * 0.84
-        else:
-            # Smooth progressive fatigue curve accelerating slightly after hop 5
-            prog = (i - 2) / 8.0
-            stiff_drop = decay_frac * (0.55 * prog + 0.45 * (prog ** 1.6))
-            # Stiffness scales ~ 1 / CT^2, so CT drifts up by ~ (1 / sqrt(1 - drop) - 1)
-            ct_scale = 1.0 / math.sqrt(max(0.45, 1.0 - stiff_drop * 0.85))
-            ct_i = base_ct * ct_scale
-            rsi_i = base_rsi * (1.0 - stiff_drop * 0.92)
-        ft_i = rsi_i * ct_i
-        h_i = _height_m_from_ft(ft_i)
-        hops.append(
-            {
-                "hop": i,
-                "ct_s": round(ct_i, 4),
-                "ft_s": round(ft_i, 4),
-                "h_m": round(h_i, 4),
-            }
-        )
-    return hops
-
-
 # ---------------------------------------------------------------------------
 # 1. API Schema Normalization & Unit Alignment Layer
 # ---------------------------------------------------------------------------
@@ -121,9 +81,9 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
     elif bw_kg is not None:
         bw_n = bw_kg * G_ACCEL
     else:
-        bw_kg = 78.0
-        bw_n = bw_kg * G_ACCEL
-        log.append("未提供体重字段，临时回退 78.0kg（请在实测中由力台静立校准体重）")
+        raise ValueError("请提供实测体重 bw_kg 或静立重力 bw_n。")
+    if bw_kg < 5 or bw_kg > 500:
+        raise ValueError("请核对体重单位，需输入 kg。")
 
     # Barbell 1RM / 3-5RM Epley normalization
     sq_w = pick("sq_1rm", "SQ_1RM", "squat_kg", "squat")
@@ -150,7 +110,8 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
     # IMTP peak force: handle BW input, N total force, or Net force (VALD/Hawkin net flag)
     imtp_pf_n = pick("imtp_pf_n", "IMTP_PF", "imtpPeakForceN", "imtp_peak_force_n")
     imtp_pf_bw = pick("imtp_pf_bw", "imtpPeak", "imtp_rel")
-    imtp_is_net = bool(raw.get("imtp_is_net_force") or raw.get("isNetForce") or vendor == "vald_net")
+    net_flag = raw.get("imtp_is_net_force", raw.get("isNetForce", vendor == "vald_net"))
+    imtp_is_net = str(net_flag).strip().lower() in ("true", "yes", "1")
     if imtp_pf_n is not None:
         if imtp_is_net:
             orig = imtp_pf_n
@@ -160,44 +121,62 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
             )
         imtp_pf_bw = imtp_pf_n / bw_n
     elif imtp_pf_bw is not None:
+        imtp_pf_bw += int(imtp_is_net)
         imtp_pf_n = imtp_pf_bw * bw_n
 
     # IMTP 100ms, 250ms & RFD
     imtp_f100_n = pick("imtp_f100_n", "IMTP_F100", "forceAt100ms")
     imtp_f250_n = pick("imtp_f250_n", "IMTP_F250", "forceAt250ms")
     imtp_250_pct = pick("imtp_250_pct", "imtp250Pct", "eta_250")
-    imtp_rfd = pick("imtp_rfd", "IMTP_RFD100", "imtpRfd", "peakRfd")
-
-    if imtp_pf_n is not None:
+    imtp_rfd = pick("imtp_rfd", "imtpRfd", "peakRfd")
+    extra = standards.extra_inputs(raw, pick)
+    extra["imtp_rfd_100"] = pick("imtp_rfd_100", "IMTP_RFD100")
+    if imtp_is_net:
+        for field in ("imtp_start_n", "imtp_f50_n", "imtp_f150_n", "imtp_f200_n"):
+            if extra[field] is not None:
+                extra[field] += bw_n
+        if imtp_f100_n is not None:
+            imtp_f100_n += bw_n
         if imtp_f250_n is not None:
-            if imtp_is_net and imtp_f250_n < imtp_pf_n * 0.85:
-                imtp_f250_n = imtp_f250_n + bw_n
-            imtp_250_pct = (imtp_f250_n / imtp_pf_n) * 100.0
+            imtp_f250_n += bw_n
+    if imtp_f100_n is not None and extra["imtp_start_n"] is None and extra["imtp_rfd_100"] is None:
+        log.append("未录入 IMTP 发力起点总力，以静立 BW 近似，0–100 ms RFD 为估计值。")
+    if imtp_pf_n:
+        if imtp_f250_n is not None:
+            imtp_250_pct = imtp_f250_n / imtp_pf_n * 100
         elif imtp_250_pct is not None:
-            imtp_f250_n = imtp_pf_n * (imtp_250_pct / 100.0)
+            imtp_f250_n = imtp_pf_n * (imtp_250_pct / 100)
 
-        if imtp_f100_n is None and imtp_rfd is not None:
-            # First-principles linear impulse approximation over 0-100ms starting from BW_N
-            imtp_f100_n = min(imtp_pf_n * 0.82, bw_n + 0.10 * imtp_rfd * 0.92)
-        elif imtp_f100_n is not None and imtp_is_net:
-            imtp_f100_n = imtp_f100_n + bw_n
+    # Respect explicit SI / cm / ms suffixes. Only unlabelled legacy aliases
+    # allow the original unit inference.
+    def physical(data, keys, small_unit, si_unit, factor, limit):
+        for key in keys:
+            x = _safe_float(data.get(key))
+            if x is None:
+                continue
+            if key.endswith(small_unit) or key == "jumpHeightCm":
+                return x / factor
+            if key.endswith(si_unit):
+                return x
+            return x / factor if x > limit else x
+        return None
 
-    # Jump heights: accept cm (> 2.5) or meters (<= 2.5)
-    def norm_height_m(val: float | None, name: str) -> float | None:
-        if val is None:
-            return None
-        if val > 2.5:
-            return val / 100.0
-        return val
+    def height(*keys, data=raw):
+        return physical(data, keys, "_cm", "_m", 100., 2.5)
 
-    def norm_time_s(val: float | None) -> float | None:
-        if val is None:
-            return None
-        if val > 5.0:
-            return val / 1000.0
-        return val
+    def seconds(*keys, data=raw):
+        return physical(data, keys, "_ms", "_s", 1000., 5.)
 
-    cmj_h_m = norm_height_m(pick("cmj_h_cm", "cmj_h_m", "CMJ_H", "cmjHeight", "jumpHeightCm"), "CMJ")
+    cmj_h_m = height("cmj_h_cm", "cmj_h_m", "CMJ_H", "cmjHeight", "jumpHeightCm")
+    if extra["cmj_h_ft_cm"] is not None:
+        extra["cmj_height_method"] = "ft"
+        if cmj_h_m is None:
+            cmj_h_m = extra["cmj_h_ft_cm"] / 100
+    elif extra["cmj_height_method"] == "ft" and cmj_h_m is not None:
+        extra["cmj_h_ft_cm"] = cmj_h_m * 100
+    elif extra["cmj_h_imp_cm"] is not None and cmj_h_m is None:
+        cmj_h_m = extra["cmj_h_imp_cm"] / 100
+        extra["cmj_height_method"] = "impulse"
     cmj_pf_n = pick("cmj_pf_n", "CMJ_PF", "cmjPeakForceN")
     cmj_pf_bw = pick("cmj_pf_bw", "cmjPeak")
     if cmj_pf_n is not None:
@@ -205,22 +184,20 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
     elif cmj_pf_bw is not None:
         cmj_pf_n = cmj_pf_bw * bw_n
 
-    cmj_ttt_s = norm_time_s(pick("cmj_ttt_ms", "cmj_ttt_s", "CMJ_TTT", "timeToTakeoff"))
-    cmj_asym_con = pick("cmj_asym_con", "CMJ_ASYM_CON", "CMJ_ASYM", default=None)
-    cmj_asym_ecc = pick("cmj_asym_ecc", "CMJ_ASYM_ECC", default=None)
-    if cmj_asym_ecc is None and cmj_asym_con is not None:
-        cmj_asym_ecc = cmj_asym_con
+    cmj_ttt_s = seconds("cmj_ttt_ms", "cmj_ttt_s", "CMJ_TTT", "timeToTakeoff")
+    cmj_asym_con = pick("cmj_asym_con", "cmj_asym_con_pct", "CMJ_ASYM_CON", "CMJ_ASYM")
+    cmj_asym_ecc = pick("cmj_asym_ecc", "cmj_asym_ecc_pct", "CMJ_ASYM_ECC")
     cmj_ecc_pwr = pick("cmj_ecc_power", "CMJ_ECC_PWR", default=None)
 
-    sj_h_m = norm_height_m(pick("sj_h_cm", "sj_h_m", "SJ_H", "sjHeight"), "SJ")
+    sj_h_m = height("sj_h_cm", "sj_h_m", "SJ_H", "sjHeight")
     sj_pf_n = pick("sj_pf_n", "SJ_PF")
     sj_rfd = pick("sj_rfd", "SJ_RFD")
     sj_pre_dip_pct = pick("sj_pre_dip_pct", "SJ_PRE_DIP_PCT", default=0.0) or 0.0
 
     # 30cm Drop Jump & High Box DJ (45cm) — RSI_FT / RSI_JH harmonization
-    dj30_ct_s = norm_time_s(pick("dj30_ct_ms", "dj30_ct_s", "DJ30_CT", "dj30Ct"))
-    dj30_ft_s = norm_time_s(pick("dj30_ft_ms", "dj30_ft_s", "DJ30_FT"))
-    dj30_h_m = norm_height_m(pick("dj30_h_cm", "dj30_h_m", "DJ30_H"), "DJ30")
+    dj30_ct_s = seconds("dj30_ct_ms", "dj30_ct_s", "DJ30_CT", "dj30Ct")
+    dj30_ft_s = seconds("dj30_ft_ms", "dj30_ft_s", "DJ30_FT")
+    dj30_h_m = height("dj30_h_cm", "dj30_h_m", "DJ30_H")
     dj30_rsi_ft_in = pick("dj30_rsi_ft", "dj30Rsi", "DJ30_RSI_FT")
     dj30_rsi_jh_in = pick("dj30_rsi_jh", "DJ30_RSI_JH")
 
@@ -241,16 +218,16 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
             dj30_h_m = _height_m_from_ft(dj30_ft_s)
 
     # 45cm / High-box DJ
-    dj45_ct_s = norm_time_s(pick("dj45_ct_ms", "dj45_ct_s", "DJ45_CT"))
-    dj45_ft_s = norm_time_s(pick("dj45_ft_ms", "dj45_ft_s", "DJ45_FT"))
-    dj45_h_m = norm_height_m(pick("dj45_h_cm", "dj45_h_m", "DJ45_H"), "DJ45")
+    dj45_ct_s = seconds("dj45_ct_ms", "dj45_ct_s", "DJ45_CT")
+    dj45_ft_s = seconds("dj45_ft_ms", "dj45_ft_s", "DJ45_FT")
+    dj45_h_m = height("dj45_h_cm", "dj45_h_m", "DJ45_H")
     dj45_rsi_ft_in = pick("dj45_rsi_ft", "dj45Rsi", "DJ45_RSI_FT")
 
-    if dj45_rsi_ft_in is not None and dj45_ct_s is None and dj30_ct_s is not None:
-        # Derive consistent CT shift from gamma when only RSI is entered
-        dj30_rsi_ref = (dj30_ft_s / dj30_ct_s) if (dj30_ft_s and dj30_ct_s) else 2.2
-        gamma_est = dj45_rsi_ft_in / max(0.5, dj30_rsi_ref)
-        dj45_ct_s = dj30_ct_s * (1.06 if gamma_est >= 0.95 else (1.18 + max(0.0, 0.95 - gamma_est) * 0.65))
+    dj45_jh = pick("dj45_rsi_jh", "DJ45_RSI_JH")
+    if dj45_h_m is None and dj45_jh is not None and dj45_ct_s:
+        dj45_h_m = dj45_jh * dj45_ct_s
+    if dj45_ct_s is None and dj45_rsi_ft_in is not None:
+        log.append("45 cm DJ 缺少 CT，仅保留所报 FT/CT，不推算箱高曲线或 H/CT。")
     if dj45_ct_s is not None and dj45_ct_s > 0:
         if dj45_ft_s is None and dj45_h_m is not None:
             dj45_ft_s = _ft_from_height_m(dj45_h_m)
@@ -261,12 +238,12 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
             dj45_h_m = _height_m_from_ft(dj45_ft_s)
 
     # Single-leg Drop Jump (Akimbo) L & R
-    sl_l_h = norm_height_m(pick("sldj_l_h_cm", "sldj_l_h_m", "SLDJ_L_H"), "SLDJ_L")
-    sl_l_ct = norm_time_s(pick("sldj_l_ct_ms", "sldj_l_ct_s", "SLDJ_L_CT"))
-    sl_l_ft = norm_time_s(pick("sldj_l_ft_ms", "sldj_l_ft_s", "SLDJ_L_FT"))
-    sl_r_h = norm_height_m(pick("sldj_r_h_cm", "sldj_r_h_m", "SLDJ_R_H"), "SLDJ_R")
-    sl_r_ct = norm_time_s(pick("sldj_r_ct_ms", "sldj_r_ct_s", "SLDJ_R_CT"))
-    sl_r_ft = norm_time_s(pick("sldj_r_ft_ms", "sldj_r_ft_s", "SLDJ_R_FT"))
+    sl_l_h = height("sldj_l_h_cm", "sldj_l_h_m", "SLDJ_L_H")
+    sl_l_ct = seconds("sldj_l_ct_ms", "sldj_l_ct_s", "SLDJ_L_CT")
+    sl_l_ft = seconds("sldj_l_ft_ms", "sldj_l_ft_s", "SLDJ_L_FT")
+    sl_r_h = height("sldj_r_h_cm", "sldj_r_h_m", "SLDJ_R_H")
+    sl_r_ct = seconds("sldj_r_ct_ms", "sldj_r_ct_s", "SLDJ_R_CT")
+    sl_r_ft = seconds("sldj_r_ft_ms", "sldj_r_ft_s", "SLDJ_R_FT")
 
     if sl_l_ft is None and sl_l_h is not None:
         sl_l_ft = _ft_from_height_m(sl_l_h)
@@ -280,31 +257,30 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
     # Support shorthand sl_asym override (e.g., interactive sandbox slider)
     sl_asym_override = pick("sl_asym_override")
 
-    # 10-Hop Akimbo array (raw per-hop preferred; fallback to summary reconstruction if sdi_10 given)
+    # Ten rebound contacts, excluding the initial CMJ before these contacts.
     hop10_raw = raw.get("hop10_hops")
-    hop10_reconstructed = False
-    hop10_list: list[dict[str, float]] | None = None
-    if isinstance(hop10_raw, list) and len(hop10_raw) >= 6:
+    hop10_list = None
+    if isinstance(hop10_raw, list) and len(hop10_raw) == 10:
         hop10_list = []
         for idx, item in enumerate(hop10_raw, start=1):
-            ct_i = norm_time_s(_safe_float(item.get("ct_s") if item.get("ct_s") is not None else item.get("ct_ms")))
-            ft_i = norm_time_s(_safe_float(item.get("ft_s") if item.get("ft_s") is not None else item.get("ft_ms")))
-            h_i = norm_height_m(_safe_float(item.get("h_m") if item.get("h_m") is not None else item.get("h_cm")), f"HOP{idx}")
+            if not isinstance(item, dict):
+                continue
+            ct_i = seconds("ct_s", "ct_ms", data=item)
+            ft_i = seconds("ft_s", "ft_ms", data=item)
+            h_i = height("h_m", "h_cm", data=item)
             if ct_i and ct_i > 0:
                 if ft_i is None and h_i is not None:
                     ft_i = _ft_from_height_m(h_i)
                 elif h_i is None and ft_i is not None:
                     h_i = _height_m_from_ft(ft_i)
-                if ft_i is not None and h_i is not None:
+                if ft_i and h_i and ft_i > 0 and h_i > 0:
                     hop10_list.append({"hop": idx, "ct_s": ct_i, "ft_s": ft_i, "h_m": h_i})
-    elif pick("sdi_10_pct", "sdi") is not None and dj30_ct_s is not None and dj30_ft_s is not None:
-        hop10_list = _generate_hop10_from_summary(
-            bw_kg, dj30_ft_s / dj30_ct_s, dj30_ct_s, float(pick("sdi_10_pct", "sdi") or 12.0)
-        )
-        hop10_reconstructed = True
+    if hop10_raw and len(hop10_list or []) != 10:
+        log.append("十连跳需 10 个有效反跳，启动跳另计。未生成 10/5 指标。")
+        hop10_list = None
 
     # 30cm Landing TTS
-    tts_30_s = norm_time_s(pick("tts_30_ms", "tts_30_s", "TTS_30", "tts"))
+    tts_30_s = seconds("tts_30_ms", "tts_30_s", "TTS_30", "tts")
     land_pf_bw = pick("land_pf_bw", "LAND_PF_BW")
     land_pf_n = pick("land_pf_n", "LAND_PF")
     if land_pf_n is not None:
@@ -318,8 +294,12 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
 
     normalized = {
         "vendor": vendor,
-        "test_date": raw.get("test_date", "2026-12-13"),
-        "sport_position": raw.get("sport_position", "basketball_guard"),
+        **extra,
+        "test_date": raw.get("test_date") or date.today().isoformat(),
+        "sport_position": raw.get("sport_position") or "general",
+        "dj30_rsi_ft": dj30_rsi_ft_in, "dj30_rsi_jh": dj30_rsi_jh_in,
+        "dj45_rsi_ft": dj45_rsi_ft_in, "dj45_rsi_jh": dj45_jh,
+        "sdi_10_pct": pick("sdi_10_pct", "sdi"),
         "bw_kg": round(bw_kg, 2),
         "bw_n": round(bw_n, 2),
         "sq_1rm": sq_w,
@@ -349,9 +329,9 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
         "dj45_ct_s": dj45_ct_s,
         "dj45_ft_s": dj45_ft_s,
         "dj20_rsi_ft": pick("dj20_rsi_ft"),
-        "dj20_ct_s": norm_time_s(pick("dj20_ct_ms", "dj20_ct_s")),
+        "dj20_ct_s": seconds("dj20_ct_ms", "dj20_ct_s"),
         "dj60_rsi_ft": pick("dj60_rsi_ft"),
-        "dj60_ct_s": norm_time_s(pick("dj60_ct_ms", "dj60_ct_s")),
+        "dj60_ct_s": seconds("dj60_ct_ms", "dj60_ct_s"),
         "sldj_l_h_m": sl_l_h,
         "sldj_l_ct_s": sl_l_ct,
         "sldj_l_ft_s": sl_l_ft,
@@ -360,7 +340,7 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
         "sldj_r_ft_s": sl_r_ft,
         "sl_asym_override": sl_asym_override,
         "hop10_hops": hop10_list,
-        "hop10_reconstructed": hop10_reconstructed,
+        "hop10_reconstructed": False,
         "tts_30_s": tts_30_s,
         "land_pf_n": land_pf_n,
         "land_pf_bw": land_pf_bw,
@@ -386,6 +366,7 @@ def validate_dirty_data(norm: dict[str, Any]) -> dict[str, Any]:
     bw_kg = norm["bw_kg"]
     bw_n = norm["bw_n"]
 
+    errors.extend(standards.validate(norm))
     if bw_kg < 35.0 or bw_kg > 165.0:
         errors.append({
             "code": "GATE_BW_RANGE",
@@ -404,7 +385,7 @@ def validate_dirty_data(norm: dict[str, Any]) -> dict[str, Any]:
                 "field": "sj_h_m",
                 "message": (
                     f"SJ 高度 ({sj_h*100:.1f}cm) 反超 CMJ ({cmj_h*100:.1f}cm) 达 +{diff_cm:.1f}cm (>1.5cm 测量容差)，"
-                    "判定存在预蹲反弓作弊或数据录反，拦截入库。"
+                    "超出工作台复核线，请核对 SJ 静止起动、摆臂协议和数据顺序。"
                 ),
             })
 
@@ -415,23 +396,23 @@ def validate_dirty_data(norm: dict[str, Any]) -> dict[str, Any]:
             "field": "sj_pre_dip_pct",
             "message": (
                 f"SJ 起跳前检测到 {norm['sj_pre_dip_pct']:.1f}% BW 反向卸载波谷 (>5% BW 阈值)，"
-                "存在隐性预蹲反弓作弊，当次 SJ 试跳无效。"
+                "可能存在反向动作，请复核波形后重新测试。"
             ),
         })
 
-    # Rule 3: IMTP peak force below theoretical biomechanical lower bound of Squat 1RM
+    # Rule 3: IMTP peak force below local review threshold of Squat 1RM
     imtp_pf_n = norm.get("imtp_pf_n")
     sq_1rm = norm.get("sq_1rm")
     if imtp_pf_n is not None and sq_1rm is not None:
-        # Static system load at 1RM squat is (sq_1rm + bw_kg)*g; isometric mid-thigh pull must exceed this
+        # Static system load at 1RM squat is (sq_1rm + bw_kg)*g; cross-test heuristic only
         theo_lower_n = (sq_1rm + bw_kg) * G_ACCEL * 1.02
         if imtp_pf_n < theo_lower_n:
             errors.append({
                 "code": "GATE_IMTP_BELOW_SQ_BOUND",
                 "field": "imtp_pf_n",
                 "message": (
-                    f"IMTP 峰值总力 ({imtp_pf_n:.0f}N / {imtp_pf_n/bw_n:.2f}BW) 低于深蹲 1RM ({sq_1rm:.0f}kg) 对应的理论力学下界 "
-                    f"({theo_lower_n:.0f}N)，提示拉姿发力滑脱、握力受限或厂商接口返回净力未加 BW_N。"
+                    f"IMTP 峰值总力 ({imtp_pf_n:.0f}N / {imtp_pf_n/bw_n:.2f}BW) 低于深蹲 1RM ({sq_1rm:.0f}kg) 对应的项目复核线 "
+                    f"({theo_lower_n:.0f}N)，请核对动作与净力口径，此线是经验设定。"
                 ),
             })
 
@@ -487,11 +468,11 @@ def validate_dirty_data(norm: dict[str, Any]) -> dict[str, Any]:
 def determine_fallback_tier(norm: dict[str, Any]) -> dict[str, Any]:
     has_imtp = norm.get("imtp_pf_bw") is not None
     has_barbell = norm.get("sq_1rm") is not None or norm.get("dl_1rm") is not None
-    has_cmj = norm.get("cmj_h_m") is not None
+    has_cmj = norm.get("cmj_h_m") is not None or standards.mrsi(norm) is not None
     has_sj = norm.get("sj_h_m") is not None
     has_dj30 = norm.get("dj30_ct_s") is not None and norm.get("dj30_ft_s") is not None
     has_sldj = norm.get("sldj_l_ct_s") is not None and norm.get("sldj_r_ct_s") is not None
-    has_hop10 = bool(norm.get("hop10_hops"))
+    has_hop10 = bool(norm.get("hop10_hops")) or norm.get("sdi_10_pct") is not None
     has_tts = norm.get("tts_30_s") is not None
 
     missing: list[str] = []
@@ -516,8 +497,8 @@ def determine_fallback_tier(norm: dict[str, Any]) -> dict[str, Any]:
     if has_imtp and has_barbell and has_cmj and has_sj and has_dj30 and has_hop10:
         return {
             "tier": "L1",
-            "label": "L1 实验室全量级",
-            "description": "全量 11 项指标齐备：解锁 14 亚型布尔扫描、12 类耦合画像、双门控及全部 6+ 决策级图表。",
+            "label": "L1 多项综合评测",
+            "description": "按已测项目计算，SDI 汇总值不生成逐跳数据。缺测项目见清单。",
             "proxy_imtp_used": False,
             "missing_modules": missing,
         }
@@ -550,27 +531,8 @@ def determine_fallback_tier(norm: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 4. Main Biomechanical Computation Engine
 # ---------------------------------------------------------------------------
-def run_full_diagnosis(
-    raw_input: dict[str, Any],
-    history_sessions: list[dict[str, Any]] | None = None,
-    team_healthy_matrix: list[list[float]] | None = None,
-    last_macro_archetype: dict[str, Any] | None = None,
-    waveform_data: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """
-    Executes the entire deterministic biomechanics analysis pipeline:
-    1. Schema normalization & Dirty Data Gate
-    2. L1/L2/L3 fallback detection
-    3. 12+ derived biomechanical metrics with explicit calculation traces
-    4. 4-axis Modified Z-Scores against sport/position norm library
-    5. Top-level Dual Gates: Mahalanobis Compensation Gate + Bayesian True-Fatigue Gate
-    6. 14-subtype Boolean truth table + 12-archetype coupled profile (+ L2 5D-24 code)
-    7. Mass-Strength Exchange Rate (±2kg) & Top-3 ROI sensitivity ranking
-    8. Multi-box DJ optimal height curve + 10-hop spring-mass phase drift + ODE tapering curve
-    """
-    norm, alignment_log = normalize_vendor_payload(raw_input)
-    gate_dirty = validate_dirty_data(norm)
-    tier_info = determine_fallback_tier(norm)
+def derive_metrics(norm, tier_info, alignment_log):
+    """Shared by historical and current sessions without running any classifiers."""
 
     bw_kg = norm["bw_kg"]
     bw_n = norm["bw_n"]
@@ -620,26 +582,29 @@ def run_full_diagnosis(
     # --- Derived Group 4: Slow SSC (EUR, RSI_mod) ---
     eur = (norm["cmj_h_m"] / norm["sj_h_m"]) if (norm["cmj_h_m"] and norm["sj_h_m"] and norm["sj_h_m"] > 0) else None
     cmj_ttt_s = norm["cmj_ttt_s"]
-    rsi_mod = (norm["cmj_h_m"] / cmj_ttt_s) if (norm["cmj_h_m"] and cmj_ttt_s and cmj_ttt_s > 0) else None
+    rsi_mod = standards.mrsi(norm)
 
     # --- Derived Group 5: 30cm DJ & High-box DJ (RSI_FT, RSI_JH, ETI, Gamma_DJ, Delta_RSI_drop) ---
     dj30_ct_s = norm["dj30_ct_s"]
     dj30_ft_s = norm["dj30_ft_s"]
     dj30_h_m = norm["dj30_h_m"]
-    dj30_rsi_ft = (dj30_ft_s / dj30_ct_s) if (dj30_ft_s and dj30_ct_s and dj30_ct_s > 0) else None
-    dj30_rsi_jh = (dj30_h_m / dj30_ct_s) if (dj30_h_m and dj30_ct_s and dj30_ct_s > 0) else None
+    dj30_rsi_ft = (dj30_ft_s / dj30_ct_s) if (dj30_ft_s and dj30_ct_s and dj30_ct_s > 0) else norm["dj30_rsi_ft"]
+    dj30_rsi_jh = (dj30_h_m / dj30_ct_s) if (dj30_h_m and dj30_ct_s and dj30_ct_s > 0) else norm["dj30_rsi_jh"]
     eti = (dj30_h_m / norm["cmj_h_m"]) if (dj30_h_m and norm["cmj_h_m"] and norm["cmj_h_m"] > 0) else None
 
     dj45_ct_s = norm["dj45_ct_s"]
     dj45_ft_s = norm["dj45_ft_s"]
     dj45_h_m = norm["dj45_h_m"]
-    dj45_rsi_ft = (dj45_ft_s / dj45_ct_s) if (dj45_ft_s and dj45_ct_s and dj45_ct_s > 0) else None
+    dj45_rsi_ft = (dj45_ft_s / dj45_ct_s) if (dj45_ft_s and dj45_ct_s and dj45_ct_s > 0) else norm["dj45_rsi_ft"]
+    dj45_rsi_jh = dj45_h_m / dj45_ct_s if dj45_h_m and dj45_ct_s else norm["dj45_rsi_jh"]
     gamma_dj = (dj45_rsi_ft / dj30_rsi_ft) if (dj45_rsi_ft and dj30_rsi_ft and dj30_rsi_ft > 0) else None
     delta_rsi_drop = ((dj45_rsi_ft - dj30_rsi_ft) / dj30_rsi_ft) if (dj45_rsi_ft and dj30_rsi_ft) else None
     delta_ct_ms = ((dj45_ct_s - dj30_ct_s) * 1000.0) if (dj45_ct_s and dj30_ct_s) else None
 
     # --- Derived Group 6: 10-Hop Akimbo Spring-Mass Stiffness & Decay ---
     hop10_metrics = _compute_hop10_metrics(norm.get("hop10_hops"), bw_kg, bw_n, eur)
+    if not hop10_metrics["available"]:
+        hop10_metrics["sdi_10_pct"] = norm["sdi_10_pct"]
 
     # --- Derived Group 7: Single-Leg Akimbo DJ (UBR, USR, BLD, R-BLD, ILA) ---
     sl_l_rsi = (norm["sldj_l_ft_s"] / norm["sldj_l_ct_s"]) if (norm["sldj_l_ft_s"] and norm["sldj_l_ct_s"]) else None
@@ -681,7 +646,7 @@ def run_full_diagnosis(
     ila_h_pct = (abs(sl_h_l - sl_h_r) / max(sl_h_l, sl_h_r)) * 100.0 if (sl_h_l and sl_h_r) else None
     sl_ct_mean_s = ((sl_ct_l + sl_ct_r) / 2.0) if (sl_ct_l and sl_ct_r) else None
     sl_ct_diff_ms = (abs(sl_ct_l - sl_ct_r) * 1000.0) if (sl_ct_l and sl_ct_r) else None
-    weak_side = "右侧(R)" if (sl_l_rsi or 0) >= (sl_r_rsi or 0) else "左侧(L)"
+    weak_side = "待测" if not (sl_l_rsi and sl_r_rsi) else "右侧(R)" if (sl_l_rsi or 0) >= (sl_r_rsi or 0) else "左侧(L)"
 
     # --- Derived Group 8: Landing Control TTS ---
     tts_30_s = norm["tts_30_s"]
@@ -695,14 +660,14 @@ def run_full_diagnosis(
     derived = {
         "bw_kg": round(bw_kg, 2),
         "bw_n": round(bw_n, 1),
-        "sq_rel": _r(sq_rel, 2),
+        "sq_rel": _r(sq_rel, 8),
         "dl_rel": _r(dl_rel, 2),
-        "pc_rel": _r(pc_rel, 2),
+        "pc_rel": _r(pc_rel, 8),
         "snatch_equiv_kg": _r(snatch_equiv_kg, 1),
-        "imtp_rel": _r(imtp_rel, 2),
+        "imtp_rel": _r(imtp_rel, 8),
         "imtp_pf_n": _r(imtp_pf_n, 1),
         "imtp_is_proxy": imtp_is_proxy,
-        "dsi": _r(dsi, 3),
+        "dsi": _r(dsi, 10),
         "pcr": _r(pcr, 3),
         "bcr": _r(pcr, 3),
         "apr": _r(apr, 3),
@@ -715,17 +680,18 @@ def run_full_diagnosis(
         "cmj_pf_bw": _r(cmj_pf_bw, 2),
         "cmj_ttt_ms": _r(cmj_ttt_s * 1000.0 if cmj_ttt_s else None, 0),
         "cmj_asym_con": _r(cmj_asym_con, 1),
-        "cmj_asym_ecc": _r(cmj_asym_ecc, 1),
+        "cmj_asym_ecc": _r(cmj_asym_ecc, 10),
         "sj_h_cm": _r(sj_h_cm, 1),
-        "eur": _r(eur, 3),
-        "rsi_mod": _r(rsi_mod, 3),
+        "eur": _r(eur, 10),
+        "rsi_mod": _r(rsi_mod, 10),
         "dj30_h_cm": _r(dj30_h_m * 100.0 if dj30_h_m else None, 1),
         "dj30_ct_ms": _r(dj30_ct_s * 1000.0 if dj30_ct_s else None, 1),
         "dj30_ft_ms": _r(dj30_ft_s * 1000.0 if dj30_ft_s else None, 1),
-        "dj30_rsi_ft": _r(dj30_rsi_ft, 2),
+        "dj30_rsi_ft": _r(dj30_rsi_ft, 10),
         "dj30_rsi_jh": _r(dj30_rsi_jh, 2),
         "eti": _r(eti, 3),
-        "dj45_rsi_ft": _r(dj45_rsi_ft, 2),
+        "dj45_rsi_ft": _r(dj45_rsi_ft, 10),
+        "dj45_rsi_jh": _r(dj45_rsi_jh, 10),
         "dj45_ct_ms": _r(dj45_ct_s * 1000.0 if dj45_ct_s else None, 1),
         "gamma_dj": _r(gamma_dj, 3),
         "delta_rsi_drop_pct": _r(delta_rsi_drop * 100.0 if delta_rsi_drop is not None else None, 1),
@@ -761,19 +727,45 @@ def run_full_diagnosis(
         "tts_asym": _r(tts_asym, 1),
     }
 
-    # --- 4-Axis Modified Z-Scores against Selected Norm Library ---
-    norm_key = norm["sport_position"] if norm["sport_position"] in NORM_LIBRARIES else "basketball_guard"
-    z_profile = _compute_modified_z_scores(derived, norm_key)
+    standards.extend_metrics(derived, norm)
+    return derived, hop10_metrics
 
-    # --- Top-Level Dual Risk Gates (Mahalanobis + Bayesian True-Fatigue) ---
+
+def run_full_diagnosis(
+    raw_input: dict[str, Any],
+    history_sessions: list[dict[str, Any]] | None = None,
+    team_healthy_matrix: list[list[float]] | None = None,
+    last_macro_archetype: dict[str, Any] | None = None,
+    waveform_data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """
+    Executes the entire deterministic biomechanics analysis pipeline:
+    1. Schema normalization & Dirty Data Gate
+    2. L1/L2/L3 fallback detection
+    3. 12+ derived biomechanical metrics with explicit calculation traces
+    4. 4-axis Modified Z-Scores against sport/position norm library
+    5. Top-level Dual Gates: Mahalanobis Compensation Gate + Bayesian True-Fatigue Gate
+    6. 14-subtype Boolean truth table + 12-archetype coupled profile (+ L2 5D-24 code)
+    7. Mass-Strength Exchange Rate (±2kg) & Top-3 ROI sensitivity ranking
+    8. Multi-box DJ optimal height curve + 10-hop spring-mass phase drift + ODE tapering curve
+    """
+    norm, alignment_log = normalize_vendor_payload(raw_input)
+    gate_dirty = validate_dirty_data(norm)
+    tier_info = determine_fallback_tier(norm)
+    derived, hop10_metrics = derive_metrics(norm, tier_info, alignment_log)
+    history = history_sessions or []
+    framework = standards.evaluate(derived, norm, history)
+    norm_key = norm["sport_position"] if norm["sport_position"] in NORM_LIBRARIES else "general"
+    matched = [s for s in history if s.get("cmj_protocol", "akimbo") == norm["cmj_protocol"]
+               and s.get("cmj_height_method", "unspecified") == norm["cmj_height_method"]]
+    z_profile = _compute_modified_z_scores(derived, matched)
     gate_a = _compute_mahalanobis_and_safety_gate(derived, team_healthy_matrix)
-    gate_b = _compute_bayesian_fatigue_gate(derived, history_sessions or [])
+    gate_b = _compute_bayesian_fatigue_gate(derived, matched)
 
     # --- 14-Subtype Parallel Boolean Scan ---
-    subtype_scan = _evaluate_14_subtypes(derived, norm)
-
-    # --- 12-Archetype Cross-Test Differential Coupling (+ L2/L3 handling) ---
-    archetype = _classify_12_archetype(derived, gate_a, tier_info, last_macro_archetype)
+    measured = derived if not derived["imtp_is_proxy"] else dict(derived, dsi=None, imtp_rel=None)
+    subtype_scan = _evaluate_14_subtypes(measured, norm)
+    archetype = _classify_12_archetype(measured, gate_a, tier_info, last_macro_archetype)
     l2_24_code = _compute_l2_5d24_code(derived)
 
     # --- Multi-Box DJ Optimal Curve & 30cm Tri-State Phase Space ---
@@ -784,7 +776,7 @@ def run_full_diagnosis(
     sensitivity = _compute_mass_exchange_and_roi(derived, norm)
 
     # --- Lab Pro: Force Plate × VBT ODE Fatigue-Recovery Tapering Dynamics ---
-    ode_model = _fit_banister_ode_tapering(derived, history_sessions or [])
+    ode_model = _fit_banister_ode_tapering(derived, matched)
 
     # --- Readiness Traffic Light & Head Coach 3 Crisp Redlines (<=20 chars each) ---
     readiness = _compute_readiness_summary(derived, gate_a, gate_b, subtype_scan, archetype, tier_info)
@@ -792,8 +784,15 @@ def run_full_diagnosis(
     # --- Explicit Calculation Audit Traces (White-Box Math Proofs) ---
     formula_traces = _build_formula_traces(derived, norm)
 
+    if gate_a["veto"] and framework["today"] != "WHITE":
+        framework["actions"] = ["侧差或落地出现预警，先复核。暂停高负荷与高冲击，分组方向暂缓执行。"]
+    if not gate_dirty["passed"]:
+        framework["actions"] = ["未通过输入校验，当前分组无效。核对单位和动作后重测。"]
+        framework.update(group="PENDING", today="PENDING", label="待复核", today_label="待复核")
+    standards.apply_readiness(framework, readiness, gate_a, gate_b, gate_dirty)
     return {
         "tier": tier_info,
+        "standards": framework,
         "alignment_log": alignment_log,
         "dirty_data_gate": gate_dirty,
         "normalized_input": norm,
@@ -808,7 +807,7 @@ def run_full_diagnosis(
         "gates": {
             "safety_mahalanobis": gate_a,
             "bayesian_fatigue": gate_b,
-            "p0_any_veto": gate_a["veto"] or gate_b["triggered"],
+            "p0_any_veto": readiness["light"] == "RED",
         },
         "archetype": archetype,
         "l2_5d24_code": l2_24_code,
@@ -853,12 +852,12 @@ def _compute_hop10_metrics(
             "slope_ct_ms": None,
         }
 
-    # International 10/5 RJT protocol: exclude Hop 1 (initiation hop without preceding drop)
+    # Initial CMJ is not among the ten rebound contacts.
     enriched = []
     for item in hops:
         hop_num = int(item["hop"])
-        ct = max(0.08, float(item["ct_s"]))
-        ft = max(0.05, float(item["ft_s"]))
+        ct = float(item["ct_s"])
+        ft = float(item["ft_s"])
         h_m = float(item["h_m"])
         rsi = ft / ct
         # Morin / Dalleau sine-wave vertical leg stiffness equation:
@@ -872,26 +871,22 @@ def _compute_hop10_metrics(
             "ct_ms": round(ct * 1000.0, 1),
             "ft_ms": round(ft * 1000.0, 1),
             "h_cm": round(h_m * 100.0, 1),
-            "rsi": round(rsi, 3),
+            "rsi": round(rsi, 8), "rsi_jh": round(h_m / ct, 8),
             "k_vert_nm": round(k_vert, 0),
             "k_rel": round(k_rel_i, 1),
             "k_kn_m_kg": round(k_kn_kg, 3),
-            "excluded_hop1": hop_num == 1,
+            "excluded_hop1": False,
         })
 
-    valid = [h for h in enriched if h["hop"] >= 2]
-    # Top-5 RSI with CT < 250ms (transparent fallback if <5 meet CT < 250ms)
-    fast_valid = [h for h in valid if h["ct_ms"] < 250.0]
-    pool = fast_valid if len(fast_valid) >= 5 else valid
-    top5 = sorted(pool, key=lambda x: x["rsi"], reverse=True)[:5]
-    rsi_10_5 = float(np.mean([x["rsi"] for x in top5]))
-
-    mean_ft_s = float(np.mean([x["ft_ms"] / 1000.0 for x in top5]))
-    mean_ct_s = float(np.mean([x["ct_ms"] / 1000.0 for x in top5]))
-    denom_mean = (mean_ft_s + mean_ct_s) / math.pi - mean_ct_s / 4.0
-    k_vert_mean = (bw_kg * math.pi * (mean_ft_s + mean_ct_s)) / (mean_ct_s ** 2 * max(0.015, denom_mean))
-    k_rel_mean = k_vert_mean / bw_n
-    k_kn_kg_mean = k_vert_mean / (1000.0 * bw_kg)
+    valid = enriched
+    fast = [row for row, src in zip(valid, hops) if src["ct_s"] < .250]
+    top = sorted(fast, key=lambda x: x["rsi"], reverse=True)[:5]
+    top_jh = sorted(fast, key=lambda x: x["rsi_jh"], reverse=True)[:5]
+    rsi_10_5 = float(np.mean([h["rsi"] for h in top])) if len(top) == 5 else None
+    rsi_jh = float(np.mean([h["rsi_jh"] for h in top_jh])) if len(top_jh) == 5 else None
+    k_vert_mean = float(np.mean([h["k_vert_nm"] for h in top])) if len(top) == 5 else None
+    k_rel_mean = k_vert_mean / bw_n if k_vert_mean else None
+    k_kn_kg_mean = k_vert_mean / (1000 * bw_kg) if k_vert_mean else None
 
     # Early (hops 2,3,4) vs Late (hops 8,9,10)
     early = [h for h in valid if h["hop"] in (2, 3, 4)] or valid[:3]
@@ -903,7 +898,7 @@ def _compute_hop10_metrics(
 
     rfi_10 = (1.0 - rsi_8_10 / max(1e-6, rsi_2_4)) * 100.0
     sdi_10 = ((k_2_4 - k_8_10) / max(1e-6, k_2_4)) * 100.0
-    scr = (rsi_10_5 / (2.2 * eur)) if (eur and eur > 0) else None
+    scr = (rsi_10_5 / (2.2 * eur)) if (rsi_10_5 and eur and eur > 0) else None
     ct_gt250 = sum(1 for h in valid if h["ct_ms"] > 250.0)
 
     # Linear regression slopes over hops 2..10
@@ -919,17 +914,15 @@ def _compute_hop10_metrics(
         if h["hop"] >= 4 and (h["k_vert_nm"] < k_2_4 * 0.85 or h["ct_ms"] > 250.0):
             inflection_k = h["hop"]
             break
-    if inflection_k is None and sdi_10 > 18.0:
-        inflection_k = 7
 
     return {
         "available": True,
         "hops": enriched,
-        "rsi_10_5": round(rsi_10_5, 2),
+        "rsi_10_5": _r(rsi_10_5, 8), "rsi_10_5_jh": _r(rsi_jh, 8), "fast_count": len(fast),
         "rsi_hops_2_4": round(rsi_2_4, 2),
-        "k_vert_nm": round(k_vert_mean, 0),
-        "k_rel": round(k_rel_mean, 1),
-        "k_kn_m_kg": round(k_kn_kg_mean, 3),
+        "k_vert_nm": _r(k_vert_mean, 0),
+        "k_rel": _r(k_rel_mean, 1),
+        "k_kn_m_kg": _r(k_kn_kg_mean, 3),
         "scr": _r(scr, 2),
         "rfi_10_pct": round(rfi_10, 1),
         "sdi_10_pct": round(sdi_10, 1),
@@ -941,8 +934,8 @@ def _compute_hop10_metrics(
     }
 
 
-def _compute_modified_z_scores(derived: dict[str, Any], norm_key: str) -> dict[str, Any]:
-    lib = NORM_LIBRARIES[norm_key]["metrics"]
+def _compute_modified_z_scores(derived: dict[str, Any], history: list[dict]) -> dict[str, Any]:
+    """Personal robust scores only. Published quartiles do not identify MAD."""
     items = []
 
     specs = [
@@ -962,7 +955,6 @@ def _compute_modified_z_scores(derived: dict[str, Any], norm_key: str) -> dict[s
         ("usr", "单腿刚度保有率 USR", "", "axis_braking"),
     ]
 
-    key_map = {"sdi_10_pct": "sdi_10", "ila_rsi_pct": "ila_rsi"}
     axis_buckets: dict[str, list[float]] = {
         "axis_force": [],
         "axis_slow_ssc": [],
@@ -972,46 +964,19 @@ def _compute_modified_z_scores(derived: dict[str, Any], norm_key: str) -> dict[s
 
     for d_key, label, unit, axis_id in specs:
         val = derived.get(d_key)
-        lib_key = key_map.get(d_key, d_key)
-        ref = lib[lib_key]
-        if val is None:
-            items.append({
-                "key": d_key,
-                "label": label,
-                "unit": unit,
-                "axis": axis_id,
-                "value": None,
-                "z_score": None,
-                "median": ref["median"],
-                "p25": ref["p25"],
-                "p75": ref["p75"],
-                "higher_better": ref["higher_better"],
-            })
-            continue
-
-        # Modified Z-Score = 0.6745 * (x - median) / MAD
-        raw_z = 0.6745 * (float(val) - ref["median"]) / max(1e-6, ref["mad"])
-        if ref["higher_better"] is True:
-            z = raw_z
-        elif ref["higher_better"] is False:
-            z = -raw_z
-        else:
-            # Bidirectional optimal target (e.g., EUR): penalize deviation from target corridor
-            z = 1.2 - abs(raw_z)
-        z = float(np.clip(z, -3.2, 3.2))
-        axis_buckets[axis_id].append(z)
-        items.append({
-            "key": d_key,
-            "label": label,
-            "unit": unit,
-            "axis": axis_id,
-            "value": val,
-            "z_score": round(z, 2),
-            "median": ref["median"],
-            "p25": ref["p25"],
-            "p75": ref["p75"],
-            "higher_better": ref["higher_better"],
-        })
+        xs = [s[d_key] for s in history if s.get(d_key) is not None
+              and not (d_key == "imtp_rel" and s.get("imtp_is_proxy"))]
+        q1, med, q3 = np.percentile(xs, [25, 50, 75]).tolist() if len(xs) >= 3 else (None, None, None)
+        mad = float(np.median(np.abs(np.array(xs) - med))) if med is not None else None
+        higher = d_key not in ("tts_30_ms", "sdi_10_pct", "ila_rsi_pct")
+        z = None
+        if val is not None and mad and not (d_key == "imtp_rel" and derived["imtp_is_proxy"]):
+            z = .6745 * (val - med) / mad * (1 if higher else -1)
+            if d_key != "eur":
+                axis_buckets[axis_id].append(z)
+        items.append(dict(key=d_key, label=label, unit=unit, axis=axis_id, value=val,
+                          z_score=_r(z, 2), median=_r(med, 3), p25=_r(q1, 3), p75=_r(q3, 3),
+                          higher_better=higher if d_key != "eur" else None, n=len(xs)))
 
     axis_labels = {
         "axis_force": "轴一 · 最大产力与力-速动用",
@@ -1096,7 +1061,8 @@ def _compute_mahalanobis_and_safety_gate(
     if derived["usr"] is not None and derived["usr"] < 0.42:
         reasons.append(f"单腿反应保有率 USR={derived['usr']:.2f} < 0.42 塌陷红线")
 
-    mahalanobis_triggered = d_m2 > MAHALANOBIS_CHI2_CRITICAL_99
+    complete = all(derived[k] is not None for k in ("cmj_asym_ecc", "ila_rsi_pct", "sl_ct_diff_ms", "tts_30_ms"))
+    mahalanobis_triggered = complete and d_m2 > MAHALANOBIS_CHI2_CRITICAL_99
     if mahalanobis_triggered:
         reasons.append(
             f"马氏距离隐性代偿预警 D_M²={d_m2:.2f} > χ²(4,0.99)=13.28 (p={p_value:.4f})，多指标联合偏离健康椭球"
@@ -1104,24 +1070,25 @@ def _compute_mahalanobis_and_safety_gate(
 
     veto = len(reasons) > 0
     warn = (not veto) and (
-        d_m2 > MAHALANOBIS_CHI2_CRITICAL_95
+        (complete and d_m2 > MAHALANOBIS_CHI2_CRITICAL_95)
         or (derived["ila_rsi_pct"] or 0.0) > 10.0
-        or (abs(derived["cmj_asym_ecc"] or 0.0) > 10.0)
+        or (abs(derived["cmj_asym_ecc"] or 0.0) >= 10.0)
         or (derived["tts_30_ms"] or 0.0) > 1100.0
     )
 
     return {
-        "veto": veto,
+        "veto": veto, "complete": complete,
         "warning": warn,
-        "status": "VETO" if veto else ("WARN" if warn else "PASS"),
-        "d_m": round(d_m, 2),
-        "d_m2": round(d_m2, 2),
+        "status": "VETO" if veto else ("WARN" if warn else "PASS" if complete else "INCOMPLETE"),
+        "d_m": round(d_m, 2) if complete else None,
+        "d_m2": round(d_m2, 2) if complete else None,
         "critical_99": MAHALANOBIS_CHI2_CRITICAL_99,
         "critical_95": MAHALANOBIS_CHI2_CRITICAL_95,
-        "p_value": round(p_value, 4),
+        "p_value": round(p_value, 4) if complete else None,
         "mahalanobis_only_hidden": mahalanobis_triggered and len(reasons) == 1,
         "vector_labels": ["CMJ离心不对称(%)", "单腿叉腰RSI差(%)", "单腿触地差(ms)", "30cm落地TTS(ms)"],
-        "vector_values": [round(float(v), 1) for v in x_vec],
+        "vector_values": [abs(derived["cmj_asym_ecc"]) if derived["cmj_asym_ecc"] is not None else None,
+                          derived["ila_rsi_pct"], derived["sl_ct_diff_ms"], derived["tts_30_ms"]],
         "healthy_mu": [round(float(v), 1) for v in mu],
         "reasons": reasons,
     }
@@ -1259,7 +1226,7 @@ def _evaluate_14_subtypes(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
         ),
         (
             "TYPE_03",
-            gt("eur", 1.30) or (gt("eur", 1.25) and lt("ssi", 0.90) and lt("efr_100", 0.48)),
+            gt("eur", 1.30),
             f"EUR={d['eur']}, SSI={d['ssi']}, EFR100={d['efr_100']}",
         ),
         (
@@ -1269,15 +1236,15 @@ def _evaluate_14_subtypes(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
         ),
         (
             "TYPE_05",
-            gte("rsi_10_5", 2.60) and gte("k_rel", 65.0) and (dj30_ct_s is not None and dj30_ct_s <= 0.185) and lt("eur", 1.10),
-            f"RSI_10/5={d['rsi_10_5']}, K_rel={d['k_rel']}BW/m, CT30={d['dj30_ct_ms']}ms, EUR={d['eur']}",
+            gt("straight10_rsi_ft", 2.90) and gt("straight10_stiffness_n_m", 55250) and (dj30_ct_s is not None and dj30_ct_s <= 0.185) and lt("eur", 1.10),
+            f"直膝 FT/CT={d['straight10_rsi_ft']}, 刚度={d['straight10_stiffness_n_m']}N/m, CT30={d['dj30_ct_ms']}ms, EUR={d['eur']}",
         ),
         (
             "TYPE_06",
             gte("eur", 1.15)
             and (cmj_ttt_s is not None and cmj_ttt_s > 0.82)
-            and (lt("rsi_10_5", 2.10) or lt("k_rel", 38.0) or (dj30_ct_s is not None and dj30_ct_s > 0.240)),
-            f"EUR={d['eur']}, TTT={d['cmj_ttt_ms']}ms, RSI_10/5={d['rsi_10_5']}, K_rel={d['k_rel']}, CT30={d['dj30_ct_ms']}ms",
+            and (lt("straight10_rsi_ft", 2.10) or lt("straight10_stiffness_n_m", 25000) or (dj30_ct_s is not None and dj30_ct_s > 0.240)),
+            f"EUR={d['eur']}, TTT={d['cmj_ttt_ms']}ms, 直膝 FT/CT={d['straight10_rsi_ft']}, 刚度={d['straight10_stiffness_n_m']}, CT30={d['dj30_ct_ms']}ms",
         ),
         (
             "TYPE_07",
@@ -1333,7 +1300,7 @@ def _evaluate_14_subtypes(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
         row = {
             **meta,
             "triggered": bool(is_hit),
-            "observed": observed,
+            "observed": observed.replace("None%", "未测").replace("Nonems", "未测").replace("None", "—"),
         }
         all_rows.append(row)
         if is_hit:
@@ -1391,17 +1358,17 @@ def _classify_12_archetype(
         code = "A11"  # 高刚度脆性弹簧型（能弹不能刹）
     elif (imtp is not None and imtp >= 4.80) and ((dsi is not None and dsi < 0.60) or (eta250 is not None and eta250 < 72) or (rfd is not None and rfd < 9500)):
         code = "A02"  # 绝对力冗余-点火滞后型
-    elif (imtp is not None and imtp < 4.50) and (dsi is not None and dsi > 0.78) and (bcr is not None and bcr < 0.58):
+    elif (imtp is not None and imtp < 4.50) and (dsi is not None and dsi > 0.80) and (bcr is not None and bcr < 0.58):
         code = "A04"  # 空身弹簧-扛荷塌陷型
     elif (imtp is not None and imtp < 4.50) and (dsi is not None and dsi > 0.80) and ((sq or 9) < 1.65 or (dl or 9) < 1.95):
         code = "A05"  # 纯力量天花板受限型
     elif (usr is not None and usr < 0.45) or (ila is not None and ila > 15.0):
         code = "A10"  # 单腿叉腰刚度坍塌型
-    elif (gamma is not None and gamma < 0.85) and (dj30_rsi is not None and dj30_rsi >= 2.0):
+    elif (gamma is not None and gamma < 0.88) and (dj30_rsi is not None and dj30_rsi >= 2.0):
         code = "A09"  # 高冲击离心屈服型
-    elif (eur is not None and eur > 1.20) and (ttt is not None and ttt > 820):
+    elif (eur is not None and eur > 1.30) and (ttt is not None and ttt > 700):
         code = "A07"  # 深度反弓依赖-启动迟缓型
-    elif (eur is not None and eur < 1.06) and (imtp is not None and imtp >= 4.5):
+    elif (eur is not None and eur < 1.10) and (imtp is not None and imtp >= 4.5):
         code = "A08"  # 刚性向心-弹性失用型
     elif (hk is not None and hk > 1.32) and (imtp is not None and imtp >= 4.7):
         code = "A06"  # 髋强膝弱-后链偏科型
@@ -1413,21 +1380,22 @@ def _classify_12_archetype(
         (imtp is not None and imtp >= 4.90)
         and (eta250 is None or eta250 >= 80.0)
         and (rfd is None or rfd >= 12000.0)
-        and (dsi is None or 0.62 <= dsi <= 0.80)
+        and (dsi is None or 0.60 <= dsi <= 0.80)
         and (sdi is None or sdi < 14.0)
         and not gate_a["veto"]
     ):
         code = "A01"  # 六边形全能高阶爆发型
     else:
         # Nearest deterministic bottleneck fallback without randomness
-        if imtp is not None and imtp < 4.50:
-            code = "A05" if (dsi is not None and dsi >= 0.72) else "A04"
+        if imtp is not None and imtp < 4.50 and dsi is not None and dsi > .80:
+            code = "A05"
         elif dsi is not None and dsi < 0.60:
             code = "A02"
         elif sdi is not None and sdi > 16.0:
             code = "A12"
         else:
-            code = "A01"
+            return {"code": "—", "name": "暂无明确分型", "bottleneck": "请结合实测和历史复核。",
+                    "frozen_l3": False, "safety_lock_pinned": gate_a["veto"], "note": "未命中明确画像"}
 
     meta = ARCHETYPE_CATALOG[code]
     return {
@@ -1437,7 +1405,7 @@ def _classify_12_archetype(
         "note": (
             "顶层红色安全门控已锁定：该画像训练处方由 P0 制动/对称风控优先接管。"
             if gate_a["veto"]
-            else "顶层安全门控绿灯放行，按主耦合画像驱动 P1–P3 训练处方。"
+            else "分型仅供训练方向参考，当日调整以个人监测和安全复核为先。"
         ),
     }
 
@@ -1455,8 +1423,8 @@ def _compute_l2_5d24_code(d: dict[str, Any]) -> dict[str, str]:
 
     dim_str = "S+" if (sq is not None and sq >= 1.80) else "S-"
     dim_vel = "V-" if (dsi is not None and dsi < 0.60) else ("V+" if (dsi is not None and dsi > 0.80) else "V0")
-    dim_ssc = "E+" if (eur is not None and eur >= 1.15) else "E-"
-    dim_sym = "A!" if ila > 12.0 else "A0"
+    dim_ssc = "E+" if (eur is not None and eur >= 1.10) else "E-"
+    dim_sym = "A!" if ila >= 10.0 else "A0"
     dim_brk = "B!" if (tts is not None and tts > 1250) else "B0"
 
     # Map (2 × 3 × 2 × 2 = 24 core combinations)
@@ -1477,58 +1445,18 @@ def _build_dj_box_curve(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, An
     Builds multi-box-height (20/30/45/60cm) CT & RSI dual-axis curve and finds
     exact optimal training box height (max RSI with CT <= 250ms).
     """
-    rsi30 = d.get("dj30_rsi_ft")
-    ct30 = d.get("dj30_ct_ms")
-    if rsi30 is None or ct30 is None:
-        return {"available": False, "points": [], "optimal_box_cm": 30}
-
-    rsi45 = d.get("dj45_rsi_ft")
-    ct45 = d.get("dj45_ct_ms")
-    gamma = d.get("gamma_dj") or 0.95
-
-    # 20cm & 60cm: use measured values if present, otherwise biomechanical extrapolation explicitly flagged
-    rsi20 = norm.get("dj20_rsi_ft")
-    ct20 = (norm["dj20_ct_s"] * 1000.0) if norm.get("dj20_ct_s") else None
-    est20 = rsi20 is None
-    if est20:
-        rsi20 = round(rsi30 * (0.93 if gamma >= 0.95 else 0.97), 2)
-        ct20 = round(max(135.0, ct30 * 0.92), 1)
-
-    if rsi45 is None:
-        rsi45 = round(rsi30 * 0.94, 2)
-        ct45 = round(ct30 * 1.12, 1)
-        est45 = True
-    else:
-        est45 = False
-
-    rsi60 = norm.get("dj60_rsi_ft")
-    ct60 = (norm["dj60_ct_s"] * 1000.0) if norm.get("dj60_ct_s") else None
-    est60 = rsi60 is None
-    if est60:
-        drop_rate = max(0.06, 1.0 - gamma + 0.08)
-        rsi60 = round(max(1.10, rsi45 * (1.0 - drop_rate)), 2)
-        ct60 = round(ct45 * (1.14 if gamma >= 0.95 else 1.24), 1)
-
-    pts = [
-        {"box_cm": 20, "rsi": round(rsi20, 2), "ct_ms": round(ct20, 1), "estimated": est20},
-        {"box_cm": 30, "rsi": round(rsi30, 2), "ct_ms": round(ct30, 1), "estimated": False},
-        {"box_cm": 45, "rsi": round(rsi45, 2), "ct_ms": round(ct45, 1), "estimated": est45},
-        {"box_cm": 60, "rsi": round(rsi60, 2), "ct_ms": round(ct60, 1), "estimated": est60},
-    ]
-
-    # Optimal box height: highest RSI among boxes with CT <= 250ms (and if Gamma < 0.88, lock <= 30cm)
-    eligible = [p for p in pts if p["ct_ms"] <= 250.0]
-    if gamma < 0.88:
-        eligible = [p for p in eligible if p["box_cm"] <= 30]
-    best = max(eligible, key=lambda p: p["rsi"]) if eligible else pts[0]
-    return {
-        "available": True,
-        "points": pts,
-        "optimal_box_cm": best["box_cm"],
-        "optimal_rsi": best["rsi"],
-        "optimal_ct_ms": best["ct_ms"],
-        "yield_locked_30": gamma < 0.88,
-    }
+    pts = []
+    for height in (20, 30, 45, 60):
+        key = f"dj{height}"
+        rsi = d.get(key + "_rsi_ft", norm.get(key + "_rsi_ft"))
+        ct = norm.get(key + "_ct_s")
+        if rsi is not None and ct and ct > 0:
+            pts.append(dict(box_cm=height, rsi=rsi, ct_ms=ct * 1000, estimated=False))
+    locked = d["gamma_dj"] is not None and d["gamma_dj"] < .88
+    candidates = [p for p in pts if p["ct_ms"] <= 250 and (not locked or p["box_cm"] <= 30)]
+    best = max(candidates, key=lambda p: p["rsi"]) if candidates and len(pts) >= 2 else {}
+    return dict(available=bool(pts), points=pts, optimal_box_cm=best.get("box_cm"),
+                optimal_rsi=best.get("rsi"), optimal_ct_ms=best.get("ct_ms"), yield_locked_30=locked)
 
 
 def _build_30cm_tristate_phase(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, Any]:
@@ -1602,23 +1530,23 @@ def _compute_mass_exchange_and_roi(d: dict[str, Any], norm: dict[str, Any]) -> d
     2. Partial-Derivative Top-3 Training ROI ranking based on normalized 6-week marginal gain.
     """
     bw = d["bw_kg"]
-    imtp_n = d["imtp_pf_n"] or (4.8 * bw * G_ACCEL)
-    sq_kg = norm["sq_1rm"] or (1.8 * bw)
-    k_vert = d["k_vert_nm"] or (52.0 * bw * G_ACCEL)
+    imtp_n = None if d["imtp_is_proxy"] else d["imtp_pf_n"]
+    sq_kg = norm["sq_1rm"]
+    k_vert = d["k_vert_nm"]
 
     def _at_mass(m: float) -> dict[str, float]:
         w_n = m * G_ACCEL
         return {
             "mass_kg": round(m, 1),
-            "imtp_rel": round(imtp_n / w_n, 2),
-            "sq_rel": round(sq_kg / m, 2),
-            "k_rel": round(k_vert / w_n, 1),
+            "imtp_rel": round(imtp_n / w_n, 2) if imtp_n else None,
+            "sq_rel": round(sq_kg / m, 2) if sq_kg else None,
+            "k_rel": round(k_vert / w_n, 1) if k_vert else None,
         }
 
     mass_scenarios = [_at_mass(bw - 2.0), _at_mass(bw), _at_mass(bw + 2.0)]
     mass_curve = [_at_mass(bw + delta) for delta in (-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0)]
-    breakeven_sq_gain_kg = round(2.0 * (sq_kg / bw), 1)
-    breakeven_imtp_gain_n = round(2.0 * G_ACCEL * (imtp_n / (bw * G_ACCEL)), 0)
+    breakeven_sq_gain_kg = round(2.0 * (sq_kg / bw), 1) if sq_kg else None
+    breakeven_imtp_gain_n = round(2.0 * G_ACCEL * (imtp_n / (bw * G_ACCEL)), 0) if imtp_n else None
 
     # Marginal ROI sensitivity (partial derivative * realistic 6-week trainable increment)
     candidates = []
@@ -1640,7 +1568,7 @@ def _compute_mass_exchange_and_roi(d: dict[str, Any], norm: dict[str, Any]) -> d
             "leverage_type": "P0/P1 动力链对称",
             "why": "消除健侧代偿泄漏，单脚起跳与变向推进力传递效率直接提升。",
         })
-    if d["imtp_rel"] is not None and (d["imtp_rel"] < 4.65 or (d["dsi"] is not None and d["dsi"] > 0.78)):
+    if not d["imtp_is_proxy"] and d["dsi"] is not None and d["dsi"] > .80:
         gap = max(0.0, 4.85 - d["imtp_rel"]) + max(0.0, (d["dsi"] or 0.7) - 0.75) * 4.0
         candidates.append({
             "target": "绝对最大力量底盘扩容 (IMTP / 后深蹲)",
@@ -1649,7 +1577,7 @@ def _compute_mass_exchange_and_roi(d: dict[str, Any], norm: dict[str, Any]) -> d
             "leverage_type": "P1 力量上限",
             "why": "当前神经动用率已接近上限，每增 +0.3BW 等长峰值力可直接拉升纵跳天花板。",
         })
-    if (d["dsi"] is not None and d["dsi"] < 0.62) or (d["eta_250"] is not None and d["eta_250"] < 78.0):
+    if not d["imtp_is_proxy"] and d["dsi"] is not None and d["dsi"] < .60:
         gap = max(0.0, 0.65 - (d["dsi"] or 0.65)) * 18.0 + max(0.0, 80.0 - (d["eta_250"] or 80.0)) * 0.15
         candidates.append({
             "target": "250ms 早期点火速率与弹道转化 (高翻 / VBT)",
@@ -1667,7 +1595,7 @@ def _compute_mass_exchange_and_roi(d: dict[str, Any], norm: dict[str, Any]) -> d
             "leverage_type": "P3 刚度维持",
             "why": "锁死末节高疲劳状态下的跟腱串联弹性刚度，降低跟腱炎与后程掉速。",
         })
-    if d["gamma_dj"] is not None and d["gamma_dj"] < 0.92:
+    if d["gamma_dj"] is not None and d["gamma_dj"] < 0.88:
         gap = (0.96 - d["gamma_dj"]) * 10.0
         candidates.append({
             "target": "高冲击离心制动刚度 (渐进跳深脱敏)",
@@ -1683,23 +1611,6 @@ def _compute_mass_exchange_and_roi(d: dict[str, Any], norm: dict[str, Any]) -> d
             "roi_score": round(min(87.0, 55.0 + (0.65 - d["bcr"]) * 180.0), 1),
             "leverage_type": "P1 躯干传力",
             "why": "提升有对抗、带负荷场景下的下肢到躯干三关节动量传递效率。",
-        })
-
-    # Always ensure at least 3 ranked items
-    if len(candidates) < 3:
-        candidates.append({
-            "target": "法式对比复合刺激 (维持力-速双走廊峰度)",
-            "metric": f"DSI {d['dsi']} · IMTP {d['imtp_rel']}BW",
-            "roi_score": 68.0,
-            "leverage_type": "复合精调",
-            "why": "在双走廊均达标时通过高张力+弹道+增强式对比组持续抬高功率曲线。",
-        })
-        candidates.append({
-            "target": "赛前 10–14 天精准减量超量恢复 (Tapering)",
-            "metric": f"CMJ-RSImod {d['rsi_mod']}",
-            "roi_score": 64.0,
-            "leverage_type": "周期调控",
-            "why": "借助 ODE 疲劳衰减快于体能衰减的时间常数差，在关键战窗口兑现巅峰弹性。",
         })
 
     candidates.sort(key=lambda c: c["roi_score"], reverse=True)
@@ -1805,6 +1716,7 @@ def _fit_banister_ode_tapering(
     rmse = float(np.sqrt(np.mean((p[obs_days] - obs_y) ** 2)))
 
     return {
+        "illustrative": n_obs < 3 or d.get("rsi_mod") is None,
         "tau_fitness_days": round(tau1, 1),
         "tau_fatigue_days": round(tau2, 1),
         "k1_fitness": round(k1, 4),
@@ -1825,11 +1737,10 @@ def _fit_banister_ode_tapering(
                 for od, oy in zip(obs_days, obs_y)
             ],
         },
-        "summary": (
-            f"个体体能时间常数 τ₁={tau1:.1f}天、疲劳衰减常数 τ₂={tau2:.1f}天；"
-            f"赛前减量第 {max(1, best_offset - 2)}–{min(14, best_offset + 1)} 天（峰值第 +{best_offset} 天）"
-            f"进入最佳超量恢复窗口，预计 CMJ-RSImod 抬升 +{max(0.0, gain_pct):.1f}%。"
-        ),
+        "summary": ("历史数据不足，显示模拟曲线，不作个人赛前减量预测。"
+                    if n_obs < 3 or d.get("rsi_mod") is None else
+                    f"按周间隔和预设负荷拟合，仅供探索。模型峰值在第 +{best_offset} 天，"
+                    f"相对模型当前值变化 {gain_pct:+.1f}%。"),
     }
 
 
@@ -1863,26 +1774,25 @@ def _compute_readiness_summary(
         else:
             redlines.append("隐性代偿报警，暂停高冲击单腿跳跃")
     if gate_b["triggered"]:
-        redlines.append("真疲劳概率超85%，高神经负荷砍量30%")
-
-    if d["dsi"] is not None and d["dsi"] < 0.60:
-        redlines.append("减大重量慢蹲，加悬挂高翻与快速跳")
+        redlines.append("模型提示下降，复测并减少高负荷训练")
+    if d["imtp_is_proxy"]:
+        redlines.append("IMTP 为估算，先补实测")
+    elif d["dsi"] is not None and d["dsi"] < 0.60:
+        redlines.append("优先评估快速与弹道发力")
     elif d["dsi"] is not None and d["dsi"] > 0.80:
-        redlines.append("砍徒手连跳50%，主攻大重量深蹲硬拉")
-    elif d["imtp_rel"] is not None and d["imtp_rel"] < 4.50:
-        redlines.append("力量底盘不足4.5BW，优先补深蹲硬拉")
+        redlines.append("优先评估相对最大力量")
 
     if d["gamma_dj"] is not None and d["gamma_dj"] < 0.88:
         redlines.append("高箱跳深屈服，本周箱高锁死30cm内")
     if d["sdi_10_pct"] is not None and d["sdi_10_pct"] > 18.0:
-        k = d["hop10_inflection_k"] or 6
-        redlines.append(f"十连跳后程崩盘，改做{max(4, k-1)}次叉腰簇组")
+        k = d["hop10_inflection_k"]
+        redlines.append(f"复核第 {k} 跳前后表现" if k else "衰减偏大，补测逐跳曲线")
 
     if not redlines:
         redlines = [
-            "双走廊全面达标，正常执行法式对比组",
-            "45cm跳深保持触地<185ms高刚度标准",
-            "持续周测CMJ监控赛前最佳减量窗口",
+            "以同协议个人趋势复核状态",
+            "先核对缺测项和侧差",
+            "每周跟踪 CMJ 变化",
         ]
     while len(redlines) < 3:
         if tier_info["tier"] == "L3":
@@ -1908,6 +1818,8 @@ def _build_formula_traces(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
     if d["imtp_rel"] is not None:
         if d["imtp_is_proxy"]:
             traces["imtp_rel"] = f"L2 回归代理 = 1.62 × SQ_rel({d['sq_rel']}) + 1.65 = {d['imtp_rel']} BW"
+            if d["sq_rel"] is None:
+                traces["imtp_rel"] = f"L2 回归代理 = 1.32 × DL_rel({d['dl_rel']}) + 1.72 = {d['imtp_rel']} BW"
         else:
             traces["imtp_rel"] = f"PF_IMTP({d['imtp_pf_n']}N) / BW_N({bw_n}N) = {d['imtp_rel']} BW"
     if d["dsi"] is not None:
@@ -1919,15 +1831,24 @@ def _build_formula_traces(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
     if d["eur"] is not None:
         traces["eur"] = f"H_CMJ({d['cmj_h_cm']}cm) / H_SJ({d['sj_h_cm']}cm) = {d['eur']:.3f}"
     if d["rsi_mod"] is not None:
-        traces["rsi_mod"] = f"H_CMJ({norm['cmj_h_m']:.3f}m) / TTT({norm['cmj_ttt_s']:.3f}s) = {d['rsi_mod']:.3f}"
+        method = norm["cmj_height_method"]
+        traces["rsi_mod"] = f"跳高(m) / 起跳耗时(s) · {method} = {d['rsi_mod']:.4f} m/s"
+        if norm["reported_rsi_mod"] is not None and not (norm["cmj_h_ft_cm"] and norm["cmj_ttt_s"]):
+            traces["rsi_mod"] = f"设备提供 mRSI = {d['rsi_mod']:.4f} m/s"
     if d["dj30_rsi_ft"] is not None:
         traces["dj30_rsi_ft"] = f"FT({d['dj30_ft_ms']}ms) / CT({d['dj30_ct_ms']}ms) = {d['dj30_rsi_ft']:.2f} (RSI_JH={d['dj30_rsi_jh']})"
+        if d["dj30_ct_ms"] is None:
+            traces["dj30_rsi_ft"] = "设备报告 FT/CT，缺少触地时间"
+    if d["dj45_rsi_jh"] is not None:
+        traces["dj45_rsi_jh"] = f"45 cm DJ 跳高(m) / CT(s) = {d['dj45_rsi_jh']:.3f} m/s"
     if d["gamma_dj"] is not None:
         traces["gamma_dj"] = f"RSI_DJ45({d['dj45_rsi_ft']}) / RSI_DJ30({d['dj30_rsi_ft']}) = {d['gamma_dj']:.3f}"
     if d["k_vert_nm"] is not None:
         traces["k_vert"] = f"Morin正弦半波模型: K_vert={d['k_vert_nm']:.0f} N/m, K_rel={d['k_rel']} BW/m"
     if d["sdi_10_pct"] is not None:
         traces["sdi_10"] = f"(K_2-4 - K_8-10) / K_2-4 × 100% = {d['sdi_10_pct']}% (拐点第 {d['hop10_inflection_k'] or '无'} 跳)"
+        if not norm.get("hop10_hops"):
+            traces["sdi_10"] = "仅提供 SDI 汇总值，无逐跳实测或拐点。"
     if d["ila_rsi_pct"] is not None:
         traces["ila_rsi"] = f"|RSI_L({d['sl_l_rsi']}) - RSI_R({d['sl_r_rsi']})| / max × 100% = {d['ila_rsi_pct']}%"
     if d["tts_30_ms"] is not None:

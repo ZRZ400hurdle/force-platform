@@ -15,6 +15,7 @@ import math
 from typing import Any
 
 import numpy as np
+from scipy.integrate import trapezoid
 
 from .constants import G_ACCEL
 
@@ -196,6 +197,8 @@ def analyze_cmj_waveform(
     """
     fz_l = np.asarray(fz_l, dtype=np.float64)
     fz_r = np.asarray(fz_r, dtype=np.float64)
+    if fs <= 0 or fz_l.ndim != 1 or fz_r.ndim != 1 or not np.isfinite(fz_l).all() or not np.isfinite(fz_r).all():
+        raise ValueError("波形必须为有限数值的一维数组，采样率必须为正。")
     if fz_l.size != fz_r.size or fz_l.size < int(0.8 * fs):
         raise ValueError("双侧力台波形长度不一致或采样时长不足 0.8s。")
 
@@ -250,7 +253,10 @@ def analyze_cmj_waveform(
     idx_onset = max(quiet_n // 2, idx_onset - int(0.025 * fs))
 
     # SJ Pre-Dip Dirty Data Check
-    pre_dip_n = float(bw_n - np.min(fz_tot[idx_onset:idx_to]))
+    # The fall in force immediately before take-off is not a pre-dip.
+    initial = fz_tot[idx_onset:idx_to]
+    drive = np.flatnonzero(initial > bw_n + thresh)
+    pre_dip_n = float(bw_n - np.min(initial[:int(drive[0]) + 1] if drive.size else initial))
     pre_dip_pct_bw = (pre_dip_n / bw_n) * 100.0
     sj_cheat_flag = (test_type.upper() == "SJ") and (pre_dip_pct_bw > 5.0 or pre_dip_n > 5.0 * sigma_quiet)
 
@@ -277,8 +283,11 @@ def analyze_cmj_waveform(
 
     # Zero-crossing of velocity after min_v (or lowest displacement) marks Braking -> Propulsive
     rel_brake_end = int(np.argmin(disp))
-    if rel_brake_end <= rel_min_v:
-        rel_brake_end = min(vel.size - 2, rel_min_v + max(1, (vel.size - rel_min_v) // 2))
+    if test_type.upper() == "CMJ" and (rel_min_v == 0 or rel_brake_end <= rel_min_v or rel_brake_end >= len(vel) - 1):
+        raise ValueError("无法确定 CMJ 减速与向心分界，检查静立基线和动作类型。")
+    if test_type.upper() == "SJ":
+        rel_brake_end = rel_min_v = 0
+        idx_unw_end = idx_onset
     idx_brake_end = idx_onset + rel_brake_end
 
     ttt_s = (idx_to - idx_onset) * dt
@@ -287,7 +296,7 @@ def analyze_cmj_waveform(
     prop_ms = (idx_to - idx_brake_end) * dt * 1000.0
 
     # Peak force & Eccentric braking mean power
-    pf_total = float(np.max(fz_tot[idx_unw_end:idx_to]))
+    pf_total = float(np.max(fz_tot[idx_brake_end:idx_to]))
     pf_rel_bw = pf_total / bw_n
     brake_slice = slice(rel_min_v, max(rel_min_v + 1, rel_brake_end))
     ecc_power_w = np.abs(seg_fz[brake_slice] * vel[brake_slice])
@@ -301,10 +310,48 @@ def analyze_cmj_waveform(
         side = "L" if pct >= 0 else "R"
         return pct, side
 
-    imp_brake_l = float(np.trapezoid(fz_l[idx_unw_end:idx_brake_end], dx=dt)) if idx_brake_end > idx_unw_end else 1.0
-    imp_brake_r = float(np.trapezoid(fz_r[idx_unw_end:idx_brake_end], dx=dt)) if idx_brake_end > idx_unw_end else 1.0
-    imp_prop_l = float(np.trapezoid(fz_l[idx_brake_end:idx_to], dx=dt)) if idx_to > idx_brake_end else 1.0
-    imp_prop_r = float(np.trapezoid(fz_r[idx_brake_end:idx_to], dx=dt)) if idx_to > idx_brake_end else 1.0
+    def side_net(force, start, end):
+        return float(trapezoid(force[start:end + 1] - np.mean(force[:quiet_n]), dx=dt))
+
+    imp_brake_l = side_net(fz_l, idx_unw_end, idx_brake_end)
+    imp_brake_r = side_net(fz_r, idx_unw_end, idx_brake_end)
+    # Legacy propulsion asymmetry is based on absolute impulse, separate from net P1/P2.
+    imp_prop_l = float(trapezoid(fz_l[idx_brake_end:idx_to + 1], dx=dt))
+    imp_prop_r = float(trapezoid(fz_r[idx_brake_end:idx_to + 1], dx=dt))
+
+    # Signed integrals include the sub-BW force just before takeoff. Interpolate
+    # fractional sample boundaries to keep P1 + P2 equal to the whole phase.
+    concentric = seg_fz[rel_brake_end:] - bw_n
+    power = seg_fz * vel / bw_kg
+    con_power = power[rel_brake_end:]
+    samples = np.arange(len(concentric))
+    def impulse_to(end):
+        indices = np.append(np.arange(0, end), end)
+        return float(trapezoid(np.interp(indices, samples, concentric), x=indices * dt))
+
+    total = float(trapezoid(concentric, dx=dt))
+    p1 = impulse_to(samples[-1] / 2)
+    fv0 = float(seg_fz[rel_brake_end])
+    ecc = seg_fz[:rel_brake_end + 1]
+    net_brake = imp_brake_l + imp_brake_r
+    cmj_metrics = {}
+    if test_type.upper() == "CMJ":
+        cmj_metrics = {
+            "cmj_p1_ns": round(p1, 5), "cmj_p2_ns": round(total - p1, 5),
+            "cmj_con_impulse_ns": round(total, 5), "cmj_braking_net_ns": round(net_brake, 5),
+            "cmj_con_impulse_100ms_ns": round(impulse_to(fs * .1), 5) if prop_ms >= 100 else None,
+            "cmj_con_rpd_100ms_w_s_kg": float((np.interp(fs * .1, samples, con_power) - con_power[0]) / .1)
+            if prop_ms >= 100 else None,
+            "cmj_fv0_n": fv0, "cmj_fv0_n_kg": fv0 / bw_kg,
+            "cmj_epf_bw": float(np.max(ecc)) / bw_n,
+            "cmj_peak_power_w_kg": float(np.max(con_power)),
+            "cmj_ecc_peak_power_w_kg": float(np.max(np.abs(power[:rel_brake_end + 1]))),
+            "cmj_edrfd_n_s_kg": float((fv0 - seg_fz[rel_min_v]) / (brake_ms / 1000) / bw_kg),
+            "cmj_ecc_duration_s": rel_brake_end * dt,
+            "cmj_ecc_peak_velocity_m_s": abs(float(vel[rel_min_v])),
+            "cmj_ecc_mean_force_n": float(np.mean(ecc)),
+            "cmj_stiffness_n_m": float(np.ptp(ecc)) / (cmj_depth_cm / 100) if cmj_depth_cm else None,
+        }
 
     asym_ecc_signed, _ = _asym_pct(imp_brake_l, imp_brake_r)
     asym_con_signed, _ = _asym_pct(imp_prop_l, imp_prop_r)
@@ -316,8 +363,8 @@ def analyze_cmj_waveform(
     land_pf = float(np.max(land_seg[: min(int(0.4 * fs), land_seg.size)])) if land_seg.size else bw_n
     land_pf_bw = land_pf / bw_n
     imp_land_w = min(int(0.25 * fs), land_seg.size)
-    imp_land_l = float(np.trapezoid(land_l[:imp_land_w], dx=dt)) if imp_land_w > 1 else 1.0
-    imp_land_r = float(np.trapezoid(land_r[:imp_land_w], dx=dt)) if imp_land_w > 1 else 1.0
+    imp_land_l = float(trapezoid(land_l[:imp_land_w], dx=dt)) if imp_land_w > 1 else 1.0
+    imp_land_r = float(trapezoid(land_r[:imp_land_w], dx=dt)) if imp_land_w > 1 else 1.0
     asym_land_signed, _ = _asym_pct(imp_land_l, imp_land_r)
 
     win_500 = int(0.500 * fs)
@@ -382,21 +429,24 @@ def analyze_cmj_waveform(
         "extracted_metrics": {
             "cmj_h_cm": round(h_cmj_m * 100.0, 2),
             "cmj_h_imp_cm": round(h_imp_m * 100.0, 2),
-            "cmj_h_ft_cm": round(h_ft_m * 100.0, 2),
+            "cmj_h_ft_cm": h_ft_m * 100.0,
             "cmj_pf_n": round(pf_total, 1),
             "cmj_pf_bw": round(pf_rel_bw, 2),
-            "cmj_ttt_ms": round(ttt_s * 1000.0, 1),
-            "cmj_rsi_mod": round(h_cmj_m / max(0.2, ttt_s), 3),
-            "cmj_depth_cm": round(cmj_depth_cm, 1),
+            "cmj_ttt_ms": ttt_s * 1000.0,
+            **cmj_metrics,
+            "cmj_landing_peak_n_kg": land_pf / bw_kg if land_seg.size else None,
+            "cmj_rsi_mod": h_ft_m / ttt_s,
+            "cmj_rsi_mod_imp": h_imp_m / ttt_s,
+            "cmj_depth_cm": cmj_depth_cm,
             "cmj_ecc_power_w_kg": round(ecc_mean_power_w_kg, 2),
-            "cmj_asym_ecc_pct": round(asym_ecc_signed, 2),
+            "cmj_asym_ecc_pct": asym_ecc_signed,
             "cmj_asym_con_pct": round(asym_con_signed, 2),
             "land_asym_pct": round(asym_land_signed, 2),
             "land_pf_bw": round(land_pf_bw, 2),
             "tts_30_ms": round(tts_ms, 1) if tts_ms is not None else None,
             "tts_stable_end": tts_stable_end,
-            "braking_impulse_ns": round(float(np.trapezoid(np.maximum(0.0, fz_tot[idx_unw_end:idx_brake_end] - bw_n), dx=dt)), 1),
-            "propulsive_impulse_ns": round(float(np.trapezoid(np.maximum(0.0, fz_tot[idx_brake_end:idx_to] - bw_n), dx=dt)), 1),
+            "braking_impulse_ns": round(net_brake, 5),
+            "propulsive_impulse_ns": round(total, 5),
         },
         "dirty_data_checks": {
             "sj_pre_dip_pct_bw": round(pre_dip_pct_bw, 2),

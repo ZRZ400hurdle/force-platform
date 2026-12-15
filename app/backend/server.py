@@ -38,7 +38,13 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from .biomechanics_engine import normalize_vendor_payload, run_full_diagnosis, validate_dirty_data
+from datetime import date
+from . import APP_VERSION, standards
+from .gateway import Gateway
+from .license_store import GateError
+from .coach import coach_brief, coach_status
+from .biomechanics_engine import (normalize_vendor_payload, run_full_diagnosis, validate_dirty_data,
+                                   derive_metrics, determine_fallback_tier)
 from .constants import ARCHETYPE_CATALOG, NORM_LIBRARIES, SUBTYPE_CATALOG
 from .database import WorkbenchDB
 from .prescription_engine import generate_prescription_diff
@@ -65,17 +71,20 @@ class WorkbenchService:
                 continue
             latest = sessions[-1]["payload"]
             norm, _ = normalize_vendor_payload(latest)
-            ecc = abs(norm["cmj_asym_ecc"] or 5.0)
-            tts = (norm["tts_30_s"] or 0.95) * 1000.0
-            sl_l_ct = (norm["sldj_l_ct_s"] or 0.21) * 1000.0
-            sl_r_ct = (norm["sldj_r_ct_s"] or 0.22) * 1000.0
+            if any(norm[k] is None for k in ("cmj_asym_ecc", "tts_30_s", "sldj_l_ct_s", "sldj_r_ct_s")):
+                continue
+            ecc = abs(norm["cmj_asym_ecc"])
+            tts = norm["tts_30_s"] * 1000
+            sl_l_ct = norm["sldj_l_ct_s"] * 1000
+            sl_r_ct = norm["sldj_r_ct_s"] * 1000
             sl_ct_diff = abs(sl_l_ct - sl_r_ct)
             ila = norm.get("sl_asym_override")
             if ila is None and norm["sldj_l_ft_s"] and norm["sldj_l_ct_s"] and norm["sldj_r_ft_s"] and norm["sldj_r_ct_s"]:
                 rl = norm["sldj_l_ft_s"] / norm["sldj_l_ct_s"]
                 rr = norm["sldj_r_ft_s"] / norm["sldj_r_ct_s"]
                 ila = abs(rl - rr) / max(rl, rr) * 100.0
-            ila = ila if ila is not None else 6.0
+            if ila is None:
+                continue
             # Include healthy reference cases only (avoid contaminating baseline with severe veto cases)
             if ecc <= 13.0 and ila <= 13.0 and tts <= 1250.0:
                 mat.append([ecc, ila, sl_ct_diff, tts])
@@ -85,25 +94,14 @@ class WorkbenchService:
         out = []
         for s in sessions:
             norm, _ = normalize_vendor_payload(s["payload"])
-            cmj_h = norm["cmj_h_m"]
-            ttt = norm["cmj_ttt_s"]
-            rsi_mod = (cmj_h / ttt) if (cmj_h and ttt) else None
-            dj30_rsi = (norm["dj30_ft_s"] / norm["dj30_ct_s"]) if (norm["dj30_ft_s"] and norm["dj30_ct_s"]) else None
-            imtp_bw = norm["imtp_pf_bw"]
-            if imtp_bw is None and norm["sq_1rm"]:
-                imtp_bw = round(1.62 * (norm["sq_1rm"] / norm["bw_kg"]) + 1.65, 2)
+            if not validate_dirty_data(norm)["passed"]:
+                continue
+            metrics, _ = derive_metrics(norm, determine_fallback_tier(norm), [])
             out.append({
-                "session_id": s["id"],
-                "test_date": s["test_date"],
-                "tier": s["tier"],
-                "imtp_rel": round(imtp_bw, 2) if imtp_bw is not None else None,
-                "cmj_pf_bw": round(norm["cmj_pf_bw"], 2) if norm["cmj_pf_bw"] is not None else None,
-                "bcr": round(norm["pc_1rm"] / norm["sq_1rm"], 2) if (norm["pc_1rm"] and norm["sq_1rm"]) else None,
-                "rsi_mod": round(rsi_mod, 3) if rsi_mod is not None else None,
-                "dj30_rsi_ft": round(dj30_rsi, 2) if dj30_rsi is not None else None,
-                "cmj_h_cm": round(cmj_h * 100.0, 1) if cmj_h is not None else None,
-                "session_rpe": norm.get("session_rpe"),
-                "vbt_velocity_loss_pct": norm.get("vbt_velocity_loss_pct"),
+                **metrics, "session_id": s["id"], "test_date": s["test_date"], "tier": s["tier"],
+                "cmj_protocol": norm["cmj_protocol"], "cmj_height_method": norm["cmj_height_method"],
+                "baseline_session": norm["baseline_session"],
+                "session_rpe": norm.get("session_rpe"), "vbt_velocity_loss_pct": norm.get("vbt_velocity_loss_pct"),
             })
         return out
 
@@ -205,11 +203,13 @@ class WorkbenchService:
             latest = sessions[-1]
             hist_metrics = self._extract_history_metrics(sessions[:-1])
             payload = dict(latest["payload"])
-            payload["sport_position"] = ath["sport_position"]
+            payload.setdefault("sport_position", ath["sport_position"])
             payload["test_date"] = latest["test_date"]
             diag = run_full_diagnosis(payload, history_sessions=hist_metrics, team_healthy_matrix=team_mat)
             d = diag["derived"]
+            plan = generate_prescription_diff(diag, coach_decisions=self.db.get_coach_decisions(ath["id"], latest["id"]))
             roster.append({
+                "coach_status": coach_status(diag, plan),
                 "athlete": ath,
                 "session_id": latest["id"],
                 "test_date": latest["test_date"],
@@ -217,6 +217,8 @@ class WorkbenchService:
                 "tier": diag["tier"],
                 "readiness": diag["readiness"],
                 "archetype": diag["archetype"],
+                "cmj_group": diag["standards"]["today_label"],
+                "monitoring": diag["standards"]["monitoring"],
                 "gates": {
                     "p0_any_veto": diag["gates"]["p0_any_veto"],
                     "d_m2": diag["gates"]["safety_mahalanobis"]["d_m2"],
@@ -238,15 +240,15 @@ class WorkbenchService:
                 },
                 "triggered_count": len(diag["subtypes"]["triggered"]),
             })
-            if d["imtp_rel"] is not None and d["cmj_pf_bw"] is not None:
+            if not d["imtp_is_proxy"] and d["imtp_rel"] is not None and d["cmj_pf_bw"] is not None:
                 dsi_points.append({
                     "athlete_id": ath["id"],
                     "name": ath["name"],
                     "jersey": ath["jersey"],
                     "x": d["imtp_rel"],
                     "y": d["cmj_pf_bw"],
-                    "bcr": d["bcr"] or 0.62,
-                    "eta_250": d["eta_250"] or 80.0,
+                    "bcr": d["bcr"],
+                    "eta_250": d["eta_250"],
                     "dsi": d["dsi"],
                     "eur": d["eur"],
                     "cmj_ttt_ms": d["cmj_ttt_ms"],
@@ -312,7 +314,7 @@ class WorkbenchService:
                 break
 
         payload = dict(latest["payload"])
-        payload["sport_position"] = norm_override or ath["sport_position"]
+        payload["sport_position"] = norm_override or payload.get("sport_position") or ath["sport_position"]
         payload["test_date"] = latest["test_date"]
 
         diag = run_full_diagnosis(
@@ -340,6 +342,7 @@ class WorkbenchService:
             "history": all_hist,
             "trajectory_3": trajectory,
             "diagnosis": diag,
+            "coach_brief": coach_brief(diag, prescription, hist_metrics),
             "prescription": prescription,
             "waveforms": waveforms,
         }
@@ -353,8 +356,12 @@ class WorkbenchService:
         decisions: dict[str, dict[str, Any]] = {}
         if athlete_id and self.db.get_athlete(athlete_id):
             sessions = self.db.get_sessions(athlete_id)
-            hist_metrics = self._extract_history_metrics(sessions[:-1])
-            if sessions:
+            body = dict(body)
+            body.setdefault("sport_position", self.db.get_athlete(athlete_id)["sport_position"])
+            if body.get("test_date"):
+                sessions = [s for s in sessions if s["test_date"] <= body["test_date"]]
+            hist_metrics = self._extract_history_metrics(sessions[:-1] if body.get("sandbox") else sessions)
+            if sessions and body.get("sandbox"):
                 decisions = self.db.get_coach_decisions(athlete_id, sessions[-1]["id"])
 
         diag = run_full_diagnosis(body, history_sessions=hist_metrics, team_healthy_matrix=team_mat)
@@ -363,6 +370,7 @@ class WorkbenchService:
         return {
             "api_version": "v1.0-blackbox",
             "compute_ms": elapsed_ms,
+            "coach_brief": coach_brief(diag, prescription),
             "diagnosis": diag,
             "prescription": prescription,
         }
@@ -372,19 +380,12 @@ class WorkbenchService:
         athlete_id = str(body.get("athlete_id") or "").strip()
         if not athlete_id:
             raise ValueError("缺少 athlete_id 字段。")
-        if not self.db.get_athlete(athlete_id):
-            self.db.upsert_athlete({
-                "id": athlete_id,
-                "name": body.get("athlete_name", athlete_id),
-                "jersey": body.get("jersey", ""),
-                "team": body.get("team", "测试接入队列"),
-                "sport_position": body.get("sport_position", "basketball_guard"),
-            })
-
+        if not body.get("sport_position"):
+            athlete = self.db.get_athlete(athlete_id)
+            body = {**body, "sport_position": (athlete or {}).get("sport_position", "general")}
         norm, align_log = normalize_vendor_payload(body)
         dirty = validate_dirty_data(norm)
-        force_bypass = bool(body.get("force_bypass_dirty_gate", False))
-        if not dirty["passed"] and not force_bypass:
+        if not dirty["passed"]:
             return {
                 "accepted": False,
                 "blocked_by_dirty_gate": True,
@@ -392,6 +393,12 @@ class WorkbenchService:
                 "alignment_log": align_log,
             }
 
+        if not self.db.get_athlete(athlete_id):
+            self.db.upsert_athlete({
+                "id": athlete_id, "name": body.get("athlete_name", athlete_id),
+                "jersey": body.get("jersey", ""), "team": body.get("team", "测试接入队列"),
+                "sport_position": norm["sport_position"],
+            })
         diag = run_full_diagnosis(body, team_healthy_matrix=self._collect_team_healthy_matrix())
         sid = self.db.add_session(
             athlete_id=athlete_id,
@@ -411,7 +418,7 @@ class WorkbenchService:
 
     def ingest_csv_batch(self, csv_text: str) -> dict[str, Any]:
         """Channel A batch CSV import with row-by-row Dirty Data Gate enforcement."""
-        reader = csv.DictReader(io.StringIO(csv_text.strip()))
+        reader = csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff").strip()))
         results = []
         imported = 0
         blocked = 0
@@ -419,7 +426,10 @@ class WorkbenchService:
             clean_row = {k.strip(): (v.strip() if isinstance(v, str) else v) for k, v in row.items() if k}
             aid = clean_row.get("athlete_id") or f"CSV_{row_idx:02d}"
             clean_row["athlete_id"] = aid
-            res = self.ingest_summary(clean_row)
+            try:
+                res = self.ingest_summary(clean_row)
+            except ValueError as exc:
+                res = {"accepted": False, "dirty_data_gate": {"errors": [{"message": str(exc)}]}}
             if res["accepted"]:
                 imported += 1
             else:
@@ -449,7 +459,7 @@ class WorkbenchService:
         fs = int(body.get("fs") or 1000)
         test_type = str(body.get("test_type") or "CMJ").upper()
         athlete_id = body.get("athlete_id")
-        save_to_session = bool(body.get("save_to_session", False))
+        save_to_session = str(body.get("save_to_session", "")).lower() in ("true", "1", "yes")
 
         if body.get("demo_mode"):
             mode = body["demo_mode"]
@@ -475,7 +485,7 @@ class WorkbenchService:
                 )
             fz_l, fz_r = syn["fz_l"], syn["fz_r"]
         elif body.get("csv_text"):
-            reader = csv.DictReader(io.StringIO(body["csv_text"].strip()))
+            reader = csv.DictReader(io.StringIO(body["csv_text"].lstrip("\ufeff").strip()))
             l_list, r_list = [], []
             for r in reader:
                 # Flexible column detection (fz_l/fz_r, Fz_L/Fz_R, left_n/right_n)
@@ -495,60 +505,62 @@ class WorkbenchService:
         wf_analysis = analyze_cmj_waveform(fz_l, fz_r, fs=fs, test_type=test_type)
 
         saved_session_id = None
-        if save_to_session and athlete_id and self.db.get_athlete(athlete_id):
-            # Merge extracted CMJ/Landing waveform features into latest session copy and persist
-            sessions = self.db.get_sessions(athlete_id)
-            base_payload = dict(sessions[-1]["payload"]) if sessions else {}
-            em = wf_analysis["extracted_metrics"]
-            base_payload.update({
-                "bw_kg": wf_analysis["calibration"]["bw_kg"],
-                "cmj_h_cm": em["cmj_h_cm"],
-                "cmj_pf_bw": em["cmj_pf_bw"],
-                "cmj_ttt_ms": em["cmj_ttt_ms"],
-                "cmj_asym_ecc": em["cmj_asym_ecc_pct"],
-                "cmj_asym_con": em["cmj_asym_con_pct"],
-                "tts_30_ms": em["tts_30_ms"],
-                "land_pf_bw": em["land_pf_bw"],
-                "tts_asym": em["land_asym_pct"],
-                "tts_stable_end": em["tts_stable_end"],
-                "test_date": body.get("test_date", "2026-12-13"),
-            })
-            if not wf_analysis["dirty_data_checks"]["sj_cheat_flag"] and em["tts_stable_end"]:
+        em = wf_analysis["extracted_metrics"]
+        decision = None
+        if test_type == "CMJ":
+            # A CMJ session cannot inherit prior IMTP, SJ or 30 cm landing measurements.
+            payload = {k: v for k, v in em.items() if k.startswith("cmj_")}
+            payload.update({k: body[k] for k in ("baseline_session", "baseline_rsi_mod", "baseline_asym_pct",
+                            "quartile_p1_median_ns", "quartile_p2_median_ns", "cmj_protocol") if k in body})
+            athlete = self.db.get_athlete(athlete_id) if athlete_id else None
+            payload.update(bw_kg=wf_analysis["calibration"]["bw_kg"],
+                           test_date=body.get("test_date") or date.today().isoformat(),
+                           sport_position=body.get("sport_position") or (athlete or {}).get("sport_position", "general"))
+            histories = self.db.get_sessions(athlete_id) if athlete else []
+            prior = [s for s in histories if s["test_date"] <= payload["test_date"]]
+            diag = run_full_diagnosis(payload, self._extract_history_metrics(prior), waveform_data=wf_analysis)
+            decision = diag["standards"]
+            if save_to_session and athlete and em["tts_stable_end"] and diag["dirty_data_gate"]["passed"] and not body.get("demo_mode"):
                 saved_session_id = self.db.add_session(
-                    athlete_id=athlete_id,
-                    test_date=base_payload["test_date"],
-                    channel="B",
-                    tier="L1" if base_payload.get("imtp_pf_bw") else "L2",
-                    payload=base_payload,
-                    waveform=wf_analysis,
+                    athlete_id=athlete_id, test_date=payload["test_date"], channel="B",
+                    tier=diag["tier"]["tier"], payload=payload, waveform=wf_analysis,
                 )
 
         return {
             "test_type": test_type,
             "saved_session_id": saved_session_id,
+            "standards": decision,
             "waveform": wf_analysis,
         }
 
 
-def make_handler(service: WorkbenchService):
+def make_handler(service: WorkbenchService | None, *, gateway=None):
+    # The commercial server has no access to athlete archives or the research frontend.
+    gateway = gateway or Gateway(service.db.db_path.with_name("licenses.db"))
+    commercial = service is None
+
     class WorkbenchHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             # Keep launcher silent / tidy
             pass
 
         def _send_json(self, obj: Any, status: int = 200) -> None:
-            data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            data = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(data)
 
         def _send_bytes(self, data: bytes, content_type: str, status: int = 200, filename: str | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if commercial:
+                self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
             self.send_header("Content-Length", str(len(data)))
             if filename:
                 self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
@@ -557,14 +569,17 @@ def make_handler(service: WorkbenchService):
 
         def _read_json_body(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
+            if not 0 <= length <= 32*1024*1024:
+                raise GateError(413, "Payload too large", "请缩短采样片段。")
             raw = self.rfile.read(length) if length > 0 else b"{}"
-            return json.loads(raw.decode("utf-8"))
+            value = json.loads(raw.decode("utf-8"))
+            if not isinstance(value, dict):
+                raise ValueError("请求必须为 JSON 对象。")
+            return value
 
         def do_OPTIONS(self) -> None:
             self.send_response(HTTPStatus.NO_CONTENT)
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Allow", "GET, POST, OPTIONS")
             self.end_headers()
 
         def do_GET(self) -> None:
@@ -573,20 +588,27 @@ def make_handler(service: WorkbenchService):
             qs = parse_qs(parsed.query)
 
             try:
+                gateway.check_origin(self)
                 if path == "/api/v1/health":
                     return self._send_json({
                         "status": "ok",
                         "service": "force-plate-biomechanics-workbench",
                         "engine_mode": "deterministic-blackbox-api",
-                        "version": "2.0.0",
+                    "version": APP_VERSION,
+                        "mode": "gateway" if commercial else "research",
+                    "standards_version": standards.VERSION,
                     })
 
+                if gateway.get(self, path, commercial):
+                    return
                 if path == "/api/v1/meta":
                     return self._send_json({
                         "norm_libraries": [
                             {"key": k, "label": v["label"], "code": v["code"]}
                             for k, v in NORM_LIBRARIES.items()
                         ],
+                    "standards_version": standards.VERSION,
+                    "standard_fields": standards.FIELDS,
                         "subtype_catalog": list(SUBTYPE_CATALOG.values()),
                         "archetype_catalog": list(ARCHETYPE_CATALOG.values()),
                         "api_contract": {
@@ -642,7 +664,7 @@ def make_handler(service: WorkbenchService):
                 # Static frontend assets
                 rel = "index.html" if path in ("/", "") else path.lstrip("/")
                 file_path = (FRONTEND_DIR / rel).resolve()
-                if not str(file_path).startswith(str(FRONTEND_DIR.resolve())) or not file_path.is_file():
+                if not file_path.is_relative_to(FRONTEND_DIR.resolve()) or not file_path.is_file():
                     return self._send_json({"error": f"Not found: {path}"}, status=404)
                 ctype, _ = mimetypes.guess_type(str(file_path))
                 if not ctype:
@@ -651,6 +673,10 @@ def make_handler(service: WorkbenchService):
                     ctype += "; charset=utf-8"
                 return self._send_bytes(file_path.read_bytes(), ctype)
 
+            except GateError as exc:
+                return self._send_json(exc.payload, exc.status)
+            except ValueError as exc:
+                return self._send_json({"error": str(exc)}, status=400)
             except KeyError as exc:
                 return self._send_json({"error": str(exc)}, status=404)
             except Exception as exc:
@@ -661,10 +687,10 @@ def make_handler(service: WorkbenchService):
             parsed = urlparse(self.path)
             path = parsed.path
             try:
+                gateway.check_origin(self)
                 body = self._read_json_body()
-
-                if path == "/api/v1/diagnose":
-                    return self._send_json(service.run_stateless_diagnose(body))
+                if gateway.post(self, path, body, service):
+                    return
 
                 if path == "/api/v1/athletes":
                     ath = service.db.upsert_athlete(body)
@@ -702,8 +728,10 @@ def make_handler(service: WorkbenchService):
 
                 return self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
-            except ValueError as exc:
-                return self._send_json({"error": str(exc)}, status=400)
+            except GateError as exc:
+                return self._send_json(exc.payload, exc.status)
+            except (ValueError, TypeError, OverflowError) as exc:
+                return self._send_json({"error": str(exc) if isinstance(exc,ValueError) else "请核对输入格式和单位。"}, status=422)
             except Exception as exc:
                 traceback.print_exc()
                 return self._send_json({"error": str(exc)}, status=500)
@@ -711,10 +739,11 @@ def make_handler(service: WorkbenchService):
     return WorkbenchHandler
 
 
-def run_server(host: str = "127.0.0.1", port: int = 18765, db_path: Path = DB_PATH) -> None:
-    service = WorkbenchService(db_path=db_path)
-    httpd = ThreadingHTTPServer((host, port), make_handler(service))
-    print(f"[ForcePlate Workbench] Running at http://{host}:{port} (DB: {db_path})", flush=True)
+def run_server(host: str = "127.0.0.1", port: int = 18765, db_path: Path = DB_PATH, *, research=False) -> None:
+    service = WorkbenchService(db_path=db_path) if research else None
+    gate = Gateway(Path(db_path).with_name("licenses.db"))
+    httpd = ThreadingHTTPServer((host, port), make_handler(service, gateway=gate))
+    print(f"[ForcePlate Workbench] Running at http://{host}:{port}", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -724,5 +753,5 @@ def run_server(host: str = "127.0.0.1", port: int = 18765, db_path: Path = DB_PA
 
 
 if __name__ == "__main__":
-    p = int(sys.argv[1]) if len(sys.argv) > 1 else 18765
-    run_server(port=p)
+    p = next((int(arg) for arg in sys.argv[1:] if arg.isdigit()), 18765)
+    run_server(port=p, research="--research" in sys.argv)

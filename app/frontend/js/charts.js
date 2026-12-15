@@ -6,6 +6,8 @@
 window.WorkbenchCharts = (function () {
   const hitRegistries = new WeakMap();
   const tooltipEl = () => document.getElementById("chart-tooltip");
+  const tooltipText = value => String(value ?? "").replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
   function tokens() {
     const cs = getComputedStyle(document.documentElement);
@@ -233,7 +235,7 @@ window.WorkbenchCharts = (function () {
     ctx.fillStyle = t.amber; ctx.textAlign = "left";
     ctx.fillText("DSI > 0.80 · 补绝对最大力量", pad.l + 8, pad.t + 16);
     ctx.fillStyle = t.teal;
-    ctx.fillText("IMTP 4.5–6.0 BW 走廊", x45 + 6, pad.t + 16);
+    ctx.fillText("助跑跳样本 4.5–6.0 BW", x45 + 6, pad.t + 16);
     ctx.fillStyle = t.cobalt; ctx.textAlign = "right";
     ctx.fillText("DSI < 0.60 · 练 250ms 点火与弹道", pad.l + pw - 8, pad.t + ph - 10);
 
@@ -248,7 +250,7 @@ window.WorkbenchCharts = (function () {
       ctx.fillText(pt.jersey || pt.name.slice(0, 2), px, py - r - 3);
       hits.push({
         x: px, y: py, r,
-        html: `<b>${pt.name}</b> (${pt.jersey})<br>IMTP: ${pt.x} BW · CMJ PF: ${pt.y} BW<br>DSI: ${pt.dsi} · BCR: ${pt.bcr}`,
+        html: `<b>${tooltipText(pt.name)}</b> (${tooltipText(pt.jersey)})<br>IMTP: ${pt.x} BW · CMJ PF: ${pt.y} BW<br>DSI: ${pt.dsi} · BCR: ${pt.bcr}`,
       });
     });
 
@@ -309,117 +311,35 @@ window.WorkbenchCharts = (function () {
     if (!env) return;
     const { ctx, w, h, t, hits } = env;
     const d = diagnosis.derived;
-    if (d.imtp_rel == null) {
-      drawEmptyNotice(ctx, w, h, t, "当前模式无 IMTP 数据");
+    const entries = [
+      ["静立", 1], ["100 ms", d.imtp_f100_n == null ? null : d.imtp_f100_n / d.bw_n],
+      ["250 ms", d.imtp_f250_n == null ? null : d.imtp_f250_n / d.bw_n], ["峰值", d.imtp_rel],
+    ];
+    if (d.imtp_rel == null || d.imtp_is_proxy) {
+      drawEmptyNotice(ctx, w, h, t, "待补 IMTP 实测峰值力");
       return;
     }
-
-    const pad = { l: 50, r: 20, t: 24, b: 40 };
-    const pw = w - pad.l - pad.r;
-    const ph = h - pad.t - pad.b;
-    const tMax = 1500;
-    const fPeak = d.imtp_rel;
-    const yMax = Math.max(6.2, Math.ceil((fPeak + 0.6) * 2) / 2);
-    const sx = (ms) => pad.l + (ms / tMax) * pw;
-    const sy = (bw) => pad.t + ph - (bw / yMax) * ph;
-
-    ctx.strokeStyle = t.grid; ctx.lineWidth = 1;
-    [0, 100, 250, 500, 750, 1000, 1250, 1500].forEach((ms) => {
-      ctx.beginPath(); ctx.moveTo(sx(ms), pad.t); ctx.lineTo(sx(ms), pad.t + ph); ctx.stroke();
+    const maxY = Math.ceil(Math.max(...entries.map(([, v]) => v || 0), 4)) + 1;
+    const sy = val => h - 36 - (h - 60) * val / maxY;
+    const col = (w - 54) / entries.length;
+    ctx.font = "11px " + t.mono;
+    for (let i = 0; i <= maxY; i++) {
+      ctx.strokeStyle = t.grid;
+      ctx.beginPath(); ctx.moveTo(44, sy(i)); ctx.lineTo(w - 10, sy(i)); ctx.stroke();
+      ctx.fillStyle = t.muted; ctx.textAlign = "right"; ctx.fillText(i + " BW", 38, sy(i) + 4);
+    }
+    entries.forEach(([label, val], i) => {
+      const x = 44 + col * (i + .5);
+      ctx.textAlign = "center"; ctx.fillStyle = t.muted;
+      ctx.fillText(label, x, h - 15);
+      if (val == null) {
+        ctx.fillText("未测", x, sy(.5));
+        return;
+      }
+      ctx.fillStyle = i === 3 ? t.teal : t.cobalt;
+      ctx.fillRect(x - col * .23, sy(val), col * .46, sy(0) - sy(val));
+      ctx.fillText(val.toFixed(2), x, sy(val) - 8);
     });
-    for (let y = 1; y <= yMax; y += 1) {
-      ctx.beginPath(); ctx.moveTo(pad.l, sy(y)); ctx.lineTo(pad.l + pw, sy(y)); ctx.stroke();
-    }
-
-    const eta250 = (d.eta_250 != null ? d.eta_250 : 78) / 100.0;
-    const f250 = fPeak * eta250;
-    const f100 = d.efr_100 != null ? fPeak * d.efr_100 : (1.0 + (f250 - 1.0) * 0.48);
-    const f80Target = fPeak * 0.80;
-    const bwN = d.bw_n || (d.bw_kg * 9.81);
-    const slope12kBwPerS = 12000.0 / bwN;
-
-    function evalImtp(ms) {
-      if (ms <= 0) return 1.0;
-      if (ms <= 100) return 1.0 + (f100 - 1.0) * Math.pow(ms / 100, 0.88);
-      if (ms <= 250) return f100 + (f250 - f100) * (1 - Math.pow(1 - (ms - 100) / 150, 1.35));
-      const u = Math.min(1, (ms - 250) / 850);
-      return f250 + (fPeak - f250) * (1 - Math.exp(-3.4 * u)) / (1 - Math.exp(-3.4));
-    }
-
-    ctx.save();
-    ctx.beginPath(); ctx.rect(pad.l, pad.t, pw, ph); ctx.clip();
-
-    if (f250 < f80Target) {
-      ctx.beginPath();
-      ctx.moveTo(sx(0), sy(f80Target));
-      ctx.lineTo(sx(250), sy(f80Target));
-      for (let ms = 250; ms >= 0; ms -= 10) ctx.lineTo(sx(ms), sy(Math.min(f80Target, evalImtp(ms))));
-      ctx.closePath();
-      ctx.fillStyle = alpha(t.crimson, 0.13); ctx.fill();
-    }
-
-    ctx.strokeStyle = t.teal; ctx.lineWidth = 1.4; ctx.setLineDash([5, 4]);
-    ctx.beginPath(); ctx.moveTo(pad.l, sy(f80Target)); ctx.lineTo(pad.l + pw, sy(f80Target)); ctx.stroke();
-
-    ctx.strokeStyle = t.amber; ctx.setLineDash([3, 3]);
-    ctx.beginPath(); ctx.moveTo(sx(100), pad.t); ctx.lineTo(sx(100), pad.t + ph); ctx.stroke();
-    ctx.strokeStyle = t.crimson;
-    ctx.beginPath(); ctx.moveTo(sx(250), pad.t); ctx.lineTo(sx(250), pad.t + ph); ctx.stroke();
-    ctx.setLineDash([]);
-
-    const tLaserEnd = Math.min(500, ((yMax - 1.0) / slope12kBwPerS) * 1000.0);
-    const fLaserEnd = 1.0 + slope12kBwPerS * (tLaserEnd / 1000.0);
-    ctx.strokeStyle = alpha(t.teal, 0.9); ctx.lineWidth = 1.8; ctx.setLineDash([7, 3]);
-    ctx.beginPath(); ctx.moveTo(sx(0), sy(1.0)); ctx.lineTo(sx(tLaserEnd), sy(fLaserEnd)); ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.strokeStyle = t.cobalt; ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    for (let ms = 0; ms <= tMax; ms += 10) {
-      const px = sx(ms), py = sy(evalImtp(ms));
-      if (ms === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-
-    [
-      { ms: 100, val: f100, color: t.amber },
-      { ms: 250, val: f250, color: eta250 >= 0.80 ? t.teal : t.crimson },
-      { ms: 1100, val: fPeak, color: t.cobalt },
-    ].forEach((a) => {
-      ctx.beginPath(); ctx.arc(sx(a.ms), sy(a.val), 5, 0, Math.PI * 2);
-      ctx.fillStyle = a.color; ctx.fill();
-      ctx.strokeStyle = t.bg; ctx.lineWidth = 1.5; ctx.stroke();
-      hits.push({
-        x: sx(a.ms), y: sy(a.val), r: 10,
-        html: `<b>IMTP ${a.ms}ms 锚点</b><br>相对力: ${a.val.toFixed(2)} BW (${(a.val * bwN).toFixed(0)} N)<br>峰值 RFD: ${d.rfd_peak ?? "-"} N/s (标尺 ≥12,000 N/s)`,
-      });
-    });
-
-    ctx.font = `600 10.5px ${t.mono}`;
-    ctx.fillStyle = t.teal; ctx.textAlign = "right";
-    ctx.fillText(`80% 峰值靶线 = ${f80Target.toFixed(2)} BW`, pad.l + pw - 6, sy(f80Target) - 6);
-    ctx.fillText("12,000 N/s 标准斜率", sx(Math.min(480, tLaserEnd)) + 16, sy(Math.min(yMax - 0.35, fLaserEnd)) + 12);
-
-    ctx.fillStyle = t.crimson; ctx.textAlign = "left";
-    ctx.fillText(`250ms (${(eta250 * 100).toFixed(0)}%)`, sx(250) + 5, pad.t + 14);
-    if (f250 < f80Target) {
-      ctx.fillText(`沉睡力量缺口 -${((0.80 - eta250) * 100).toFixed(0)}%`, sx(260), sy((f250 + f80Target) / 2));
-    }
-    ctx.restore();
-
-    ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph); ctx.stroke();
-
-    ctx.fillStyle = t.muted; ctx.font = `11px ${t.mono}`;
-    ctx.textAlign = "center"; ctx.textBaseline = "top";
-    [0, 250, 500, 750, 1000, 1250, 1500].forEach((ms) => ctx.fillText(String(ms), sx(ms), pad.t + ph + 6));
-    ctx.textAlign = "right"; ctx.textBaseline = "middle";
-    for (let y = 0; y <= yMax; y += 1) ctx.fillText(y.toFixed(0), pad.l - 7, sy(y));
-
-    ctx.fillStyle = t.ink2; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "center";
-    ctx.fillText("等长拉发力时间 (ms)", pad.l + pw / 2, h - 10);
-    ctx.save(); ctx.translate(14, pad.t + ph / 2); ctx.rotate(-Math.PI / 2);
-    ctx.fillText("相对垂直力 (BW)", 0, 0); ctx.restore();
   }
 
   // =========================================================================
@@ -519,7 +439,7 @@ window.WorkbenchCharts = (function () {
 
     ctx.font = `10px ${t.sans}`; ctx.textAlign = "right";
     ctx.fillStyle = t.cobalt; ctx.fillText("— 本次 F(t)", pad.l + pw - 8, pad.t + ph - 26);
-    ctx.fillStyle = t.slate; ctx.fillText("-- PB 基线 F(t)", pad.l + pw - 8, pad.t + ph - 14);
+    ctx.fillStyle = t.slate; ctx.fillText("-- 模型对照 F(t)", pad.l + pw - 8, pad.t + ph - 14);
     ctx.fillStyle = t.teal; ctx.fillText("— 质心速度 v(t)", pad.l + pw - 96, pad.t + ph - 14);
   }
 
@@ -541,10 +461,10 @@ window.WorkbenchCharts = (function () {
     const pxPerPct = (bwArea / 2) / maxPct;
 
     const rows = [
-      { label: "1. CMJ 向心推进", val: d.cmj_asym_con ?? 0, desc: "双腿向上推离阶段左右冲量差" },
-      { label: "2. CMJ 离心制动", val: d.cmj_asym_ecc ?? 0, desc: "双腿下蹲急停阶段左右冲量差（易藏伤后代偿）" },
-      { label: "3. 30cm 落地缓冲", val: d.tts_asym ?? 0, desc: "30cm 跳箱着地峰值/冲量左右偏载" },
-      { label: "4. 单腿叉腰 DJ", val: d.ila_rsi_signed ?? d.ila_rsi_pct ?? 0, desc: "去摆臂单腿跌落跳 RSI 左右真实失衡" },
+      { label: "1. CMJ 向心推进", val: d.cmj_asym_con, desc: "双腿向上推离阶段左右冲量差" },
+      { label: "2. CMJ 离心制动", val: d.cmj_asym_ecc, desc: "双腿下蹲急停阶段左右冲量差（易藏伤后代偿）" },
+      { label: "3. 30cm 落地缓冲", val: d.tts_asym, desc: "30cm 跳箱着地峰值/冲量左右偏载" },
+      { label: "4. 单腿叉腰 DJ", val: d.ila_rsi_signed ?? d.ila_rsi_pct, desc: "去摆臂单腿跌落跳 RSI 左右真实失衡" },
     ];
 
     const plotTop = pad.t;
@@ -578,10 +498,14 @@ window.WorkbenchCharts = (function () {
       const barH = Math.min(22, rowH * 0.46);
       const clamped = Math.max(-maxPct, Math.min(maxPct, row.val));
       const absV = Math.abs(row.val);
-      const col = absV > 15 ? t.crimson : (absV > 10 ? t.amber : t.teal);
+      const col = absV > 15 ? t.crimson : (absV >= 10 ? t.amber : t.teal);
 
       ctx.fillStyle = t.ink; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "right"; ctx.textBaseline = "middle";
       ctx.fillText(row.label, pad.l - 10, cy);
+      if (row.val == null) {
+        ctx.fillStyle = t.muted; ctx.textAlign = "left"; ctx.fillText("未测", midX + 8, cy);
+        return;
+      }
 
       const bx = clamped >= 0 ? midX : midX + clamped * pxPerPct;
       const bw = Math.max(3, Math.abs(clamped) * pxPerPct);
@@ -608,6 +532,10 @@ window.WorkbenchCharts = (function () {
     ctx.fillText("马氏距离风控仪", gx + gw / 2, 24);
     ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`;
     ctx.fillText("4D χ²(df=4) 联合分布", gx + gw / 2, 39);
+    if (!gateA.complete) {
+      ctx.fillText("四项待补齐", gx + gw / 2, h / 2);
+      return;
+    }
 
     const cx = gx + gw / 2;
     const cyGauge = h * 0.56;
@@ -647,7 +575,7 @@ window.WorkbenchCharts = (function () {
     const { ctx, w, h, t, hits } = env;
     const bc = diagnosis.box_curve;
     if (!bc || !bc.available) {
-      drawEmptyNotice(ctx, w, h, t, "未录入 30cm 跌落跳数据");
+      drawEmptyNotice(ctx, w, h, t, "待补同箱高 RSI 与触地时间");
       return;
     }
 
@@ -741,7 +669,7 @@ window.WorkbenchCharts = (function () {
     ctx.font = `600 10.5px ${t.sans}`; ctx.textAlign = "left";
     ctx.fillStyle = t.cobalt; ctx.fillText("■/— RSI_FT (左轴)", pad.l + 6, 15);
     ctx.fillStyle = t.amber; ctx.fillText("-- 触地时间 CT (右轴)", pad.l + 125, 15);
-    ctx.fillStyle = t.teal; ctx.fillText(`★ 最优箱高=${bc.optimal_box_cm}cm`, pad.l + 265, 15);
+    ctx.fillStyle = t.teal; ctx.fillText(bc.optimal_box_cm == null ? "待补测" : `候选 ${bc.optimal_box_cm}cm`, pad.l + 265, 15);
   }
 
   // =========================================================================
@@ -795,7 +723,7 @@ window.WorkbenchCharts = (function () {
 
     // Directional transition vectors: DJ30 -> DJ45 (Impact Yield/Gain) & DJ30 -> SL_L / SL_R (Unilateral Drop)
     if (pMap.DJ30 && pMap.DJ45) {
-      const col = (diagnosis.derived.gamma_dj || 1) < 0.90 ? t.crimson : t.teal;
+      const col = (diagnosis.derived.gamma_dj || 1) < 0.88 ? t.crimson : t.teal;
       drawArrow(ctx, sx(pMap.DJ30.ct_ms), sy(pMap.DJ30.stiffness_kn_kg), sx(pMap.DJ45.ct_ms), sy(pMap.DJ45.stiffness_kn_kg), col, 2.2);
     }
     if (pMap.DJ30 && pMap.SL_L) {
@@ -988,11 +916,11 @@ window.WorkbenchCharts = (function () {
     });
 
     // Regression slope line (hops 2..10)
-    const y2 = h10.intercept_rsi + h10.slope_rsi * 2;
+    const y2 = h10.intercept_rsi + h10.slope_rsi * 1;
     const y10 = h10.intercept_rsi + h10.slope_rsi * 10;
     ctx.strokeStyle = h10.sdi_10_pct > 18 ? t.crimson : t.teal;
     ctx.lineWidth = 2.2; ctx.setLineDash([6, 3]);
-    ctx.beginPath(); ctx.moveTo(sx(2), syR(y2)); ctx.lineTo(sx(10), syR(y10)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sx(1), syR(y2)); ctx.lineTo(sx(10), syR(y10)); ctx.stroke();
     ctx.setLineDash([]);
 
     // CT drift curve on right axis
@@ -1018,7 +946,7 @@ window.WorkbenchCharts = (function () {
     [150, 200, 250].forEach((c) => ctx.fillText(`${c}ms`, pad.l + pw + 4, syC(c) + 3));
 
     ctx.fillStyle = t.ink2; ctx.font = `600 10.5px ${t.mono}`; ctx.textAlign = "center";
-    ctx.fillText(`RSI 10/5=${h10.rsi_10_5} · RFI₁₀=${h10.rfi_10_pct}% · SDI₁₀=${h10.sdi_10_pct}% · 斜率 k=${h10.slope_rsi}`, pad.l + pw / 2, h - 10);
+    ctx.fillText(`RSI 10/5=${h10.rsi_10_5 == null ? "有效跳不足" : h10.rsi_10_5.toFixed(2)} · RFI₁₀=${h10.rfi_10_pct}% · SDI₁₀=${h10.sdi_10_pct}% · 斜率 k=${h10.slope_rsi}`, pad.l + pw / 2, h - 10);
   }
 
   // =========================================================================
@@ -1051,31 +979,31 @@ window.WorkbenchCharts = (function () {
       ctx.beginPath(); ctx.moveTo(pad.l, sy(v)); ctx.lineTo(pad.l + pw, sy(v)); ctx.stroke();
     });
 
-    // Golden Slow-SSC Corridor (EUR 1.10-1.22, TTT <= 800ms)
+    // Golden Slow-SSC Corridor (EUR 1.10-1.30, TTT <= 700ms)
     ctx.fillStyle = alpha(t.teal, 0.10);
-    ctx.fillRect(pad.l, sy(1.22), sx(800) - pad.l, sy(1.10) - sy(1.22));
-    // Dead-stop concentric deficit zone (EUR > 1.28)
+    ctx.fillRect(pad.l, sy(1.30), sx(700) - pad.l, sy(1.10) - sy(1.30));
+    // Dead-stop concentric deficit zone (EUR > 1.30)
     ctx.fillStyle = alpha(t.crimson, 0.08);
-    ctx.fillRect(pad.l, pad.t, pw, sy(1.28) - pad.t);
-    // Slow-frog sluggish zone (TTT > 820ms)
+    ctx.fillRect(pad.l, pad.t, pw, sy(1.30) - pad.t);
+    // Slow-frog sluggish zone (TTT > 700ms)
     ctx.fillStyle = alpha(t.amber, 0.08);
-    ctx.fillRect(sx(820), pad.t, pad.l + pw - sx(820), ph);
+    ctx.fillRect(sx(700), pad.t, pad.l + pw - sx(700), ph);
 
     ctx.strokeStyle = t.amber; ctx.setLineDash([4, 3]);
-    ctx.beginPath(); ctx.moveTo(sx(820), pad.t); ctx.lineTo(sx(820), pad.t + ph); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sx(700), pad.t); ctx.lineTo(sx(700), pad.t + ph); ctx.stroke();
     ctx.strokeStyle = t.crimson;
-    ctx.beginPath(); ctx.moveTo(pad.l, sy(1.28)); ctx.lineTo(pad.l + pw, sy(1.28)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(pad.l, sy(1.30)); ctx.lineTo(pad.l + pw, sy(1.30)); ctx.stroke();
     ctx.setLineDash([]);
 
     ctx.font = `600 10px ${t.sans}`;
     ctx.fillStyle = t.crimson; ctx.textAlign = "left";
-    ctx.fillText("EUR > 1.28 · 死点启动滞后 (需安德森蹲/停顿SJ)", pad.l + 8, pad.t + 14);
+    ctx.fillText("EUR > 1.30 · 复核静止起动", pad.l + 8, pad.t + 14);
     ctx.fillStyle = t.teal;
-    ctx.fillText("黄金高效弹性区 (快起跳 · 均衡EUR)", pad.l + 8, sy(1.16));
+    ctx.fillText("EUR 参考区间 1.10–1.30", pad.l + 8, sy(1.16));
     ctx.fillStyle = t.amber; ctx.textAlign = "right";
-    ctx.fillText("TTT > 820ms · 慢蓄能拖沓区", pad.l + pw - 6, pad.t + ph - 8);
+    ctx.fillText("TTT > 700ms · 复核下蹲深度", pad.l + pw - 6, pad.t + ph - 8);
     ctx.fillStyle = t.sky; ctx.textAlign = "left";
-    ctx.fillText("EUR < 1.10 · 刚性袋鼠 / 蓄能偏浅", pad.l + 8, pad.t + ph - 8);
+    ctx.fillText("EUR < 1.10 · 复核反应力量", pad.l + 8, pad.t + ph - 8);
 
     // Squad points
     (squadPoints || []).forEach((pt) => {
@@ -1088,7 +1016,7 @@ window.WorkbenchCharts = (function () {
       ctx.fillText(pt.jersey || pt.name.slice(0, 2), x, y - 9);
       hits.push({
         x, y, r: 8,
-        html: `<b>${pt.name}</b><br>EUR: ${pt.eur} · TTT: ${pt.cmj_ttt_ms}ms · RSImod: ${pt.rsi_mod}`,
+        html: `<b>${tooltipText(pt.name)}</b><br>EUR: ${pt.eur} · TTT: ${pt.cmj_ttt_ms}ms · RSImod: ${pt.rsi_mod}`,
       });
     });
 
@@ -1140,7 +1068,7 @@ window.WorkbenchCharts = (function () {
     const bars = [
       { lbl: "深蹲 SQ", val: d.sq_rel, bench: 2.0, min: 1.6, max: 2.8, unit: "BW" },
       { lbl: "硬拉 DL", val: d.dl_rel, bench: 2.3, min: 1.9, max: 2.8, unit: "BW" },
-      { lbl: "高翻 PC", val: d.pc_rel, bench: 1.4, min: 1.05, max: 2.8, unit: "BW" },
+      { lbl: "膝上高翻", val: d.pc_rel, bench: 1.3, min: 1.05, max: 2.8, unit: "BW" },
     ];
     const rH = lh / bars.length;
     bars.forEach((b, i) => {
@@ -1257,11 +1185,11 @@ window.WorkbenchCharts = (function () {
       ctx.lineWidth = zv === 0 ? 1.5 : 1;
       ctx.beginPath(); ctx.moveTo(sx(zv), pad.t); ctx.lineTo(sx(zv), pad.t + ph); ctx.stroke();
       ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`; ctx.textAlign = "center";
-      ctx.fillText(zv === 0 ? "常模中位(0)" : `${zv > 0 ? "+" : ""}${zv}σ`, sx(zv), pad.t + ph + 14);
+      ctx.fillText(zv === 0 ? "个人中位(0)" : `${zv > 0 ? "+" : ""}${zv}σ`, sx(zv), pad.t + ph + 14);
     });
 
     ctx.fillStyle = t.muted; ctx.font = `10px ${t.sans}`; ctx.textAlign = "center";
-    ctx.fillText("灰带 = 同位置 25%–75% 分位区间 (IQR)", sx(0), 14);
+    ctx.fillText("灰带 = 个人中位数 ± 1 MAD · 空白项缺测或历史不足", sx(0), 14);
 
     items.forEach((it, idx) => {
       const cy = pad.t + idx * rowH + rowH / 2;
@@ -1289,7 +1217,7 @@ window.WorkbenchCharts = (function () {
 
       hits.push({
         type: "rect", x: 0, y: cy - rowH / 2, w, h: rowH,
-        html: `<b>${it.label}</b><br>实测值: <b>${it.value ?? "未测"} ${it.unit}</b><br>同位置常模中位: ${it.median} (IQR: ${it.p25}–${it.p75})<br>修正 Z-Score: <b>${it.z_score ?? "-"}</b>`,
+        html: `<b>${it.label}</b><br>实测值: <b>${it.value ?? "未测"} ${it.unit}</b><br>个人中位 (n=${it.n}): ${it.median ?? "-"} (IQR: ${it.p25 ?? "-"}–${it.p75 ?? "-"})<br>修正 Z-Score: <b>${it.z_score ?? "-"}</b>`,
       });
     });
   }
@@ -1303,6 +1231,10 @@ window.WorkbenchCharts = (function () {
     const { ctx, w, h, t, hits } = env;
     const sens = diagnosis.sensitivity;
     if (!sens || !sens.mass_curve) return;
+    if (sens.mass_curve[0].imtp_rel == null) {
+      drawEmptyNotice(ctx, w, h, t, "待补 IMTP 实测值后计算体重变化曲线");
+      return;
+    }
 
     const splitY = Math.round(h * 0.48);
     // Top half: Mass-Strength Exchange Curve (-3kg to +3kg)
@@ -1358,7 +1290,7 @@ window.WorkbenchCharts = (function () {
     const barL = 175, barW = w - barL - 52;
 
     ctx.fillStyle = t.ink; ctx.font = `700 11px ${t.sans}`; ctx.textAlign = "left";
-    ctx.fillText("偏导数边际收益 Top 靶点排位 (6 周训练投入产出比 ROI)", 12, splitY + 13);
+    ctx.fillText("训练关注项 · 项目经验评分，仅供复核", 12, splitY + 13);
 
     rois.forEach((r, idx) => {
       const cy = topB + idx * rowH + rowH / 2;
@@ -1738,7 +1670,7 @@ window.WorkbenchCharts = (function () {
       ctx.strokeStyle = t.bg; ctx.lineWidth = 1.5; ctx.stroke();
       hits.push({
         x, y, r: 9,
-        html: `<b>实测点 (${pt.rel_day}d)</b><br>CMJ-RSImod: <b>${pt.rsimod}</b>`,
+        html: `<b>模型输入 (${pt.rel_day}d)</b><br>CMJ-RSImod: <b>${pt.rsimod}</b>`,
       });
     });
 

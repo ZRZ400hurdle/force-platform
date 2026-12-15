@@ -1,0 +1,149 @@
+/* Package saved results with the same view code as the live workbench.
+ * The downloaded HTML has no API client or external resources. */
+(function () {
+  "use strict";
+
+  // This function runs inside the downloaded document. Keep it closure-free.
+  function openSnapshot() {
+    const data = JSON.parse(document.getElementById("snapshot-data").textContent);
+    const byId = new Map(data.records.map(r => [r.athlete.id, r]));
+    const reply = async data => ({ ok: true, status: 200, data });
+    window.WorkbenchAPI = {
+      offline: true,
+      getMeta: () => reply({}),
+      getSquad: () => reply(data.squad),
+      getAthleteAnalysis: id => byId.has(id) ? reply(byId.get(id)) : Promise.resolve({ ok: false }),
+      getOverrideAudit: () => reply({ items: [] }),
+    };
+    document.title = "离线副本 · 力台数据解读工作台";
+    document.getElementById("build-label").textContent = "只读";
+    document.getElementById("snapshot-info").hidden = false;
+    document.getElementById("snapshot-stamp").textContent =
+      data.records.length + " 人 · 保存于 " + new Date(data.created).toLocaleString("zh-CN", { hour12: false });
+    document.querySelector(".coach-heading h1").textContent = data.records.length === 1 ? "个人训练安排" : "全队训练安排";
+  }
+
+  // Do not copy the athlete dossier or team audit log into a portable report.
+  function identity({ id, name, jersey, team, sport_position }) {
+    return { id, name, jersey, team, sport_position };
+  }
+
+  async function collect(api, selectedId, progress) {
+    const source = await api.getSquad();
+    if (!source.ok) throw new Error("读取队员列表失败，请检查本机服务。");
+    const single = selectedId != null;
+    const roster = source.data.roster.filter(row => !single || row.athlete.id === selectedId)
+      .map(row => ({ ...row, athlete: identity(row.athlete) }));
+    if (!roster.length) throw new Error("没有可导出的测试记录，请刷新工作台。");
+    const records = [];
+    for (const row of roster) {
+      progress(`正在整理测试结果 ${records.length + 1} / ${roster.length}`);
+      const response = await api.getAthleteAnalysis(row.athlete.id);
+      if (!response.ok || !response.data?.coach_brief) {
+        throw new Error(`无法读取 ${row.athlete.name} 的分析，未生成文件。`);
+      }
+      const record = response.data;
+      if (record.athlete.id !== row.athlete.id || record.session_id !== row.session_id) {
+        throw new Error("导出期间测试记录有变化，请刷新后重试。");
+      }
+      const { session_id, test_date, trajectory_3, diagnosis, prescription, waveforms, coach_brief } = record;
+      records.push({ athlete: row.athlete, session_id, test_date, trajectory_3, diagnosis,
+                     prescription, waveforms, coach_brief });
+    }
+    return {
+      created: new Date().toISOString(), records,
+      squad: {
+        roster,
+        squad_dsi_points: source.data.squad_dsi_points.filter(p => !single || p.athlete_id === selectedId),
+        squad_confidence_ellipse: single ? null : source.data.squad_confidence_ellipse,
+      },
+    };
+  }
+
+  async function build(api, selectedId, readAsset, progress = () => {}) {
+    // Bound the request burst to fit the local server's small listen queue.
+    const [html, base, coach] = await Promise.all([
+      readAsset("index.html"), readAsset("styles.css"), readAsset("coach.css"),
+    ]);
+    const [charts, controller, icon, snapshot] = await Promise.all([
+      readAsset("js/charts.js"), readAsset("js/app.js"), readAsset("coach.ico"),
+      collect(api, selectedId, progress),
+    ]);
+    const json = JSON.stringify(snapshot).replaceAll("<", "\\u003c");
+    const scripts = [
+      `<script id="snapshot-data" type="application/json">${json}</script>`,
+      `<script>(${openSnapshot.toString()})();</script>`,
+      `<script>${charts}</script>`,
+      `<script>${controller}</script>`,
+    ].join("\n");
+    const policy = "default-src 'none'; connect-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+    const page = html
+      .replace('<html lang="zh-CN"', '<html data-offline lang="zh-CN"')
+      .replace('<meta charset="UTF-8">', `<meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="${policy}">`)
+      .replace('<link rel="icon" href="/coach.ico">', () => `<link rel="icon" href="data:image/x-icon;base64,${icon}">`)
+      .replace('<link rel="stylesheet" href="/styles.css">', () => `<style>${base}</style>`)
+      .replace('<link rel="stylesheet" href="/coach.css">', () => `<style>${coach}</style>`)
+      .replace(/<script src="\/js\/api\.js"><\/script>[\s\S]*?<script src="\/js\/app\.js"><\/script>/, () => scripts);
+    if (!page.includes('<html data-offline') || !page.includes('id="snapshot-data"') ||
+        /<(?:script|link)\b[^>]*(?:src|href)="\//i.test(page)) {
+      throw new Error("页面资源不完整，请刷新工作台后重试。");
+    }
+    return page;
+  }
+
+  async function readAsset(name) {
+    const response = await fetch("/" + name, { cache: "no-store", mode: "same-origin" });
+    if (!response.ok) throw new Error("无法读取本机网页资源。");
+    if (name !== "coach.ico") return response.text();
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return btoa(Array.from(bytes, v => String.fromCharCode(v)).join(""));
+  }
+
+  function bind(selection, toast) {
+    const el = id => document.getElementById(id);
+    const dialog = el("dlg-offline");
+    const submit = el("offline-save");
+    const status = message => { el("offline-progress").textContent = message; };
+    let current;
+    el("btn-offline").addEventListener("click", () => {
+      const { athlete, teamSize } = selection();
+      if (!athlete || el("coach-detail").classList.contains("hidden")) {
+        return toast("请先选择一名有测试结果的队员。", true);
+      }
+      current = athlete.id;
+      el("offline-one").textContent = "只保存 " + athlete.name;
+      el("offline-team").textContent = `全队 ${teamSize} 人（包含未显示的队员）`;
+      dialog.querySelector('[value="one"]').checked = true;
+      status("");
+      dialog.showModal();
+    });
+    el("offline-close").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("cancel", event => { if (submit.disabled) event.preventDefault(); });
+    submit.addEventListener("click", async () => {
+      const team = dialog.querySelector('[value="team"]').checked;
+      const controls = dialog.querySelectorAll("button,input");
+      controls.forEach(x => { x.disabled = true; });
+      try {
+        status("正在整理网页…");
+        const page = await build(window.WorkbenchAPI, team ? null : current, readAsset, status);
+        const url = URL.createObjectURL(new Blob([page], { type: "text/html;charset=utf-8" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "力台离线看板-" + (team ? "全队" : "个人") + ".html";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        dialog.close();
+        toast("离线网页已生成，请在浏览器下载记录中查看。");
+      } catch (error) {
+        status(error.message || "导出失败，请确认本机服务仍在运行。");
+      } finally {
+        controls.forEach(x => { x.disabled = false; });
+      }
+    });
+  }
+
+  if (typeof module !== "undefined" && module.exports) module.exports = { build };
+  else window.WorkbenchOffline = { bind };
+})();

@@ -7,6 +7,7 @@ frameless --app desktop software mode.
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
@@ -26,12 +27,24 @@ APP_DIR = ROOT_DIR / "app"
 PROFILE_DIR = ROOT_DIR / "data" / "app_window_profile"
 
 
-def is_server_healthy() -> bool:
+def service_version() -> str | None:
     try:
-        with urllib.request.urlopen(HEALTH_URL, timeout=0.6) as resp:
-            return resp.status == 200
-    except Exception:
-        return False
+        # Always reach the local workbench directly, including when a system proxy is offline.
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with direct.open(HEALTH_URL, timeout=1.5) as resp:
+            info = json.load(resp)
+            desired = "gateway" if "--gateway" in sys.argv else "research"
+            if (info.get("service") == "force-plate-biomechanics-workbench"
+                    and info.get("status") == "ok" and info.get("mode") == desired):
+                return info.get("version", "legacy")
+            return None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def is_server_healthy() -> bool:
+    from backend import APP_VERSION
+    return service_version() == APP_VERSION
 
 
 def find_python_executable() -> str:
@@ -45,8 +58,27 @@ def find_python_executable() -> str:
 
 
 def start_backend_if_needed() -> None:
-    if is_server_healthy():
-        return
+    global PORT, BASE_URL, HEALTH_URL
+    # A detached previous build can survive closing its window. Leave it alone.
+    free = None
+    # Keep the web bookmark stable across restarts, without taking over other services.
+    for candidate in (18767, 18765, 18766, *range(18768, 18775)):
+        PORT = candidate
+        BASE_URL = f"http://{HOST}:{PORT}"
+        HEALTH_URL = f"{BASE_URL}/api/v1/health"
+        with socket.socket() as probe:
+            probe.settimeout(0.15)
+            if probe.connect_ex((HOST, PORT)) != 0:
+                if free is None:
+                    free = PORT
+                continue
+        if is_server_healthy():
+            return
+    if free is None:
+        raise RuntimeError("本地工作台端口已满，请关闭不用的旧版本后重试。")
+    PORT = free
+    BASE_URL = f"http://{HOST}:{PORT}"
+    HEALTH_URL = f"{BASE_URL}/api/v1/health"
 
     py_exe = find_python_executable()
     creation_flags = 0
@@ -57,7 +89,7 @@ def start_backend_if_needed() -> None:
     env["PYTHONPATH"] = str(APP_DIR)
 
     subprocess.Popen(
-        [py_exe, "-m", "backend.server", str(PORT)],
+        [py_exe, "-m", "backend.server", str(PORT)] + ([] if "--gateway" in sys.argv else ["--research"]),
         cwd=str(APP_DIR),
         env=env,
         stdout=subprocess.DEVNULL,
@@ -72,6 +104,7 @@ def start_backend_if_needed() -> None:
         if is_server_healthy():
             return
         time.sleep(0.15)
+    raise RuntimeError("本地服务未能启动，请检查 Python 依赖或稍后重试。")
 
 
 def find_chromium_app_browser() -> str | None:
@@ -88,12 +121,18 @@ def find_chromium_app_browser() -> str | None:
 
 
 def launch_desktop_window() -> None:
+    view = "lab" if "--lab" in sys.argv else "coach"
+    url = f"{BASE_URL}/?view={view}"
+    if "--web" in sys.argv:
+        if not webbrowser.open_new_tab(url):
+            raise RuntimeError(f"请在浏览器地址栏打开 {url}")
+        return
     browser = find_chromium_app_browser()
     if browser:
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
         args = [
             browser,
-            f"--app={BASE_URL}",
+            f"--app={url}",
             f"--user-data-dir={PROFILE_DIR}",
             "--window-size=1480,920",
             "--no-first-run",
@@ -101,9 +140,15 @@ def launch_desktop_window() -> None:
         ]
         subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
-        webbrowser.open(BASE_URL)
+        webbrowser.open(url)
 
 
 if __name__ == "__main__":
-    start_backend_if_needed()
-    launch_desktop_window()
+    try:
+        start_backend_if_needed()
+        launch_desktop_window()
+    except (OSError, RuntimeError) as error:
+        if os.name != "nt":
+            raise
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, str(error), "力台工作台启动失败", 0x10)

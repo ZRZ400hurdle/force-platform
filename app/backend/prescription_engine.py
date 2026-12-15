@@ -12,9 +12,27 @@ Strict architectural law:
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any
 
 from .constants import BASELINE_TEMPLATE
+
+
+def _scale_weekly_sets(slots, coeff):
+    """Round a weekly target once so 3 x 4 sets at 85% becomes 10, not 9."""
+    selected = [s for s in slots if s["is_high_neural"] and s["sets"] > 0]
+    targets = [s["sets"] * coeff for s in selected]
+    counts = [max(1, int(t)) for t in targets]
+    remainder = max(0, round(sum(targets)) - sum(counts))
+    for i in sorted(range(len(counts)), key=lambda i: targets[i] - counts[i], reverse=True)[:remainder]:
+        counts[i] += 1
+    for slot, count in zip(selected, counts):
+        old = slot["sets"]
+        slot["sets_before_adjustment"] = old
+        slot["sets"] = count
+        detail = re.sub(r"(?<![\d.])\d+×", f"{count}×", slot["prescription"], count=1)
+        slot["prescription"] = f"{count} 组 · {detail}"
+        slot["override_note"] = f"周容量目标 ×{coeff:.2f} · {old}→{count} 组"
 
 
 def generate_prescription_diff(
@@ -70,134 +88,146 @@ def generate_prescription_diff(
             "status_tag": status_tag,
             "severity": severity,
             "trace": {
-                "trigger_metric": trigger_metric,
-                "deviation_expr": deviation_expr,
-                "mechanism": mechanism,
-                "original_action": original_action,
-                "override_action": override_action,
-                "params_badge": params_badge,
+                "trigger_metric": trigger_metric.replace("None", "—"),
+                "deviation_expr": deviation_expr.replace("None", "—"),
+                "mechanism": mechanism.replace("None", "—"),
+                "original_action": original_action.replace("None", "—"),
+                "override_action": override_action.replace("None", "—"),
+                "params_badge": params_badge.replace("None", "—"),
             },
             "slot_id": slot_id,
             "coach_decision": decision["status"],
             "coach_reason": decision.get("reason", ""),
         })
 
-    # -----------------------------------------------------------------------
-    # L3 High-Frequency Season Monitoring Mode (Freeze macro archetype!)
-    # -----------------------------------------------------------------------
-    if tier == "L3":
-        vc = gate_b["volume_coeff"]
-        ic = gate_b["intensity_coeff"]
-        add_card(
-            rule_id="L3_READINESS_SCALE",
-            level="P0" if gate_b["triggered"] else "P2",
-            title="L3 赛季高频就绪度微调（宏观定型冻结）",
-            status_tag="READINESS SCALE",
-            trigger_metric=f"CMJ-RSImod={d['rsi_mod']}, 贝叶斯真疲劳概率={gate_b['posterior_prob_pct']}%",
-            deviation_expr=f"较近 4 周均值偏离 Z={gate_b['max_z_drop']:+.2f}σ（阈值 >85% 或 >1.5σ）",
-            mechanism="L3 仅测 CMJ/十连跳，冻结宏观周期大框架，依据真疲劳后验概率确定性缩放当周神经容量与负荷强度。",
-            slot_id=None,
-            original_action="原周模板容量系数 1.00 × 强度系数 1.00",
-            override_action=f"当周容量系数锁定 ×{vc:.2f}，强度系数锁定 ×{ic:.2f}（高神经组数按比例增减）",
-            params_badge=f"容量 ×{vc:.2f} · 强度 ×{ic:.2f}",
-            severity="veto" if gate_b["triggered"] else "add",
-        )
-        # Apply scaling to high-neural slots
-        for s in plan_slots.values():
-            if s["is_high_neural"]:
-                new_sets = max(2, int(round(s["sets"] * vc)))
-                s["override_note"] = f"L3 容量缩放：{s['sets']}组 → {new_sets}组 (强度×{ic:.2f})"
-                s["sets"] = new_sets
+    f = diagnosis["standards"]
+    monitor = f["monitoring"]
+    rd = diagnosis["readiness"]
+    has_base = monitor["baseline"] is not None
+    protected = gate_a["veto"] or f["today"] == "WHITE"
+    if not diagnosis["dirty_data_gate"]["passed"]:
+        add_card("P0_INVALID", "P0", "请核对数据后复测", "INVALID", "输入校验",
+                 " / ".join(e["message"] for e in diagnosis["dirty_data_gate"]["errors"]),
+                 "当前数据不适合生成训练计划。", None, "原模板", "暂不排课", "复核", "veto")
+        return _finalize_prescription(ratios, {}, diff_cards, tier, rd)
 
-        return _finalize_prescription(ratios, plan_slots, diff_cards, tier, gate_b)
+    if f["basketball"] or monitor["flag"] != "INSUFFICIENT" or monitor["asym_alert"]:
+        phase = f["phase"]
+        add_card("CMJ_FRAMEWORK", "P0" if protected or monitor["flag"] in ("ORANGE", "YELLOW") else "P2",
+                 f"CMJ 分组 · {f['label']} / 当日 {f['today_label']}", monitor["flag"],
+                 f"mRSI {d['rsi_mod']} · EPF {d['cmj_epf_bw']} BW · 峰功率 {d['cmj_peak_power_w_kg']} W/kg",
+                 "。".join(f["trace"]), f"{monitor['note']}。{phase['quartile'] or ''} {phase['quadrant'] or phase['note']}",
+                 None, "按原周期计划", " ".join(f["actions"]) or monitor["note"],
+                 f"个人基线 {monitor['baseline'] or '待测'} · {monitor['flag']}", "veto" if protected else "warn" if rd["light"] != "GREEN" else "pass")
+
+    def finish():
+        # Resolve the daily restriction last, including L3. A lower-priority
+        # strength/plyometric suggestion must never restore a protected slot.
+        if protected:
+            for slot in plan_slots.values():
+                slot.update(exercise="暂缓原负荷 · 复核后安排", sets=0,
+                            prescription="暂停高冲击和双侧大负荷，复测后由教练与专业人员确认。",
+                            override_note="当日保护优先")
+            for card in diff_cards:
+                if card["level"] != "P0":
+                    card["trace"]["override_action"] = "暂缓。解除保护后再评估该方向。"
+                    card["trace"]["params_badge"] = "未执行"
+                    card["status_tag"] = "HOLD"
+        else:
+            use_cmj = coach_decisions.get("CMJ_FRAMEWORK", {}).get("status") != "rejected"
+            if f["today"] == "PURPLE" and use_cmj:
+                for key in ("S1_PLYO_HIGH", "S3_SSC_CONT"):
+                    plan_slots[key].update(exercise="低冲击制动控制", prescription="分腿蹲等长停顿，复测后再提高速度。",
+                                           override_note="紫组 · 离心控制", is_high_neural=False)
+            else:
+                for key in ("S1_PLYO_HIGH", "S3_SSC_CONT"):
+                    needs_review = f["today"] == "PENDING" or not gate_a["complete"]
+                    if needs_review or (key == "S1_PLYO_HIGH" and not box_curve["optimal_box_cm"]):
+                        plan_slots[key].update(exercise="待复核", prescription="补测制动、落地控制及相应箱高后再安排高冲击。",
+                                               sets=0, override_note="测试不完整")
+            # Keep the main exercise count consistent even without a volume adjustment.
+            for slot in plan_slots.values():
+                match = re.search(r"(?<![\d.])(\d+)×", slot["prescription"])
+                if match and slot["sets"]:
+                    slot["sets"] = int(match[1])
+            scaling_rule = "CMJ_FRAMEWORK" if has_base else "L3_READINESS_SCALE" if tier == "L3" else "P0_BAYES_FATIGUE"
+            if rd["volume_coeff"] != 1 and coach_decisions.get(scaling_rule, {}).get("status") != "rejected":
+                _scale_weekly_sets(plan_slots.values(), rd["volume_coeff"])
+            if use_cmj and f["phase"]["quadrant"] and f["today"] in ("PURPLE", "GOLD"):
+                slot = plan_slots["S1_MAIN_STR"]
+                slot["prescription"] += f" · 分段重点（{f['phase']['quadrant']}）{f['actions'][-1]}"
+        return _finalize_prescription(ratios, plan_slots, diff_cards, tier, rd)
+
+    if tier == "L3":
+        add_card("L3_READINESS_SCALE", "P0" if protected or rd["light"] == "RED" else "P2",
+                 "L3 · 保留原周期分型", "READINESS", f"CMJ mRSI={d['rsi_mod']}",
+                 monitor["note"] if has_base else "无固定基线，贝叶斯模型仅供辅助",
+                 "单次测量不能用于伤病诊断。", None, "当周原计划",
+                 "暂停高负荷，先复核" if protected else f"容量 ×{rd['volume_coeff']:.2f}，强度 ×{rd['intensity_coeff']:.2f}",
+                 rd["light_label"], "veto" if rd["light"] == "RED" else "normal")
+        return finish()
 
     # -----------------------------------------------------------------------
     # P0-1: Safety / Braking / Asymmetry / Mahalanobis Veto Gate (HIGHEST!)
     # -----------------------------------------------------------------------
-    p0_veto = gate_a["veto"]
+    p0_veto = protected
     if p0_veto:
-        weak = d["weak_side"]
         ratios["bilateral"], ratios["unilateral"] = 30, 70
         ratios["weights"] = {"max_strength": 30, "ballistic_olympic": 15, "plyometric": 15, "stability_aux": 40}
 
-        trigger_str = "；".join(gate_a["reasons"][:2])
-        dev_str = (
-            f"TTS={d['tts_30_ms']}ms (>1300ms) / 单腿失衡={d['ila_rsi_pct']}% (>15%) / "
-            f"马氏距离 D_M²={gate_a['d_m2']} (χ²₀.₉₉={gate_a['critical_99']}, p={gate_a['p_value']})"
-        )
+        trigger_str = "；".join(gate_a["reasons"][:2]) or f["today_label"]
+        dev_str = " / ".join(f["trace"]) if f["today"] == "WHITE" else trigger_str
         add_card(
             rule_id="P0_SAFETY_VETO",
             level="P0",
             title="P0-1 缓冲失稳与双侧代偿熔断（最高一票否决权）",
             status_tag="VETO OVERRIDE",
-            trigger_metric=trigger_str,
+            trigger_metric=trigger_str or "CMJ 当日保护",
             deviation_expr=dev_str,
-            mechanism=(
-                "落地减速能量耗散异常或单侧快速 SSC 严重偏载（含多指标联合马氏距离偏离健康椭球），"
-                "强行执行高箱跳深与单腿连跳将导致 ACL/跟腱被动过载。"
-            ),
-            slot_id="S1_PLYO_HIGH",
-            original_action="45cm 高箱跳深 (4×5) & 周五单腿连续跨步跳 (3×8)",
-            override_action=(
-                f"30cm 跳箱双起单落静默刹停定帧 (Box Jump / Drop Stick Landing 稳停3s, 3×5/侧) + "
-                f"{weak}优先慢速离心分腿蹲 (4s离心下放, 弱侧额外+1组, 4×6)"
-            ),
-            params_badge="双:单→30:70 · 高冲击增强式归零 · 稳停<1.0s晋级",
-            severity="veto",
+            mechanism="异常结果需同协议复测，结合当前状况专业评估。",
+            slot_id=None, original_action="原周模板", override_action="暂停高负荷及高冲击，复核后再安排。",
+            params_badge="当日保护", severity="veto",
         )
-        if coach_decisions.get("P0_SAFETY_VETO", {}).get("status") != "rejected":
-            plan_slots["S1_PLYO_HIGH"]["exercise"] = "30cm 跳箱缓冲静默刹停 (Stick Landing)"
-            plan_slots["S1_PLYO_HIGH"]["prescription"] = "3×5/侧 · 落地 <1.0s 完全静止维持 3s · 弱侧先做"
-            plan_slots["S1_PLYO_HIGH"]["override_note"] = "P0-1 安全熔断覆写"
-            plan_slots["S3_SSC_CONT"]["exercise"] = f"{weak}优先单侧离心退让控制 + 低幅踝稳态"
-            plan_slots["S3_SSC_CONT"]["prescription"] = "4×6/侧 · 4s 匀速离心 · 禁用单腿连续跨步跳"
-            plan_slots["S3_SSC_CONT"]["override_note"] = "P0-1 拦截高冲击单腿连跳"
-    else:
+    elif gate_a["complete"] and not gate_a["warning"]:
         add_card(
             rule_id="P0_SAFETY_CLEAR",
             level="P0",
-            title="P0-1 安全门控校验通过（放行高刚度冲击）",
+            title="P0-1 已测侧差与落地指标未触发限制",
             status_tag="GATE CLEARED",
             trigger_metric=f"TTS={d['tts_30_ms']}ms · 单腿失衡={d['ila_rsi_pct']}% · D_M²={gate_a['d_m2']}",
             deviation_expr=f"全部低于安全红线 (TTS≤1300ms, ILA≤15%, D_M²≤{gate_a['critical_99']})",
-            mechanism="双侧制动冲量对称且动态落地本体控制稳健，允许按最优箱高执行高刚度快速 SSC 冲击负荷。",
+            mechanism="联合复核未触发警示，仍需遵守当日分组及专项限制。",
             slot_id=None,
             original_action="安全门控前置检查",
-            override_action="放行 P1–P3 进阶弹道与增强式模块，保持例行监控",
-            params_badge="P0 绿灯放行",
+            override_action="按个人趋势和当前分组安排后续训练",
+            params_badge="继续复核",
             severity="pass",
         )
 
     # -----------------------------------------------------------------------
     # P0-2: Bayesian True-Fatigue Gate
     # -----------------------------------------------------------------------
-    if gate_b["triggered"]:
+    if gate_b["triggered"] and not has_base and not protected:
         add_card(
             rule_id="P0_BAYES_FATIGUE",
             level="P0",
             title="P0-2 贝叶斯真疲劳熔断（高神经负荷砍量 30%）",
             status_tag="FATIGUE CUT -30%",
-            trigger_metric=f"真疲劳后验概率 P={gate_b['posterior_prob_pct']}% (>85%), Z降幅={gate_b['max_z_drop']:.2f}σ",
-            deviation_expr=f"CMJ-RSImod={d['rsi_mod']} 较个人近 4 周基线真实跌落超过最小有意义变化 SWC",
-            mechanism="已剥离力台测量典型误差 TE，确认为真实中枢/外周神经肌肉疲劳，继续堆砌高神经负荷将触发过度训练。",
+            trigger_metric=f"模型概率 {gate_b['posterior_prob_pct']}% · Z 降幅 {gate_b['max_z_drop']:.2f}",
+            deviation_expr="模型概率 >85% 或 Z 降幅 >1.5，使用项目原有经验参数。",
+            mechanism="需要结合复测和主观状态验证。",
             slot_id=None,
             original_action="全周高神经负荷动作原定组数，VBT 掉速停组阈值 20%",
             override_action="全局高神经负荷动作（深蹲/高翻/跳深）总组数 ×0.70（削减 30%），VBT 掉速停组阈值收紧至 10%",
             params_badge="容量 ×0.70 · VBT 掉速≤10%即停",
             severity="veto",
         )
-        if coach_decisions.get("P0_BAYES_FATIGUE", {}).get("status") != "rejected":
-            for s in plan_slots.values():
-                if s["is_high_neural"]:
-                    orig_sets = s["sets"]
-                    s["sets"] = max(2, int(round(orig_sets * 0.70)))
-                    s["prescription"] = f"[疲劳砍量 {orig_sets}→{s['sets']}组] " + s["prescription"]
 
     # -----------------------------------------------------------------------
     # P1: Force-Velocity / BCR / Anterior-Posterior Chain Redirection
     # -----------------------------------------------------------------------
-    dsi = d.get("dsi")
-    imtp = d.get("imtp_rel")
+    dsi = None if d["imtp_is_proxy"] else d.get("dsi")
+    imtp = None if d["imtp_is_proxy"] else d.get("imtp_rel")
     sq = d.get("sq_rel")
     bcr = d.get("bcr")
     eta250 = d.get("eta_250")
@@ -206,7 +236,7 @@ def generate_prescription_diff(
     hk = d.get("hk_ratio")
     snatch_kg = d.get("snatch_equiv_kg")
 
-    if (imtp is not None and imtp < 4.50) or (dsi is not None and dsi > 0.80) or ("TYPE_01" in triggered_codes) or ("TYPE_04" in triggered_codes):
+    if (dsi is not None and dsi > .80) or (dsi is None and "TYPE_01" in triggered_codes):
         # P1-1: Expand Maximum Strength Ceiling
         if not p0_veto:
             ratios["weights"] = {"max_strength": 50, "ballistic_olympic": 20, "plyometric": 15, "stability_aux": 15}
@@ -217,8 +247,8 @@ def generate_prescription_diff(
             level="P1",
             title="P1-1 最大产力底盘扩容（力量天花板受限）",
             status_tag="MAX FORCE +50%",
-            trigger_metric=f"IMTP={imtp}BW (<4.5BW) · DSI={dsi} (>0.80) · 深蹲={sq}BW",
-            deviation_expr=f"绝对产力底盘不足或神经募集已榨干至 {round((dsi or 0.82)*100)}%，继续堆砌徒手跳跃边际收益归零",
+            trigger_metric=f"IMTP={imtp}BW · DSI={dsi} · 深蹲={sq}BW",
+            deviation_expr="DSI >0.80 或缺少 DSI 时命中基础力量复核条件",
             mechanism="必须提升肌横截面积与最大高阈值运动单位募集上限，方能抬高动态爆发力绝对天花板。",
             slot_id="S1_MAIN_STR",
             original_action="高杠后深蹲 82% 1RM (4×5) + 常规徒手跳跃容量 25%",
@@ -234,7 +264,7 @@ def generate_prescription_diff(
             plan_slots["S1_MAIN_STR"]["prescription"] = "85%–92% 1RM · 5×3 (Cluster 1+1+1) · 休 240s"
             plan_slots["S1_MAIN_STR"]["override_note"] = "P1-1 最大力量底盘扩容"
 
-    elif (dsi is not None and dsi < 0.60) or (imtp is not None and imtp >= 4.80 and ((eta250 is not None and eta250 < 80.0) or (rfd is not None and rfd < 12000.0))):
+    elif (dsi is not None and dsi < .60) or (dsi is None and imtp is not None and imtp >= 4.8 and eta250 is not None and eta250 < 80):
         # P1-2: 250ms Ignition & Ballistic Velocity Conversion
         if not p0_veto:
             ratios["weights"] = {"max_strength": 15, "ballistic_olympic": 45, "plyometric": 25, "stability_aux": 15}
@@ -245,8 +275,8 @@ def generate_prescription_diff(
             title="P1-2 250ms 早期点火速率与弹道转化重塑",
             status_tag="RFD & BALLISTIC",
             trigger_metric=f"IMTP={imtp}BW · DSI={dsi} · η250={eta250}% · RFD={rfd} N/s",
-            deviation_expr="最大力量储备充沛，但 DSI < 0.60 或 250ms 未达 80% 峰值力标尺 / RFD < 12,000 N/s",
-            mechanism="实战触地窗 <250ms 内运动单位点火速率迟缓，存在大量沉睡力量库存，需砍慢速大重量转弹道速度锚定。",
+            deviation_expr="DSI <0.60，或缺少 DSI 时结合项目 250 ms 经验线判断",
+            mechanism="结合峰值力与动作时长评估快速发力，峰值 RFD 不替代 0–100 ms RFD。",
             slot_id="S1_MAIN_STR",
             original_action="高杠后深蹲 82%–90% 1RM (4×5 慢速大重量)",
             override_action=(
@@ -264,22 +294,10 @@ def generate_prescription_diff(
             plan_slots["S1_BALLISTIC"]["exercise"] = "悬挂式高翻 + 克服式等长拉 (Overcoming IMTP)"
             plan_slots["S1_BALLISTIC"]["prescription"] = f"高翻 75%–82% 1RM 5×3{snatch_str} + 等长炸拉 4×3s"
             plan_slots["S1_BALLISTIC"]["override_note"] = "P1-2 神经募集提速"
-    else:
-        # Balanced Force-Velocity Corridor -> French Contrast
-        add_card(
-            rule_id="P1_FRENCH_CONTRAST",
-            level="P1",
-            title="P1 力-速黄金走廊（0.60–0.80）· 法式对比复合强化",
-            status_tag="FRENCH CONTRAST",
-            trigger_metric=f"IMTP={imtp}BW · DSI={dsi} · BCR={bcr}",
-            deviation_expr="落入 IMTP 4.5–6.0 BW 与 DSI 0.60–0.80 双黄金均衡走廊",
-            mechanism="绝对产力与神经动用比例均衡，采用高张力+增强式+负重弹道+超速辅助四元法式对比组同步推高力-速曲线。",
-            slot_id="S1_MAIN_STR",
-            original_action="常规恒定负荷线性深蹲 4×5",
-            override_action="法式对比组 [85%后深蹲×3 + 徒手全力CMJ×4 + 75%悬挂高翻×3 + 弹力带加速跳×4] × 3–4 轮（组间休 240s）",
-            params_badge="法式对比 3–4 轮 · 全谱功率拉升",
-            severity="pass",
-        )
+    elif dsi is not None:
+        add_card("P1_MAINTAIN", "P1", "DSI 区间内", "MAINTAIN", f"DSI={dsi}",
+                 "0.60 ≤ DSI ≤ 0.80", "结合分组及个人监测结果安排。", None, "本周期主项",
+                 "保留当前力量与速度训练比例", "维持", "pass")
 
     # P1-3: External Load Force Transfer (High DSI but low BCR)
     if (dsi is not None and dsi >= 0.72) and (bcr is not None and bcr < 0.58):
@@ -386,55 +404,33 @@ def generate_prescription_diff(
     # -----------------------------------------------------------------------
     gamma = d.get("gamma_dj")
     eur = d.get("eur")
-    opt_box = box_curve.get("optimal_box_cm", 30)
-
-    p2_notes: list[str] = []
-    if p0_veto:
-        p2_notes.append("受 P0 熔断保护：高箱跳深全部暂停，仅保留弹力带减重低幅踝刚度激活 (CT<175ms)")
-    elif gamma is not None and gamma < 0.90:
-        p2_notes.append(f"高箱冲击屈服 (Γ={gamma:.2f} < 0.90)：本周跳深箱高物理锁死 ≤30cm，触地严控 ≤190ms")
-        if coach_decisions.get("P2_MICRO_PARAMS", {}).get("status") != "rejected":
-            plan_slots["S1_PLYO_HIGH"]["exercise"] = "30cm 跳箱极限快触地跌落跳 (Box Locked ≤30cm)"
-            plan_slots["S1_PLYO_HIGH"]["prescription"] = "4×4 · 箱高锁死 30cm · 触地严格 < 190ms · 休 180s"
-            plan_slots["S1_PLYO_HIGH"]["override_note"] = "P2-1 拐点箱高锁定"
-    else:
-        p2_notes.append(f"跳深拐点图锁定本周最优训练箱高 = {opt_box}cm（CT 严控 ≤200ms，目标 RSI ≥ {box_curve.get('optimal_rsi', 2.4):.2f}）")
-        if coach_decisions.get("P2_MICRO_PARAMS", {}).get("status") != "rejected":
-            plan_slots["S1_PLYO_HIGH"]["exercise"] = f"{opt_box}cm 最优拐点箱高跳深 (Optimal DJ)"
-            plan_slots["S1_PLYO_HIGH"]["prescription"] = f"4×4 · 锁定最优箱高 {opt_box}cm · CT ≤ 200ms · 休 160s"
-            plan_slots["S1_PLYO_HIGH"]["override_note"] = f"P2-1 拐点锁箱 {opt_box}cm"
-
-    if eur is not None and eur > 1.18:
-        p2_notes.append(f"EUR={eur:.2f} (>1.18 过度依赖反弓借力)：热身主项后强制插入底部静停 2s 叉腰无反弓蹲跳 (Pause SJ 4×4) + 安德森死点蹲")
-    elif eur is not None and eur < 1.08:
-        p2_notes.append(f"EUR={eur:.2f} (<1.08 慢速弹性失用)：增补全幅度深蹲与大幅度反向跳 (Deep-tier CMJ, 卸载窗 280–380ms)")
-    elif "TYPE_06" in triggered_codes:
-        p2_notes.append("慢蓄能青蛙型 (TTT>820ms/刚度偏低)：强化 15–25cm 极速直膝踝跳，口令「滚烫铁板，落地前勾脚尖锁踝」，CT<180ms")
-
-    add_card(
-        rule_id="P2_MICRO_PARAMS",
-        level="P2",
-        title="P2-1 微观执行参数注入（箱高拐点锁定 + SSC 策略纠偏）",
-        status_tag=f"BOX {opt_box}CM · SSC",
-        trigger_metric=f"Γ_DJ={gamma} · 最优箱高={opt_box}cm · EUR={eur} · CT30={d['dj30_ct_ms']}ms",
-        deviation_expr=f"基于多箱高拐点曲线 (RSI达峰且 CT≤250ms) 与慢速离心利用率 EUR 精确写入动作备注",
-        mechanism="把图表诊断出的个体力学阈值直接固化为周计划硬性执行约束（箱高/触地毫秒数/停顿秒数），消除教练凭感觉定高度。",
-        slot_id="S1_PLYO_HIGH",
-        original_action="通用 45cm 跳深 (无箱高与触地毫秒硬上限)",
-        override_action="；".join(p2_notes),
-        params_badge=f"锁定 {opt_box}cm · CT≤190–200ms" + (" · 插入2s Pause SJ" if (eur or 0) > 1.18 else ""),
-        severity="warn" if (p0_veto or (gamma is not None and gamma < 0.90) or (eur is not None and eur > 1.18)) else "add",
-    )
+    opt_box = box_curve["optimal_box_cm"]
+    if not protected and (eur is not None or opt_box is not None):
+        notes = []
+        if opt_box is not None and gate_a["complete"] and f["today"] not in ("PENDING", "PURPLE"):
+            notes.append(f"实测候选中 FT/CT 最高的合格箱高为 {opt_box} cm。")
+            if coach_decisions.get("P2_MICRO_PARAMS", {}).get("status") != "rejected":
+                plan_slots["S1_PLYO_HIGH"].update(exercise=f"{opt_box} cm 跌落跳",
+                    prescription="同协议复测，触地 ≤250 ms，结合当周负荷确定组次。", override_note="实测候选")
+        else:
+            notes.append("暂不推荐箱高，需至少两档完整实测和落地复核。")
+        if eur is not None:
+            notes.append("EUR 偏高，侧重最大力量与静止起动，可评估停顿蹲。" if eur > 1.30
+                         else "EUR 偏低，逐步发展反应力量、快速力量。" if eur < 1.10
+                         else "EUR 在 1.10–1.30 内，维持当前训练方向。")
+        add_card("P2_MICRO_PARAMS", "P2", "箱高与离心利用率", "DJ / EUR",
+                 f"Γ={gamma} · EUR={eur}", "参考图 2，EUR 边界计入中间档",
+                 "单次比值需结合 SJ 与 CMJ 绝对高度解读。", "S1_PLYO_HIGH", "原周期安排",
+                 " ".join(notes), "仅比较同协议", "normal")
 
     # -----------------------------------------------------------------------
     # P3: 10-Hop Akimbo Repeat-Stiffness Cluster & Unilateral Maintenance
     # -----------------------------------------------------------------------
     sdi = d.get("sdi_10_pct")
     rfi = d.get("rfi_10_pct")
-    k_inflect = d.get("hop10_inflection_k") or 6
-    cluster_reps = max(4, min(7, k_inflect - 1))
-
-    if (sdi is not None and sdi > 18.0) or (rfi is not None and rfi > 18.0) or ("TYPE_08" in triggered_codes):
+    k_inflect = d.get("hop10_inflection_k")
+    if k_inflect and not p0_veto and ((sdi is not None and sdi > 18.0) or (rfi is not None and rfi > 18.0) or ("TYPE_08" in triggered_codes)):
+        cluster_reps = k_inflect - 1
         add_card(
             rule_id="P3_STIFFNESS_CLUSTER",
             level="P3",
@@ -471,7 +467,7 @@ def generate_prescription_diff(
             params_badge=f"{d['weak_side']} +1组 · 课前MVIC激活",
             severity="warn",
         )
-    else:
+    elif sdi is not None and sdi <= 18 and not p0_veto:
         add_card(
             rule_id="P3_STIFFNESS_MAINT",
             level="P3",
@@ -487,7 +483,7 @@ def generate_prescription_diff(
             severity="pass",
         )
 
-    return _finalize_prescription(ratios, plan_slots, diff_cards, tier, gate_b)
+    return finish()
 
 
 def _finalize_prescription(

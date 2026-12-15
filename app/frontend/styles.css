@@ -46,6 +46,25 @@
   --shadow-subtle: 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
+.standards-panel { margin-bottom: 14px; }
+.reference-inputs { margin: 14px 0; padding: 12px; border: 1px solid var(--border-hairline); border-radius: 8px; }
+.reference-inputs summary { font-weight: 650; cursor: pointer; }
+.ref-metrics { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(146px, 1fr)); }
+.ref-metrics > div { padding: 12px; border-radius: 6px; background: var(--bg-subtle); border-left: 3px solid var(--border-strong); }
+.ref-metrics strong { display: block; font-size: 18px; margin: 4px 0; font-variant-numeric: tabular-nums; }
+.ref-metrics .GOLD { border-color: #d29d21; }
+.ref-metrics .PURPLE { border-color: #9362c0; }
+.ref-metrics .WHITE { border-color: var(--crimson); }
+.ref-metrics small, .ref-metrics span { color: var(--ink-muted); font-size: 12px; }
+.ref-actions { font-size: 13px; line-height: 1.8; padding-left: 20px; margin: 8px 0; }
+.ref-table { overflow: auto; max-height: 480px; margin-top: 10px; }
+.ref-table th { position: sticky; top: 0; background: var(--bg-subtle); }
+.ref-table td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ref-table .missing { color: var(--ink-muted); }
+.ref-table .measured td:nth-child(2) { color: var(--cobalt); font-weight: 650; }
+.standards-panel .panel-subtitle, .reference-inputs p { white-space: normal; line-height: 1.65; }
+
+
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg-canvas: #0b1018;
@@ -281,125 +300,6 @@ html, body {
   padding: 0 9px;
   font-size: 11.5px;
 }
-
-/* ==========================================================================
-   Head Coach Brief View (极简作战屏)
-   ========================================================================== */
-.coach-view {
-  max-width: 1320px;
-  width: 100%;
-  margin: 0 auto;
-  padding: 18px 20px 32px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.coach-kpi-strip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.kpi-box {
-  background: var(--bg-panel);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-md);
-  padding: 14px 16px;
-  box-shadow: var(--shadow-subtle);
-  border-top: 3px solid var(--border-strong);
-}
-
-.kpi-box.is-red { border-top-color: var(--crimson); }
-.kpi-box.is-amber { border-top-color: var(--amber); }
-.kpi-box.is-green { border-top-color: var(--teal); }
-.kpi-box.is-cobalt { border-top-color: var(--cobalt); }
-
-.kpi-label {
-  font-size: 11.5px;
-  color: var(--ink-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.kpi-val {
-  font-family: var(--font-mono);
-  font-size: 26px;
-  font-weight: 700;
-  margin-top: 2px;
-  line-height: 1.2;
-}
-
-.coach-grid {
-  display: grid;
-  grid-template-columns: 1.55fr 1fr;
-  gap: 16px;
-  align-items: start;
-}
-
-.redline-card {
-  background: var(--bg-panel);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-md);
-  padding: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  box-shadow: var(--shadow-subtle);
-}
-
-.redline-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.redline-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-subtle);
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.redline-item.is-red {
-  background: var(--crimson-soft);
-  border-color: var(--crimson-border);
-  color: var(--crimson);
-}
-
-.redline-item.is-amber {
-  background: var(--amber-soft);
-  border-color: var(--amber-border);
-  color: var(--amber);
-}
-
-.redline-item.is-green {
-  background: var(--teal-soft);
-  border-color: var(--teal-border);
-  color: var(--teal);
-}
-
-.redline-num {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-xs);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(15, 23, 42, 0.08);
-  flex-shrink: 0;
-}
-
 /* ==========================================================================
    S&C / Research Deep Workbench (体能师与科研深度工作台)
    ========================================================================== */
@@ -1187,7 +1087,7 @@ dialog.inst-dialog::backdrop {
 @media (max-width: 1120px) {
   .lab-shell { grid-template-columns: 1fr; }
   .roster-rail { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border-hairline); }
-  .chart-grid-2, .coach-grid, .diff-chain { grid-template-columns: 1fr; }
+  .chart-grid-2, .diff-chain { grid-template-columns: 1fr; }
   .metric-grid, .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sandbox-sliders, .ratio-compare { grid-template-columns: 1fr; }
 }
