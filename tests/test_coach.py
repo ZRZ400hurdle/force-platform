@@ -1,5 +1,6 @@
-"""Exercise the plain-language decisions with an isolated database and no GUI."""
+"""Automated verification for the reshaped Three-Shortcoming Coach Dashboard & Two-Tier Standards."""
 import json
+import re
 import runpy
 import sys
 import tempfile
@@ -12,6 +13,37 @@ sys.path.insert(0, str(ROOT / "app"))
 from backend import APP_VERSION
 from backend.server import WorkbenchService
 
+FORBIDDEN_JARGON = re.compile(
+    r"CMJ|SJ|DJ|IMTP|mRSI|RSI|RFDI|RFD|MCP|EUR|DSI|BCR|PCR|APR|USR|UBR|ILA|SDI|TTS|VBT|1RM|RPE|马氏|D_M|贝叶斯|净冲量|离心|向心|×"
+)
+
+
+def _collect_user_strings(brief: dict) -> list[str]:
+    """Extracts all human-facing display text from coach_brief (ignoring internal dict keys/IDs)."""
+    texts = [brief.get("headline", ""), brief.get("action", "")]
+    for k, v in brief.get("facts", []):
+        texts.extend([k, v])
+    for bundle in (brief.get("tiers") or {}).values():
+        texts.extend([bundle["tier_label"], bundle["headline"], bundle["priority_advice"]])
+        for dim in bundle["dimensions"]:
+            texts.extend([dim["title"], dim["short_action"], dim["level_label"], dim["summary"]])
+            texts.extend(dim["why_lines"])
+            texts.extend(dim["coaching_tips"])
+            vis = dim["visual"]
+            for bar in vis.get("bars", []):
+                texts.extend([bar["label"], bar["weaker_side"], bar["detail"]])
+            for g in vis.get("gauges", []):
+                texts.extend([g["label"], g["current"], g["regular_ref"], g["elite_ref"], g["note"]])
+            for m in vis.get("meters", []):
+                texts.extend([m["label"], m["current"], m["regular_ref"], m["elite_ref"], m["note"]])
+        for ch in bundle["choices"]:
+            texts.extend([ch["badge"], ch["button_label"], ch["title"], ch["level_label"], ch["reason_short"]])
+            p = ch["plan"]
+            texts.extend([p["focus_title"], p["coach_quote"], p["retest_goal"]])
+            for day in p["days"]:
+                texts.extend([day["day"], day["name"], day["purpose"], day["cue"], day.get("auto_kg", "")])
+    return [t for t in texts if t]
+
 
 class CoachCases(unittest.TestCase):
     @classmethod
@@ -22,58 +54,114 @@ class CoachCases(unittest.TestCase):
         cls.service.ingest_csv_batch((ROOT / "sample_data/cmj_standards.csv").read_text("utf-8"))
         cls.roster = {r["athlete"]["id"]: r for r in cls.service.get_squad_overview()["roster"]}
 
-    def test_protection_suppresses_every_exercise(self):
-        for key in ("DEMO_C", "ATH_A", "ATH_E"):
-            record = self.service.get_athlete_analysis(key)
-            brief = record["coach_brief"]
-            self.assertEqual(brief["week"], [])
-            self.assertEqual(brief["status"], "hold")
-            self.assertEqual(self.roster[key]["coach_status"], "hold")
-            self.assertTrue(all(slot["sets"] == 0 for slot in record["prescription"]["final_weekly_plan"]))
-            self.assertNotRegex(json.dumps(brief, ensure_ascii=False), "马氏|D_M|CMJ|P0|系数")
+    def test_zero_scientific_jargon_across_entire_squad(self):
+        for aid in self.roster:
+            brief = self.service.get_athlete_analysis(aid)["coach_brief"]
+            joined = "\n".join(_collect_user_strings(brief))
+            match = FORBIDDEN_JARGON.search(joined)
+            self.assertIsNone(match, f"Forbidden jargon '{match.group(0) if match else ''}' leaked in {aid}:\n{joined}")
 
-    def test_sets_are_already_reduced_and_match_the_plan(self):
-        record = self.service.get_athlete_analysis("DEMO_G")
-        brief = record["coach_brief"]
-        self.assertEqual(brief["status"], "review")
-        self.assertIn("12 组改为 10 组", brief["action"])
-        self.assertIn("48 小时", brief["retest"])
-        self.assertEqual(record["diagnosis"]["standards"]["group"], "GOLD")
-        self.assertEqual(sum(r["held"] for r in brief["week"]), 2)
-        self.assertIn("7.5%", "".join(brief["reasons"]))
-        self.assertNotRegex(json.dumps(brief, ensure_ascii=False), "1RM|VBT|CMJ|RPE|mRSI|IMTP|×")
-        for cue, slot in zip(brief["week"], record["prescription"]["final_weekly_plan"]):
-            self.assertEqual(cue["day"], slot["day"])
-            if slot["sets"]:
-                self.assertIn(f"{slot['sets']} 组", cue["cue"])
+    def test_two_tier_benchmarks_sync_between_lab_and_coach(self):
+        # ATH_F meets widened Regular benchmarks, while Elite benchmarks flag shortcomings
+        rec_f = self.service.get_athlete_analysis("ATH_F")
+        tb = rec_f["diagnosis"]["standards"]["tier_benchmarks"]
+        self.assertGreaterEqual(len(tb), 25)
+        self.assertEqual({r["domain"] for r in tb}, {"asymmetry", "strength", "elasticity"})
 
-    def test_partial_and_override_prescriptions(self):
-        record = self.service.get_athlete_analysis("ATH_B")
-        self.assertEqual(record["prescription"]["final_weekly_plan"][0]["sets"], 5)
-        self.assertIn("5 组，每组 3 次", record["coach_brief"]["week"][0]["cue"])
-        self.assertIn("休息 4 分钟", record["coach_brief"]["week"][0]["cue"])
-        self.assertEqual(self.roster["ATH_F"]["readiness"]["light"], "GREEN")
-        self.assertEqual(self.roster["ATH_F"]["coach_status"], "review")
+        reg_f = rec_f["coach_brief"]["tiers"]["regular"]
+        eli_f = rec_f["coach_brief"]["tiers"]["elite"]
+        self.assertEqual(reg_f["primary_status"], "balanced")
+        self.assertEqual(reg_f["shortcoming_count"], 0)
+        self.assertGreaterEqual(eli_f["shortcoming_count"], 2)
 
-    def test_stateless_preview_preserves_professional_sections(self):
-        record = self.service.run_stateless_diagnose(dict(bw_kg=80, cmj_h_cm=44, cmj_ttt_ms=630,
-                    cmj_asym_ecc=-16, sport_position="basketball_guard"))
-        self.assertIn("standards", record["diagnosis"])
-        self.assertIn("diff_cards", record["prescription"])
-        self.assertIn("右侧较大", record["coach_brief"]["facts"][-1][1])
-        self.assertIn("48 小时", record["coach_brief"]["retest"])
+        # ATH_D meets both Regular and Elite tiers
+        rec_d = self.service.get_athlete_analysis("ATH_D")
+        self.assertEqual(rec_d["coach_brief"]["tiers"]["regular"]["primary_status"], "balanced")
+        self.assertEqual(rec_d["coach_brief"]["tiers"]["elite"]["primary_status"], "balanced")
 
-    def test_weight_alone_does_not_issue_a_coach_plan(self):
-        result = self.service.run_stateless_diagnose(dict(bw_kg=75))
-        self.assertFalse(result["coach_brief"]["week"])
-        self.assertIn("补测", result["coach_brief"]["headline"])
+    def test_shortcoming_1_bilateral_asymmetry_single_leg_and_continuous_hop(self):
+        # Single-leg drop jump + braking asymmetry on ATH_A
+        rec_a = self.service.get_athlete_analysis("ATH_A")
+        reg_a = rec_a["coach_brief"]["tiers"]["regular"]
+        self.assertEqual(reg_a["primary_status"], "asymmetry")
+        asym_dim = next(d for d in reg_a["dimensions"] if d["key"] == "asymmetry")
+        self.assertTrue(asym_dim["is_shortcoming"])
+        self.assertEqual(asym_dim["weak_leg"], "右腿")
+        self.assertTrue(len(asym_dim["visual"]["bars"]) >= 3)
+        self.assertIn("右腿", asym_dim["plan"]["focus_title"])
 
-    def test_conversion_ignores_effort_and_time(self):
-        rows = self.service.get_athlete_analysis("ATH_B")["coach_brief"]["week"]
-        self.assertEqual(rows[0]["percentages"], [85, 92])
-        self.assertEqual(rows[3]["percentages"], [84])
-        self.assertFalse(rows[4]["percentages"])
-        self.assertNotIn("percentages", rows[2])
+        # Continuous 10-hop bilateral asymmetry alone also triggers bilateral shortcoming
+        res_hop = self.service.run_stateless_diagnose({
+            "bw_kg": 76, "hop10_asym_pct": -16.2, "sq_1rm": 135, "cmj_h_cm": 43, "sj_h_cm": 38,
+        })
+        reg_hop = res_hop["coach_brief"]["tiers"]["regular"]
+        self.assertEqual(reg_hop["primary_status"], "asymmetry")
+        asym_hop = next(d for d in reg_hop["dimensions"] if d["key"] == "asymmetry")
+        self.assertEqual(asym_hop["weak_leg"], "左腿")
+        self.assertTrue(any("连续快跳" in b["label"] for b in asym_hop["visual"]["bars"]))
+
+    def test_shortcoming_2_high_jump_weak_squat_clean_mismatch(self):
+        # ATH_B: Elite jump (54cm / 44cm), weak squat (102kg = 1.40BW) & weak clean (55kg = 0.75BW)
+        rec_b = self.service.get_athlete_analysis("ATH_B")
+        reg_b = rec_b["coach_brief"]["tiers"]["regular"]
+        self.assertEqual(reg_b["primary_status"], "strength")
+        str_dim = next(d for d in reg_b["dimensions"] if d["key"] == "strength")
+        self.assertTrue(str_dim["is_shortcoming"])
+        self.assertTrue(str_dim["mismatch_flag"])
+        self.assertIn("弹跳", str_dim["summary"])
+        self.assertTrue(len(str_dim["visual"]["gauges"]) >= 5)
+        # Auto-calculated barbell kg hint present on squat prescription
+        self.assertIn("公斤", str_dim["plan"]["days"][0]["auto_kg"])
+        self.assertEqual(str_dim["plan"]["days"][0]["percentages"], [85, 90])
+
+    def test_shortcoming_3_strong_force_low_elastic_utilization(self):
+        # Strong squat/pull, symmetric legs, but low CMJ/SJ ratio (41.5/39.5=1.05), low RSI (1.36, CT 248ms), low 250ms (65%)
+        res_elas = self.service.run_stateless_diagnose({
+            "bw_kg": 80, "sq_1rm": 168, "dl_1rm": 205, "pc_1rm": 88,
+            "imtp_pf_bw": 5.15, "imtp_250_pct": 65, "imtp_rfd": 8600,
+            "cmj_pf_bw": 2.75, "cmj_h_cm": 41.5, "cmj_ttt_ms": 845, "cmj_asym_ecc": 3.2,
+            "sj_h_cm": 39.5, "dj30_rsi_ft": 1.36, "dj30_ct_ms": 248,
+            "sldj_l_h_cm": 23.0, "sldj_l_ct_ms": 215, "sldj_r_h_cm": 22.4, "sldj_r_ct_ms": 219,
+            "sdi_10_pct": 21.5, "tts_30_ms": 940,
+        })
+        reg = res_elas["coach_brief"]["tiers"]["regular"]
+        self.assertEqual(reg["primary_status"], "elasticity")
+        self.assertEqual(reg["shortcoming_keys"], ["elasticity"])
+        elas_dim = next(d for d in reg["dimensions"] if d["key"] == "elasticity")
+        self.assertTrue(elas_dim["is_shortcoming"])
+        self.assertTrue(elas_dim["has_strong_base"])
+        self.assertIsNotNone(elas_dim["visual"]["jump_compare"])
+        self.assertTrue(len(elas_dim["visual"]["meters"]) >= 4)
+
+    def test_multi_shortcoming_priority_ranking_and_selectable_choices(self):
+        # Trigger all 3 shortcomings simultaneously with distinct severities:
+        #   asymmetry severe (21% gap) > strength moderate-high (jump 48cm, sq 92kg/1.15BW) > elasticity moderate (CT 242ms, DJ RSI 1.42)
+        res_all3 = self.service.run_stateless_diagnose({
+            "bw_kg": 80, "sq_1rm": 92, "pc_1rm": 62,
+            "cmj_h_cm": 48.0, "sj_h_cm": 45.2, "cmj_asym_ecc": 21.0,
+            "dj30_rsi_ft": 1.42, "dj30_ct_ms": 242,
+        })
+        reg = res_all3["coach_brief"]["tiers"]["regular"]
+        self.assertEqual(reg["shortcoming_count"], 3)
+        # Ranked strictly descending by severity_score, plus combo option = 4 selectable choices!
+        main_choices = [c for c in reg["choices"] if c["choice_id"] != "combo"]
+        self.assertEqual(len(main_choices), 3)
+        scores = [c["severity_score"] for c in main_choices]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        self.assertTrue(main_choices[0]["recommended"])
+        self.assertTrue(any(c["choice_id"] == "combo" for c in reg["choices"]))
+        # Every choice carries its own distinct focus_title and 4-day actionable schedule
+        titles = {c["plan"]["focus_title"] for c in reg["choices"]}
+        self.assertEqual(len(titles), 4)
+
+    def test_weight_only_and_dirty_data_gates(self):
+        only_bw = self.service.run_stateless_diagnose({"bw_kg": 75})
+        self.assertFalse(only_bw["coach_brief"]["valid"])
+        self.assertIn("补测", only_bw["coach_brief"]["headline"])
+
+        dirty = self.service.run_stateless_diagnose({"bw_kg": 80, "cmj_h_cm": 42, "sj_h_cm": 48})
+        self.assertFalse(dirty["coach_brief"]["valid"])
+        self.assertEqual(dirty["coach_brief"]["status"], "hold")
 
     def test_web_shortcut_opens_browser_and_reuses_local_version(self):
         launcher = runpy.run_path(str(ROOT / "app/launcher.pyw"))
@@ -91,7 +179,7 @@ class CoachCases(unittest.TestCase):
         launcher = runpy.run_path(str(ROOT / "app/launcher.pyw"))
         scope = launcher["start_backend_if_needed"].__globals__
         with patch("socket.socket") as sock, patch.dict(scope, service_version=lambda:
-                APP_VERSION if scope["PORT"] == 18767 else "2.1.0"), patch("subprocess.Popen") as start:
+                APP_VERSION if scope["PORT"] == 18767 else "3.1.0"), patch("subprocess.Popen") as start:
             sock.return_value.__enter__.return_value.connect_ex.return_value = 0
             launcher["start_backend_if_needed"]()
             start.assert_not_called()
@@ -99,6 +187,35 @@ class CoachCases(unittest.TestCase):
                 with patch.object(sys, "argv", ["launcher.pyw", "--coach"]):
                     launcher["launch_desktop_window"]()
                     show.assert_called_once_with("http://127.0.0.1:18767/?view=coach")
+
+
+
+    def test_imported_xiong_coach_20261215(self):
+        rec = self.service.get_athlete_analysis("ATH_XIONG")
+        self.assertEqual(rec["athlete"]["name"], "熊教练")
+        self.assertEqual(rec["test_date"], "2026-12-15")
+        d = rec["diagnosis"]["derived"]
+        self.assertAlmostEqual(d["cmj_h_cm"], 52.9, places=1)
+        self.assertAlmostEqual(d["sj_h_cm"], 44.1, places=1)
+        self.assertAlmostEqual(d["eur"], 52.9 / 44.1, places=2)
+        self.assertAlmostEqual(d["sl_cmj_asym_pct"], 3.74, places=1)
+        self.assertAlmostEqual(d["sl_dl_ratio"], 20.6 / 52.9, places=2)
+        self.assertEqual(rec["diagnosis"]["tier"]["tier"], "L2")
+
+        cb = rec["coach_brief"]
+        reg = cb["tiers"]["regular"]
+        eli = cb["tiers"]["elite"]
+        self.assertEqual(reg["shortcoming_keys"], ["elasticity", "asymmetry"])
+        self.assertEqual(eli["shortcoming_keys"], ["asymmetry", "elasticity"])
+        dims_reg = {x["key"]: x for x in reg["dimensions"]}
+        self.assertFalse(dims_reg["strength"]["measurable"])
+        self.assertEqual(dims_reg["asymmetry"]["weak_leg"], "左腿")
+        self.assertGreaterEqual(len(reg["choices"]), 3)
+
+        csv_text = (ROOT / "sample_data" / "xiong_coach_20261215.csv").read_text(encoding="utf-8")
+        batch = self.service.ingest_csv_batch(csv_text)
+        self.assertEqual(batch["imported"], 1)
+        self.assertEqual(batch["blocked"], 0)
 
 
 if __name__ == "__main__":

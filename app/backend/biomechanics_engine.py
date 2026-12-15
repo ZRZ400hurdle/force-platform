@@ -1393,6 +1393,8 @@ def _classify_12_archetype(
             code = "A02"
         elif sdi is not None and sdi > 16.0:
             code = "A12"
+        elif (ttt is not None and ttt > 820) and (dj30_ct is not None and dj30_ct > 240):
+            code = "A07"
         else:
             return {"code": "—", "name": "暂无明确分型", "bottleneck": "请结合实测和历史复核。",
                     "frozen_l3": False, "safety_lock_pinned": gate_a["veto"], "note": "未命中明确画像"}

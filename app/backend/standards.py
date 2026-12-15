@@ -1,10 +1,10 @@
-"""Reference tables and decisions. Keep population bands separate from monitoring."""
+"""Reference tables, two-tier (Regular & Elite) widened benchmarks, and decisions."""
 from __future__ import annotations
 
 import math
 from typing import Any
 
-VERSION = "2026.12.15"
+VERSION = "2026.12.16-v3.2"
 POSITIONS = {
     "basketball_guard": (0.60, 0.69, 0.80, 30, 35),
     "basketball_center": (0.55, 0.65, 0.75, 38, 40),
@@ -28,7 +28,7 @@ NBA = {
     "cmj_ecc_duration_s": ("离心时长", "s", (.413, .454, .497), None),
     "cmj_landing_peak_n_kg": ("CMJ 落地峰值力", "N/kg", (41, 48, 57), None),
 }
-# TT / CADC L2, supplied photo p.208. Never qualify athletes by these values.
+# TT / CADC L2, supplied photo p.208. Never qualify athletes by these values alone.
 JUMP = {
     "sq_rel": ("深蹲", "BW", 2, 2.5),
     "imtp_rel": ("IMTP 总峰值力", "BW", 4.5, 6),
@@ -40,6 +40,398 @@ JUMP = {
     "straight10_rsi_jh": ("连续 10 次直腿跳 H/CT", "m/s", 2, 3.2),
     "dj45_rsi_jh": ("45 cm 跌落跳 H/CT", "m/s", 2.3, 3),
 }
+
+# ---------------------------------------------------------------------------
+# Widened Two-Tier Population Standards: 普通组 (Regular Squad) & 精英组 (Elite Squad)
+# Grounded in collegiate/varsity S&C databases (Suchomel 2016/2018, Sports 2021,
+# Flanagan & Comyns / Cormack RSI norms, Beattie CMJ/SJ norms) + CADC / NBA elite tables.
+# Used directly by both Professional Analysis (#panel-norms) and Coach Dashboard!
+# polarity:
+#   - "higher" : higher value is better; regular=(reg_lo, reg_hi), elite=(elite_lo, elite_hi)
+#   - "lower"  : lower value is better (e.g. asymmetry %, CT ms, TTS ms, SDI %);
+#                elite=(0/min, elite_max), regular=(0/min, reg_max), danger=hard_warn
+#   - "window" : optimal balanced window; regular=(reg_lo, reg_hi), elite=(elite_lo, elite_hi)
+# ---------------------------------------------------------------------------
+TIER_SPECS: list[dict[str, Any]] = [
+    # === 一、双侧对称性与落地稳定 (Symmetry & Landing) ===
+    {
+        "key": "ila_rsi_pct",
+        "domain": "asymmetry",
+        "domain_label": "一、双侧对称与单腿支撑",
+        "label": "单腿叉腰跌落跳 RSI 左右差",
+        "plain_label": "单脚跳左右反弹差距",
+        "unit": "%",
+        "polarity": "lower",
+        "regular": (0.0, 12.0),
+        "elite": (0.0, 8.0),
+        "danger": 15.0,
+        "source": "单腿跌落跳对称常模",
+    },
+    {
+        "key": "ila_h_pct",
+        "domain": "asymmetry",
+        "domain_label": "一、双侧对称与单腿支撑",
+        "label": "单腿叉腰跌落跳高度左右差",
+        "plain_label": "单脚跳左右高度差距",
+        "unit": "%",
+        "polarity": "lower",
+        "regular": (0.0, 12.0),
+        "elite": (0.0, 8.0),
+        "danger": 15.0,
+        "source": "单腿跌落跳对称常模",
+    },
+    {
+        "key": "sl_ct_diff_ms",
+        "domain": "asymmetry",
+        "domain_label": "一、双侧对称与单腿支撑",
+        "label": "左右单腿触地时间差",
+        "plain_label": "左右单脚落地停留时间差",
+        "unit": "ms",
+        "polarity": "lower",
+        "regular": (0.0, 25.0),
+        "elite": (0.0, 15.0),
+        "danger": 35.0,
+        "source": "双侧触地同步常模",
+    },
+    {
+        "key": "hop10_asym_abs",
+        "domain": "asymmetry",
+        "domain_label": "一、双侧对称与单腿支撑",
+        "label": "连续十跳双侧支撑差幅值",
+        "plain_label": "连续快跳左右腿出力差",
+        "unit": "%",
+        "polarity": "lower",
+        "regular": (0.0, 12.0),
+        "elite": (0.0, 8.0),
+        "danger": 15.0,
+        "source": "连续反弹双板对称常模",
+    },
+    {
+        "key": "cmj_asym_ecc_abs",
+        "domain": "asymmetry",
+        "domain_label": "一、双侧对称与单腿支撑",
+        "label": "CMJ 下蹲制动冲量左右差",
+        "plain_label": "双脚下蹲刹住时左右出力差",
+        "unit": "%",
+        "polarity": "lower",
+        "regular": (0.0, 12.0),
+        "elite": (0.0, 8.0),
+        "danger": 15.0,
+        "source": "双板力台制动筛查标准",
+    },
+    {
+        "key": "cmj_asym_con_abs",
+        "domain": "asymmetry",
+        "domain_label": "一、双侧对称与单腿支撑",
+        "label": "CMJ 向心蹬伸冲量左右差",
+        "plain_label": "双脚向上蹬起时左右出力差",
+        "unit": "%",
+        "polarity": "lower",
+        "regular": (0.0, 10.0),
+        "elite": (0.0, 6.0),
+        "danger": 14.0,
+        "source": "双板力台推进筛查标准",
+    },
+    {
+        "key": "tts_asym_abs",
+        "domain": "asymmetry",
+        "domain_label": "一、双侧对称与单腿支撑",
+        "label": "30cm 落地冲击左右差",
+        "plain_label": "高处落地时左右腿冲击差",
+        "unit": "%",
+        "polarity": "lower",
+        "regular": (0.0, 15.0),
+        "elite": (0.0, 10.0),
+        "danger": 20.0,
+        "source": "双板落地缓冲筛查标准",
+    },
+    {
+        "key": "sl_cmj_asym_pct",
+        "domain": "asymmetry",
+        "domain_label": "一、双侧对称与单腿支撑",
+        "label": "单腿反向跳高度左右差",
+        "plain_label": "单脚原地跳左右高度差距",
+        "unit": "%",
+        "polarity": "lower",
+        "regular": (0.0, 12.0),
+        "elite": (0.0, 8.0),
+        "danger": 15.0,
+        "source": "单腿纵跳对称常模 (LSI ≥88% / ≥92%)",
+    },
+    {
+        "key": "sl_dl_ratio",
+        "domain": "asymmetry",
+        "domain_label": "一、双侧对称与单腿支撑",
+        "label": "弱侧单腿 / 双腿跳高比",
+        "plain_label": "单脚跳占双脚跳高度比例",
+        "unit": "",
+        "polarity": "higher",
+        "regular": (0.45, 0.53),
+        "elite": (0.53, 0.66),
+        "source": "单双腿独立支撑转化常模",
+    },
+    {
+        "key": "dj30_asym_abs",
+        "domain": "asymmetry",
+        "domain_label": "一、双侧对称与单腿支撑",
+        "label": "30cm 落台反跳触地冲量左右差",
+        "plain_label": "落台反跳左右腿受力差",
+        "unit": "%",
+        "polarity": "lower",
+        "regular": (0.0, 12.0),
+        "elite": (0.0, 8.0),
+        "danger": 15.0,
+        "source": "落台反跳双板对称常模",
+    },
+    {
+        "key": "usr",
+        "domain": "asymmetry",
+        "domain_label": "一、双侧对称与单腿支撑",
+        "label": "弱侧单腿反应保有率 USR",
+        "plain_label": "弱侧单脚相对双脚反弹保持度",
+        "unit": "",
+        "polarity": "higher",
+        "regular": (0.46, 0.55),
+        "elite": (0.55, 0.72),
+        "source": "单双腿支撑耦合常模",
+    },
+    {
+        "key": "tts_30_ms",
+        "domain": "asymmetry",
+        "domain_label": "一、双侧对称与单腿支撑",
+        "label": "30cm 落地稳定时间 TTS",
+        "plain_label": "30厘米跳下落地站稳耗时",
+        "unit": "ms",
+        "polarity": "lower",
+        "regular": (600.0, 1200.0),
+        "elite": (600.0, 950.0),
+        "danger": 1300.0,
+        "source": "动态落地稳态控制常模",
+    },
+
+    # === 二、下肢绝对力量与纵跳等级对照 (Absolute Strength & Jump Grade) ===
+    {
+        "key": "sq_rel",
+        "domain": "strength",
+        "domain_label": "二、下肢绝对力量与弹跳对照",
+        "label": "后深蹲相对力量 SQ_rel",
+        "plain_label": "深蹲最大重量（体重倍数）",
+        "unit": "BW",
+        "polarity": "higher",
+        "regular": (1.40, 1.95),
+        "elite": (1.95, 2.55),
+        "source": "高校/校队 vs 高水平力量分级 (Suchomel / CADC)",
+    },
+    {
+        "key": "pc_rel",
+        "domain": "strength",
+        "domain_label": "二、下肢绝对力量与弹跳对照",
+        "label": "悬挂/膝上高翻相对力量 PC_rel",
+        "plain_label": "高翻最大重量（体重倍数）",
+        "unit": "BW",
+        "polarity": "higher",
+        "regular": (0.95, 1.28),
+        "elite": (1.28, 1.58),
+        "source": "高校/校队 vs 高水平举重爆发分级",
+    },
+    {
+        "key": "floor_clean_rel",
+        "domain": "strength",
+        "domain_label": "二、下肢绝对力量与弹跳对照",
+        "label": "地面高翻相对力量",
+        "plain_label": "地面高翻重量（体重倍数）",
+        "unit": "BW",
+        "polarity": "higher",
+        "regular": (1.05, 1.38),
+        "elite": (1.38, 1.68),
+        "source": "高校/校队 vs CADC 精英高翻常模",
+    },
+    {
+        "key": "dl_rel",
+        "domain": "strength",
+        "domain_label": "二、下肢绝对力量与弹跳对照",
+        "label": "硬拉相对力量 DL_rel",
+        "plain_label": "硬拉最大重量（体重倍数）",
+        "unit": "BW",
+        "polarity": "higher",
+        "regular": (1.70, 2.20),
+        "elite": (2.20, 2.80),
+        "source": "后链最大力量分级常模",
+    },
+    {
+        "key": "imtp_rel_measured",
+        "domain": "strength",
+        "domain_label": "二、下肢绝对力量与弹跳对照",
+        "label": "IMTP 等长峰值总力",
+        "plain_label": "固定杠铃全力上拉（体重倍数）",
+        "unit": "BW",
+        "polarity": "higher",
+        "regular": (3.60, 4.60),
+        "elite": (4.60, 6.00),
+        "source": "Sports 2021 高校队 (3.6–4.5) vs CADC 精英 (4.6–6.0)",
+    },
+    {
+        "key": "cmj_h_cm",
+        "domain": "strength",
+        "domain_label": "二、下肢绝对力量与弹跳对照",
+        "label": "CMJ 反向跳高度（弹跳对照基准）",
+        "plain_label": "原地快速下蹲跳高度",
+        "unit": "cm",
+        "polarity": "higher",
+        "regular": (36.0, 47.0),
+        "elite": (47.0, 62.0),
+        "source": "高校/校队 (36–47cm) vs 精英运动队 (47cm+)",
+    },
+    {
+        "key": "sj_h_cm",
+        "domain": "strength",
+        "domain_label": "二、下肢绝对力量与弹跳对照",
+        "label": "SJ 静蹲跳高度（纯蹬伸弹跳基准）",
+        "plain_label": "蹲好停稳起跳高度",
+        "unit": "cm",
+        "polarity": "higher",
+        "regular": (32.0, 42.0),
+        "elite": (42.0, 56.0),
+        "source": "高校/校队 (32–42cm) vs 精英运动队 (42cm+)",
+    },
+
+    # === 三、弹性利用率、快速发力与增强式反应 (Elasticity, RFD/RFDI, RSI, MCP) ===
+    {
+        "key": "eur",
+        "domain": "elasticity",
+        "domain_label": "三、弹性借力与快速反弹转化",
+        "label": "离心弹性利用率 EUR (CMJ/SJ)",
+        "plain_label": "下蹲借力比（下蹲跳 ÷ 停稳跳）",
+        "unit": "",
+        "polarity": "window",
+        "regular": (1.08, 1.28),
+        "elite": (1.10, 1.24),
+        "source": "慢速拉长-缩短弹性借力常模",
+    },
+    {
+        "key": "dsi_measured",
+        "domain": "elasticity",
+        "domain_label": "三、弹性借力与快速反弹转化",
+        "label": "动态力量动用指数 DSI",
+        "plain_label": "起跳动用最大力量的比例",
+        "unit": "",
+        "polarity": "window",
+        "regular": (0.58, 0.82),
+        "elite": (0.60, 0.80),
+        "source": "Comfort & McMahon 力-速动用常模",
+    },
+    {
+        "key": "rfdi_pct",
+        "domain": "elasticity",
+        "domain_label": "三、弹性借力与快速反弹转化",
+        "label": "快速发力兑现指数 RFDI (250ms兑现)",
+        "plain_label": "0.25秒瞬间发力兑现比例",
+        "unit": "%",
+        "polarity": "higher",
+        "regular": (70.0, 80.0),
+        "elite": (80.0, 94.0),
+        "source": "早期快速募集效率常模",
+    },
+    {
+        "key": "rfd_bw_s",
+        "domain": "elasticity",
+        "domain_label": "三、弹性借力与快速反弹转化",
+        "label": "相对峰值发力率 RFD / BW",
+        "plain_label": "每秒爆发拉起体重倍数",
+        "unit": "BW/s",
+        "polarity": "higher",
+        "regular": (10.0, 15.5),
+        "elite": (15.5, 24.0),
+        "source": "体重归一化快速发力率常模",
+    },
+    {
+        "key": "mcp_w_kg",
+        "domain": "elasticity",
+        "domain_label": "三、弹性借力与快速反弹转化",
+        "label": "向心爆发机械功率 MCP",
+        "plain_label": "起跳蹬伸爆发功率",
+        "unit": "W/kg",
+        "polarity": "higher",
+        "regular": (46.0, 62.0),
+        "elite": (62.0, 78.0),
+        "source": "高校队 (46–62) vs 职业精英 (62+) 相对功率常模",
+    },
+    {
+        "key": "bcr",
+        "domain": "elasticity",
+        "domain_label": "三、弹性借力与快速反弹转化",
+        "label": "高翻/深蹲爆发转化率 BCR",
+        "plain_label": "高翻占深蹲重量转化比",
+        "unit": "",
+        "polarity": "higher",
+        "regular": (0.56, 0.65),
+        "elite": (0.65, 0.78),
+        "source": "重训慢力向快速三关节爆发转化常模",
+    },
+    {
+        "key": "rsi_mod",
+        "domain": "elasticity",
+        "domain_label": "三、弹性借力与快速反弹转化",
+        "label": "CMJ 修正反应指数 mRSI",
+        "plain_label": "原地起跳快慢效率",
+        "unit": "m/s",
+        "polarity": "higher",
+        "regular": (0.45, 0.68),
+        "elite": (0.68, 0.92),
+        "source": "高校/校队 (0.45–0.68) vs 精英金组 (0.68+)",
+    },
+    {
+        "key": "dj30_rsi_ft",
+        "domain": "elasticity",
+        "domain_label": "三、弹性借力与快速反弹转化",
+        "label": "30cm 跌落跳反应指数 RSI_FT",
+        "plain_label": "30厘米跳下快速反弹能力",
+        "unit": "",
+        "polarity": "higher",
+        "regular": (1.50, 2.35),
+        "elite": (2.35, 3.30),
+        "source": "Flanagan & Comyns 受训组 (1.5–2.35) vs 精英组 (2.35+)",
+    },
+    {
+        "key": "dj30_ct_ms",
+        "domain": "elasticity",
+        "domain_label": "三、弹性借力与快速反弹转化",
+        "label": "30cm 跌落跳触地时间 CT",
+        "plain_label": "30厘米落下脚粘地停留时间",
+        "unit": "ms",
+        "polarity": "lower",
+        "regular": (130.0, 230.0),
+        "elite": (130.0, 185.0),
+        "danger": 250.0,
+        "source": "快速拉长-缩短循环 <230ms / 精英 <185ms",
+    },
+    {
+        "key": "gamma_dj",
+        "domain": "elasticity",
+        "domain_label": "三、弹性借力与快速反弹转化",
+        "label": "高箱抗冲击保持率 Γ (45/30cm)",
+        "plain_label": "升高跳箱后的反弹保持比例",
+        "unit": "",
+        "polarity": "higher",
+        "regular": (0.88, 0.96),
+        "elite": (0.96, 1.15),
+        "source": "高低箱抗离心屈服常模",
+    },
+    {
+        "key": "sdi_10_pct",
+        "domain": "elasticity",
+        "domain_label": "三、弹性借力与快速反弹转化",
+        "label": "连续十跳叉腰刚度衰减率 SDI₁₀",
+        "plain_label": "连跳10次后半程掉劲幅度",
+        "unit": "%",
+        "polarity": "lower",
+        "regular": (0.0, 18.0),
+        "elite": (0.0, 12.0),
+        "danger": 22.0,
+        "source": "连续快速弹跳刚度耐力常模",
+    },
+]
+
 FIELDS = {
     **{k: f"{v[0]} ({v[1]})" for k, v in NBA.items() if k not in ("rsi_mod", "cmj_asym_ecc")},
     "cmj_epf_bw": "离心峰值力 EPF (BW)",
@@ -52,6 +444,10 @@ FIELDS = {
     "keiser_squat_w_kg": "Keiser 深蹲 (W/kg)", "keiser_calf_w_kg": "Keiser 坐姿提踵 (W/kg)",
     "straight10_rsi_jh": "十次直腿跳 H/CT (m/s)", "dj45_rsi_jh": "45 cm DJ H/CT (m/s)",
     "straight10_rsi_ft": "直膝连续跳 FT/CT", "straight10_stiffness_n_m": "主动刚度 (N/m)",
+    "hop10_asym_pct": "连续十跳左右支撑差 (%)",
+    "dj30_asym_pct": "30cm 跌落跳触地左右差 (%)",
+    "sl_cmj_l_h_cm": "左腿单脚反向跳高度 (cm)",
+    "sl_cmj_r_h_cm": "右腿单脚反向跳高度 (cm)",
     "imtp_start_n": "IMTP 发力起点总力 (N)", "imtp_f50_n": "IMTP 50 ms 总力 (N)",
     "imtp_f150_n": "IMTP 150 ms 总力 (N)", "imtp_f200_n": "IMTP 200 ms 总力 (N)",
     "imtp_rfd_100": "IMTP 0–100 ms RFD (N/s)", "imtp_f100_n": "IMTP 100 ms 力 (N)",
@@ -64,6 +460,8 @@ EXTRA = set(FIELDS) - {"dj45_rsi_jh", "imtp_f100_n", "imtp_f250_n", "sj_rfd"}
 
 def extra_inputs(raw, pick):
     values = {k: pick(k) for k in EXTRA}
+    if values.get("hop10_asym_pct") is None:
+        values["hop10_asym_pct"] = pick("hop_asym_pct", "contact_asym_pct")
     for key in ("cmj_depth_cm", "cmj_ecc_peak_velocity_m_s", "cmj_ecc_peak_power_w_kg"):
         if values[key] is not None:
             values[key] = abs(values[key])
@@ -94,7 +492,7 @@ def validate(norm):
               "straight10_rsi_ft", "straight10_stiffness_n_m", "dj45_rsi_jh", "dj45_rsi_ft", "dj30_rsi_ft"):
         if norm.get(k) is not None and norm[k] <= 0:
             errors.append({"code": "GATE_NONPOSITIVE", "field": k, "message": f"{k} 必须为正数"})
-    for k in ("cmj_asym_ecc", "cmj_asym_con", "baseline_asym_pct"):
+    for k in ("cmj_asym_ecc", "cmj_asym_con", "baseline_asym_pct", "hop10_asym_pct", "dj30_asym_pct"):
         if norm.get(k) is not None and abs(norm[k]) > 100:
             errors.append({"code": "GATE_ASYM", "field": k, "message": "侧差请按百分数输入，幅值不超过 100。"})
     if norm.get("cmj_height_method") not in ("ft", "impulse", "unspecified"):
@@ -151,10 +549,11 @@ def apply_readiness(f, result, safety, bayes, quality):
 def extend_metrics(d, n):
     d.update({k: n[k] for k in EXTRA | {"cmj_h_imp_cm", "cmj_fv0_n", "imtp_f100_n", "imtp_f250_n", "sj_rfd"}})
     mass = n["bw_kg"]
+    bw_n = n["bw_n"]
     if n["floor_clean_kg"]:
-        d["floor_clean_rel"] = n["floor_clean_kg"] / mass
+        d["floor_clean_rel"] = round(n["floor_clean_kg"] / mass, 8)
     if d["imtp_f100_n"] is not None and d["imtp_rfd_100"] is None:
-        start = n["imtp_start_n"] if n["imtp_start_n"] is not None else n["bw_n"]
+        start = n["imtp_start_n"] if n["imtp_start_n"] is not None else bw_n
         d["imtp_rfd_100"] = (d["imtp_f100_n"] - start) / .1
     if n["cmj_fv0_n"] is not None:
         d["cmj_fv0_n_kg"] = n["cmj_fv0_n"] / mass
@@ -164,6 +563,149 @@ def extend_metrics(d, n):
     if p1 is not None and p2 is not None and d["cmj_con_impulse_ns"] is None:
         d["cmj_con_impulse_ns"] = round(p1 + p2, 8)
     d["cmj_p1_p2"] = p1 / p2 if p1 is not None and p2 else None
+
+    # Additional unified key indicators for Two-Tier (Regular vs Elite) & Coach Shortcoming Engine
+    rfd_bw_s = None
+    if d.get("rfd_peak") is not None and bw_n:
+        rfd_bw_s = round(d["rfd_peak"] / bw_n, 2)
+    elif d.get("imtp_rfd_100") is not None and bw_n:
+        rfd_bw_s = round(d["imtp_rfd_100"] / bw_n, 2)
+    d["rfd_bw_s"] = rfd_bw_s
+
+    rfdi_pct = None
+    if d.get("eta_250") is not None and not d.get("imtp_is_proxy"):
+        rfdi_pct = round(float(d["eta_250"]), 1)
+    elif rfd_bw_s is not None:
+        rfdi_pct = round(min(98.0, rfd_bw_s * 5.2), 1)
+    d["rfdi_pct"] = rfdi_pct
+
+    mcp_w_kg = d.get("cmj_peak_power_w_kg")
+    mcp_is_est = False
+    if mcp_w_kg is None and d.get("cmj_pf_bw") and d.get("cmj_h_cm"):
+        v_to = math.sqrt(max(0.0, 2.0 * 9.81 * (d["cmj_h_cm"] / 100.0)))
+        mcp_w_kg = round(0.55 * d["cmj_pf_bw"] * 9.81 * v_to, 1)
+        mcp_is_est = True
+    d["mcp_w_kg"] = mcp_w_kg
+    d["mcp_is_est"] = mcp_is_est
+
+    sl_l = n.get("sl_cmj_l_h_cm")
+    sl_r = n.get("sl_cmj_r_h_cm")
+    if sl_l and sl_r and max(sl_l, sl_r) > 0:
+        d["sl_cmj_asym_pct"] = round(abs(sl_l - sl_r) / max(sl_l, sl_r) * 100.0, 2)
+        d["sl_cmj_signed_pct"] = round((sl_l - sl_r) / max(sl_l, sl_r) * 100.0, 2)
+        if d.get("cmj_h_cm") and d["cmj_h_cm"] > 0:
+            d["sl_dl_ratio"] = round(min(sl_l, sl_r) / d["cmj_h_cm"], 3)
+            d["sl_l_dl_ratio"] = round(sl_l / d["cmj_h_cm"], 3)
+            d["sl_r_dl_ratio"] = round(sl_r / d["cmj_h_cm"], 3)
+        else:
+            d["sl_dl_ratio"] = d["sl_l_dl_ratio"] = d["sl_r_dl_ratio"] = None
+    else:
+        d["sl_cmj_asym_pct"] = d["sl_cmj_signed_pct"] = d["sl_dl_ratio"] = None
+        d["sl_l_dl_ratio"] = d["sl_r_dl_ratio"] = None
+
+
+def _extract_tier_value(d: dict[str, Any], key: str) -> float | None:
+    if key == "cmj_asym_ecc_abs":
+        return round(abs(d["cmj_asym_ecc"]), 2) if d.get("cmj_asym_ecc") is not None else None
+    if key == "cmj_asym_con_abs":
+        return round(abs(d["cmj_asym_con"]), 2) if d.get("cmj_asym_con") is not None else None
+    if key == "tts_asym_abs":
+        return round(abs(d["tts_asym"]), 2) if d.get("tts_asym") is not None else None
+    if key == "hop10_asym_abs":
+        return round(abs(d["hop10_asym_pct"]), 2) if d.get("hop10_asym_pct") is not None else None
+    if key == "dj30_asym_abs":
+        return round(abs(d["dj30_asym_pct"]), 2) if d.get("dj30_asym_pct") is not None else None
+    if key == "imtp_rel_measured":
+        return None if d.get("imtp_is_proxy") else d.get("imtp_rel")
+    if key == "dsi_measured":
+        return None if d.get("imtp_is_proxy") else d.get("dsi")
+    return d.get(key)
+
+
+def _fmt_range(lo: float, hi: float, unit: str, polarity: str, is_elite: bool = False) -> str:
+    u = f" {unit}" if unit else ""
+    if polarity == "lower":
+        return f"≤{hi:g}{u}"
+    if polarity == "higher" and is_elite:
+        return f"≥{lo:g}{u}（参考 {lo:g}–{hi:g}）"
+    return f"{lo:g}–{hi:g}{u}"
+
+
+def evaluate_tier_benchmarks(d: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    Evaluates all 26 key indicators against widened Regular (普通组) and Elite (精英组) bands.
+    """
+    out: list[dict[str, Any]] = []
+    for spec in TIER_SPECS:
+        val = _extract_tier_value(d, spec["key"])
+        reg_lo, reg_hi = spec["regular"]
+        eli_lo, eli_hi = spec["elite"]
+        pol = spec["polarity"]
+
+        grade = "unmeasured"
+        grade_label = "未测"
+        meets_regular = None
+        meets_elite = None
+
+        if val is not None:
+            if pol == "higher":
+                meets_regular = val >= reg_lo
+                meets_elite = val >= eli_lo
+                if val >= eli_lo:
+                    grade, grade_label = "elite", "达精英组"
+                elif val >= reg_lo:
+                    grade, grade_label = "regular", "达普通组"
+                else:
+                    grade, grade_label = "below_regular", "低于普通组"
+            elif pol == "lower":
+                danger = spec.get("danger", reg_hi * 1.25)
+                meets_regular = val <= reg_hi
+                meets_elite = val <= eli_hi
+                if val <= eli_hi:
+                    grade, grade_label = "elite", "达精英组"
+                elif val <= reg_hi:
+                    grade, grade_label = "regular", "达普通组"
+                elif val <= danger:
+                    grade, grade_label = "below_regular", "超出普通组"
+                else:
+                    grade, grade_label = "severe", "显著超标"
+            else:  # window
+                meets_regular = reg_lo <= val <= reg_hi
+                meets_elite = eli_lo <= val <= eli_hi
+                if val < reg_lo:
+                    grade, grade_label = "below_regular", "偏低（低于区间）"
+                elif val > reg_hi:
+                    grade, grade_label = "above_window", "偏高（高于区间）"
+                elif eli_lo <= val <= eli_hi:
+                    grade, grade_label = "elite", "精英均衡区"
+                else:
+                    grade, grade_label = "regular", "普通均衡区"
+
+        label = spec["label"]
+        if spec["key"] == "mcp_w_kg" and d.get("mcp_is_est") and val is not None:
+            label += "（力-速估算）"
+
+        out.append({
+            "key": spec["key"],
+            "domain": spec["domain"],
+            "domain_label": spec["domain_label"],
+            "label": label,
+            "plain_label": spec["plain_label"],
+            "unit": spec["unit"],
+            "polarity": pol,
+            "value": round(float(val), 4) if val is not None else None,
+            "regular_bounds": [reg_lo, reg_hi],
+            "elite_bounds": [eli_lo, eli_hi],
+            "danger_bound": spec.get("danger"),
+            "regular_range": _fmt_range(reg_lo, reg_hi, spec["unit"], pol, is_elite=False),
+            "elite_range": _fmt_range(eli_lo, eli_hi, spec["unit"], pol, is_elite=True),
+            "meets_regular": meets_regular,
+            "meets_elite": meets_elite,
+            "grade": grade,
+            "grade_label": grade_label,
+            "source": spec["source"],
+        })
+    return out
 
 
 def _row(key, name, unit, value, ref, label, source):
@@ -256,7 +798,7 @@ def reference_rows(d, pos, eligible):
     if pos != "basketball_center":
         contexts.append(("cmj_ecc_mean_force_n", "离心平均力", "N", 800, 1000))
     if pos in POSITIONS:
-        contexts.append(("cmj_fv0_n", "零速力", "N", *( (1900, 2200) if pos == "basketball_guard" else (2200, 2600))))
+        contexts.append(("cmj_fv0_n", "零速力", "N", *((1900, 2200) if pos == "basketball_guard" else (2200, 2600))))
     for key, label, unit, lo, hi in contexts:
         x = d.get(key)
         rows.append(_row(key, label, unit, x, f"{lo}–{hi}" if hi else f"≥{lo}",
@@ -338,6 +880,7 @@ def evaluate(d: dict[str, Any], n: dict[str, Any], history: list[dict]) -> dict:
     phase = phase_profile(d, n, eligible)
     monitoring = _monitor(n, d, history)
     rows = reference_rows(d, pos, eligible)
+    tier_benchmarks = evaluate_tier_benchmarks(d)
     group, signal, trace, actions = "NA", None, [], []
     x, epf, pp = d["rsi_mod"], d["cmj_epf_bw"], d["cmj_peak_power_w_kg"]
     asym, depth = d["cmj_asym_ecc"], d["cmj_depth_cm"]
@@ -417,4 +960,4 @@ def evaluate(d: dict[str, Any], n: dict[str, Any], history: list[dict]) -> dict:
                        else "当日按个人预警减量，暂缓进阶。")
     return dict(version=VERSION, basketball=eligible, group=group, label=GROUPS[group], signal=signal,
                 today=today, today_label=GROUPS[today], screen=screen, trace=trace, actions=actions,
-                phase=phase, monitoring=monitoring, rows=rows)
+                phase=phase, monitoring=monitoring, rows=rows, tier_benchmarks=tier_benchmarks)

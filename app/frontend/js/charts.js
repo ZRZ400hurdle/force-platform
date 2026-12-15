@@ -1701,6 +1701,410 @@ window.WorkbenchCharts = (function () {
     ctx.fillStyle = t.muted; ctx.fillText("■ 日训练负荷 w(t)", pad.l + 305, pad.t + 14);
   }
 
+
+  // =========================================================================
+  // COACH CHART A: Plain-Language Left vs Right Leg Balance Mirror Chart
+  // =========================================================================
+  function drawCoachAsymmetryChart(canvasId, { visual, tierMode }) {
+    const cv = document.getElementById(canvasId);
+    if (!cv) return;
+    const bars = (visual && visual.bars) || [];
+    const desiredH = Math.max(210, 86 + Math.max(1, bars.length) * 48);
+    if (cv.parentElement) cv.parentElement.style.height = desiredH + "px";
+
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+
+    if (!bars.length) {
+      drawEmptyNotice(ctx, w, h, t, "本次未录入左右单脚跳或双板分侧数据，下次补测即可查看左右腿天平对比");
+      return;
+    }
+
+    const limitPct = tierMode === "elite" ? (visual.elite_limit_pct || 8) : (visual.regular_limit_pct || 12);
+    const pad = { l: 118, r: 122, t: 36, b: 32 };
+    const pw = Math.max(120, w - pad.l - pad.r);
+    const ph = h - pad.t - pad.b;
+    const midX = pad.l + pw / 2;
+    const halfW = pw / 2;
+
+    // Max visual deviation scale = 30% asymmetry mapped across halfW
+    const maxScale = 30;
+    const dxPct = (pct) => Math.min(halfW - 4, (Math.abs(pct) / maxScale) * halfW);
+
+    // Safe symmetry green band around center spine
+    const safeHalf = dxPct(limitPct);
+    const dangerHalf = dxPct(visual.danger_limit_pct || 15);
+    ctx.fillStyle = alpha(t.teal, 0.09);
+    ctx.fillRect(midX - safeHalf, pad.t, safeHalf * 2, ph);
+
+    // Limit lines
+    ctx.save();
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = alpha(t.teal, 0.65);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(midX - safeHalf, pad.t); ctx.lineTo(midX - safeHalf, pad.t + ph);
+    ctx.moveTo(midX + safeHalf, pad.t); ctx.lineTo(midX + safeHalf, pad.t + ph);
+    ctx.stroke();
+
+    ctx.strokeStyle = alpha(t.crimson, 0.55);
+    ctx.beginPath();
+    ctx.moveTo(midX - dangerHalf, pad.t); ctx.lineTo(midX - dangerHalf, pad.t + ph);
+    ctx.moveTo(midX + dangerHalf, pad.t); ctx.lineTo(midX + dangerHalf, pad.t + ph);
+    ctx.stroke();
+    ctx.restore();
+
+    // Center perfect balance line
+    ctx.strokeStyle = t.axis;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(midX, pad.t - 4);
+    ctx.lineTo(midX, pad.t + ph + 4);
+    ctx.stroke();
+
+    // Top axis plain-language labels
+    ctx.font = `600 11.5px ${t.sans}`;
+    ctx.fillStyle = t.cobalt;
+    ctx.textAlign = "right";
+    ctx.fillText("← 左腿承担更多", midX - 10, 18);
+    ctx.textAlign = "left";
+    ctx.fillText("右腿承担更多 →", midX + 10, 18);
+    ctx.font = `11px ${t.sans}`;
+    ctx.fillStyle = t.teal;
+    ctx.textAlign = "center";
+    ctx.fillText(`绿区：差距 ≤${limitPct}%（${tierMode === "elite" ? "精英标准" : "普通组标准"}）`, midX, pad.t + ph + 20);
+
+    const rowH = ph / bars.length;
+    bars.forEach((b, idx) => {
+      const cy = pad.t + rowH * idx + rowH / 2;
+      const barH = Math.min(22, rowH * 0.54);
+      const color = b.status === "danger" ? t.crimson : (b.status === "warn" ? t.amber : t.teal);
+
+      // Row label on left
+      ctx.font = `600 12px ${t.sans}`;
+      ctx.fillStyle = t.ink;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(b.label, pad.l - 10, cy);
+
+      // Track background
+      ctx.fillStyle = alpha(t.slate, 0.10);
+      ctx.fillRect(pad.l, cy - barH / 2, pw, barH);
+
+      // Opposing left & right share bars + directional imbalance highlight
+      const leftLen = Math.max(8, (b.left_share / 100) * pw * 0.85);
+      const rightLen = Math.max(8, (b.right_share / 100) * pw * 0.85);
+      const lHalf = Math.min(halfW - 3, (b.left_share / 65) * halfW * 0.85);
+      const rHalf = Math.min(halfW - 3, (b.right_share / 65) * halfW * 0.85);
+
+      const leftIsHigher = b.left_share >= b.right_share;
+      ctx.fillStyle = leftIsHigher && b.status !== "ok" ? alpha(color, 0.82) : alpha(t.cobalt, 0.55);
+      ctx.fillRect(midX - lHalf, cy - barH / 2 + 2, lHalf, barH - 4);
+
+      ctx.fillStyle = !leftIsHigher && b.status !== "ok" ? alpha(color, 0.82) : alpha(t.teal, 0.65);
+      ctx.fillRect(midX, cy - barH / 2 + 2, rHalf, barH - 4);
+
+      // Deviation marker dot showing exact diff_pct on the overburdened side
+      const devPx = dxPct(b.diff_pct) * (leftIsHigher ? -1 : 1);
+      ctx.beginPath();
+      ctx.arc(midX + devPx, cy, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Share numbers inside/near bars
+      ctx.font = `600 10.5px ${t.sans}`;
+      ctx.fillStyle = t.ink;
+      ctx.textAlign = "left";
+      ctx.fillText(`左 ${Math.round(b.left_share)}%`, pad.l + 4, cy);
+      ctx.textAlign = "right";
+      ctx.fillText(`右 ${Math.round(b.right_share)}%`, pad.l + pw - 4, cy);
+
+      // Plain verdict on right margin
+      ctx.font = `600 11.5px ${t.sans}`;
+      ctx.fillStyle = color;
+      ctx.textAlign = "left";
+      const tag = b.diff_pct <= limitPct ? `差 ${b.diff_pct}% · 均衡` : `差 ${b.diff_pct}% · ${b.weaker_side}`;
+      ctx.fillText(tag, pad.l + pw + 8, cy);
+
+      hits.push({
+        type: "rect",
+        x: pad.l,
+        y: cy - barH / 2 - 4,
+        w: pw + 110,
+        h: barH + 8,
+        html: `<b>${tooltipText(b.label)}</b><br>${tooltipText(b.detail)}<br>判定：${tooltipText(tag)}`,
+      });
+    });
+  }
+
+  // =========================================================================
+  // COACH CHART B: Plain-Language Jump Grade vs Barbell Strength Ruler Chart
+  // =========================================================================
+  function drawCoachStrengthChart(canvasId, { visual, tierMode }) {
+    const cv = document.getElementById(canvasId);
+    if (!cv) return;
+    const gauges = (visual && visual.gauges) || [];
+    const hasDivider = gauges.some((g) => g.group === "弹跳等级") && gauges.some((g) => g.group === "底盘力量");
+    const desiredH = Math.max(220, 78 + Math.max(1, gauges.length) * 42 + (hasDivider ? 20 : 0));
+    if (cv.parentElement) cv.parentElement.style.height = desiredH + "px";
+
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+
+    if (!gauges.length) {
+      drawEmptyNotice(ctx, w, h, t, "本次未录入深蹲、高翻、硬拉或跳高成绩，录入后自动生成尺码对比图");
+      return;
+    }
+
+    const pad = { l: 118, r: 158, t: 38, b: 28 };
+    const pw = Math.max(120, w - pad.l - pad.r);
+    const ph = h - pad.t - pad.b;
+    const sx = (sc) => pad.l + (Math.max(0, Math.min(100, sc)) / 100) * pw;
+    const xReg = sx(visual.regular_mark || 38);
+    const xEli = sx(visual.elite_mark || 72);
+
+    // Three intuitive background zones: 待补强区 | 普通组达标区 | 精英高水平区
+    ctx.fillStyle = alpha(t.crimson, 0.055);
+    ctx.fillRect(pad.l, pad.t, xReg - pad.l, ph);
+    ctx.fillStyle = alpha(t.cobalt, 0.065);
+    ctx.fillRect(xReg, pad.t, xEli - xReg, ph);
+    ctx.fillStyle = alpha(t.teal, 0.085);
+    ctx.fillRect(xEli, pad.t, pad.l + pw - xEli, ph);
+
+    // Zone headers
+    ctx.font = `600 11px ${t.sans}`;
+    ctx.textAlign = "center";
+    ctx.fillStyle = t.crimson;
+    ctx.fillText("待补强区", (pad.l + xReg) / 2, 18);
+    ctx.fillStyle = t.cobalt;
+    ctx.fillText("普通训练组达标区", (xReg + xEli) / 2, 18);
+    ctx.fillStyle = t.teal;
+    ctx.fillText("精英高水平区", (xEli + pad.l + pw) / 2, 18);
+
+    // Vertical milestone lines
+    ctx.save();
+    ctx.setLineDash([5, 3]);
+    ctx.lineWidth = tierMode === "regular" ? 2.0 : 1.2;
+    ctx.strokeStyle = t.cobalt;
+    ctx.beginPath(); ctx.moveTo(xReg, pad.t - 4); ctx.lineTo(xReg, pad.t + ph + 4); ctx.stroke();
+
+    ctx.lineWidth = tierMode === "elite" ? 2.0 : 1.2;
+    ctx.strokeStyle = t.teal;
+    ctx.beginPath(); ctx.moveTo(xEli, pad.t - 4); ctx.lineTo(xEli, pad.t + ph + 4); ctx.stroke();
+    ctx.restore();
+
+    let curY = pad.t + 20;
+    let prevGroup = null;
+    const stepY = (ph - (hasDivider ? 18 : 0)) / gauges.length;
+
+    gauges.forEach((g, idx) => {
+      if (prevGroup && prevGroup !== g.group) {
+        ctx.save();
+        ctx.strokeStyle = t.axis;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(pad.l - 95, curY - stepY * 0.42);
+        ctx.lineTo(pad.l + pw + 145, curY - stepY * 0.42);
+        ctx.stroke();
+        ctx.restore();
+        curY += 18;
+      }
+      prevGroup = g.group;
+      const cy = idx === 0 ? pad.t + stepY / 2 : curY;
+      curY = cy + stepY;
+
+      const barH = Math.min(20, stepY * 0.54);
+      const isJump = g.group === "弹跳等级";
+      const targetThreshold = tierMode === "elite" ? 72 : 38;
+      const barColor = isJump
+        ? t.sky
+        : (g.score < targetThreshold ? (g.score < 32 ? t.crimson : t.amber) : (g.score >= 72 ? t.teal : t.cobalt));
+
+      // Label on left
+      ctx.font = `600 12px ${t.sans}`;
+      ctx.fillStyle = t.ink;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(g.label, pad.l - 10, cy);
+
+      // Bar track
+      ctx.fillStyle = alpha(t.slate, 0.11);
+      ctx.fillRect(pad.l, cy - barH / 2, pw, barH);
+
+      // Value bar
+      const bwPx = Math.max(8, sx(g.score) - pad.l);
+      ctx.fillStyle = alpha(barColor, 0.85);
+      ctx.fillRect(pad.l, cy - barH / 2 + 1, bwPx, barH - 2);
+
+      // Current value printed cleanly inside/next to bar
+      ctx.font = `600 11px ${t.sans}`;
+      ctx.fillStyle = t.ink;
+      ctx.textAlign = "left";
+      ctx.fillText(g.current, pad.l + 6, cy);
+
+      // Gap / status note on right margin
+      ctx.font = `600 11px ${t.sans}`;
+      ctx.fillStyle = isJump ? t.cobalt : barColor;
+      ctx.fillText(g.note, pad.l + pw + 8, cy);
+
+      hits.push({
+        type: "rect",
+        x: pad.l,
+        y: cy - barH / 2 - 4,
+        w: pw + 150,
+        h: barH + 8,
+        html: `<b>${tooltipText(g.label)}</b>：${tooltipText(g.current)}<br>${tooltipText(g.regular_ref)} ｜ ${tooltipText(g.elite_ref)}<br>状态：${tooltipText(g.note)}`,
+      });
+    });
+
+    ctx.font = `10.5px ${t.sans}`;
+    ctx.fillStyle = t.muted;
+    ctx.textAlign = "center";
+    ctx.fillText(`当前按【${tierMode === "elite" ? "精英高水平线" : "普通训练组线"}】评判 · 虚线已换算为该队员体重（${visual.bw_kg || "-"}公斤）对应的实际杠铃公斤数`, pad.l + pw / 2, h - 8);
+  }
+
+  // =========================================================================
+  // COACH CHART C: Plain-Language Elastic Gain & Fast Rebound Efficiency Chart
+  // =========================================================================
+  function drawCoachElasticityChart(canvasId, { visual, tierMode }) {
+    const cv = document.getElementById(canvasId);
+    if (!cv) return;
+    const meters = (visual && visual.meters) || [];
+    const jc = visual && visual.jump_compare;
+    const topBandH = jc ? 74 : 0;
+    const desiredH = Math.max(220, 74 + topBandH + Math.max(1, meters.length) * 42);
+    if (cv.parentElement) cv.parentElement.style.height = desiredH + "px";
+
+    const env = setupCanvas(canvasId);
+    if (!env) return;
+    const { ctx, w, h, t, hits } = env;
+
+    if (!meters.length && !jc) {
+      drawEmptyNotice(ctx, w, h, t, "本次未录入停稳跳、跳箱反弹或快速发力数据，补测后自动展示借力与回弹效率图");
+      return;
+    }
+
+    const pad = { l: 126, r: 150, t: 34 + topBandH, b: 26 };
+    const pw = Math.max(120, w - pad.l - pad.r);
+    const ph = Math.max(60, h - pad.t - pad.b);
+
+    // Optional Top Visual: Side-by-side Squat Jump vs Fast Countermovement Jump comparison
+    if (jc) {
+      const boxY = 12;
+      const boxH = 56;
+      ctx.fillStyle = alpha(t.cobalt, 0.055);
+      ctx.fillRect(16, boxY, w - 32, boxH);
+      ctx.strokeStyle = alpha(t.cobalt, 0.22);
+      ctx.strokeRect(16, boxY, w - 32, boxH);
+
+      const maxCm = Math.max(60, jc.cmj_cm * 1.15, jc.sj_cm * 1.15);
+      const barStart = 148;
+      const barMaxW = Math.max(90, w - barStart - 185);
+      const sjW = (jc.sj_cm / maxCm) * barMaxW;
+      const cmjW = (jc.cmj_cm / maxCm) * barMaxW;
+
+      ctx.font = `600 11.5px ${t.sans}`;
+      ctx.fillStyle = t.ink2;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText("蹲好停稳死起跳", barStart - 10, boxY + 18);
+      ctx.fillText("快速下蹲借力跳", barStart - 10, boxY + 40);
+
+      ctx.fillStyle = alpha(t.slate, 0.55);
+      ctx.fillRect(barStart, boxY + 11, sjW, 13);
+      const goodGain = jc.gain_pct >= (tierMode === "elite" ? 10 : 8) && jc.gain_pct <= 28;
+      const gainColor = goodGain ? t.teal : t.amber;
+      ctx.fillStyle = alpha(gainColor, 0.85);
+      ctx.fillRect(barStart, boxY + 33, cmjW, 13);
+
+      ctx.font = `600 11px ${t.sans}`;
+      ctx.fillStyle = t.ink;
+      ctx.textAlign = "left";
+      ctx.fillText(`${jc.sj_cm} 厘米`, barStart + sjW + 6, boxY + 18);
+      ctx.fillStyle = gainColor;
+      ctx.fillText(`${jc.cmj_cm} 厘米（下蹲借力 ${jc.gain_cm >= 0 ? "+" : ""}${jc.gain_cm} 厘米 / ${jc.gain_pct}%）`, barStart + cmjW + 6, boxY + 40);
+    }
+
+    const sx = (sc) => pad.l + (Math.max(0, Math.min(100, sc)) / 100) * pw;
+    const xReg = sx(visual.regular_mark || 38);
+    const xEli = sx(visual.elite_mark || 72);
+
+    ctx.fillStyle = alpha(t.amber, 0.06);
+    ctx.fillRect(pad.l, pad.t, xReg - pad.l, ph);
+    ctx.fillStyle = alpha(t.cobalt, 0.065);
+    ctx.fillRect(xReg, pad.t, xEli - xReg, ph);
+    ctx.fillStyle = alpha(t.teal, 0.085);
+    ctx.fillRect(xEli, pad.t, pad.l + pw - xEli, ph);
+
+    ctx.font = `600 11px ${t.sans}`;
+    ctx.textAlign = "center";
+    ctx.fillStyle = t.amber;
+    ctx.fillText("弹性偏弱区", (pad.l + xReg) / 2, pad.t - 10);
+    ctx.fillStyle = t.cobalt;
+    ctx.fillText("普通组达标区", (xReg + xEli) / 2, pad.t - 10);
+    ctx.fillStyle = t.teal;
+    ctx.fillText("精英高水平区", (xEli + pad.l + pw) / 2, pad.t - 10);
+
+    ctx.save();
+    ctx.setLineDash([5, 3]);
+    ctx.lineWidth = tierMode === "regular" ? 2.0 : 1.2;
+    ctx.strokeStyle = t.cobalt;
+    ctx.beginPath(); ctx.moveTo(xReg, pad.t - 3); ctx.lineTo(xReg, pad.t + ph + 3); ctx.stroke();
+
+    ctx.lineWidth = tierMode === "elite" ? 2.0 : 1.2;
+    ctx.strokeStyle = t.teal;
+    ctx.beginPath(); ctx.moveTo(xEli, pad.t - 3); ctx.lineTo(xEli, pad.t + ph + 3); ctx.stroke();
+    ctx.restore();
+
+    const rowH = ph / Math.max(1, meters.length);
+    const targetScore = tierMode === "elite" ? 72 : 38;
+    meters.forEach((m, idx) => {
+      const cy = pad.t + rowH * idx + rowH / 2;
+      const barH = Math.min(20, rowH * 0.54);
+      const col = m.score < targetScore ? (m.score < 28 ? t.crimson : t.amber) : (m.score >= 72 ? t.teal : t.cobalt);
+
+      ctx.font = `600 12px ${t.sans}`;
+      ctx.fillStyle = t.ink;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(m.label, pad.l - 10, cy);
+
+      ctx.fillStyle = alpha(t.slate, 0.11);
+      ctx.fillRect(pad.l, cy - barH / 2, pw, barH);
+
+      const bwPx = Math.max(8, sx(m.score) - pad.l);
+      ctx.fillStyle = alpha(col, 0.85);
+      ctx.fillRect(pad.l, cy - barH / 2 + 1, bwPx, barH - 2);
+
+      ctx.font = `600 11px ${t.sans}`;
+      ctx.fillStyle = t.ink;
+      ctx.textAlign = "left";
+      ctx.fillText(m.current, pad.l + 6, cy);
+
+      ctx.fillStyle = col;
+      ctx.fillText(m.note, pad.l + pw + 8, cy);
+
+      hits.push({
+        type: "rect",
+        x: pad.l,
+        y: cy - barH / 2 - 4,
+        w: pw + 145,
+        h: barH + 8,
+        html: `<b>${tooltipText(m.label)}</b>：${tooltipText(m.current)}<br>${tooltipText(m.regular_ref)} ｜ ${tooltipText(m.elite_ref)}<br>状态：${tooltipText(m.note)}`,
+      });
+    });
+
+    ctx.font = `10.5px ${t.sans}`;
+    ctx.fillStyle = t.muted;
+    ctx.textAlign = "center";
+    ctx.fillText(visual.base_tag || "对比停稳起跳、快速下蹲、0.25秒快速发力与落地回弹速度", pad.l + pw / 2, h - 7);
+  }
+
   function exportCanvasPng(canvasId, filenamePrefix = "forceplate_chart") {
     const cv = document.getElementById(canvasId);
     if (!cv) return;
@@ -1728,6 +2132,9 @@ window.WorkbenchCharts = (function () {
     drawMfdxaRhoChart,
     drawMfdxaHurstChart,
     drawOdeTaperingChart,
+    drawCoachAsymmetryChart,
+    drawCoachStrengthChart,
+    drawCoachElasticityChart,
     exportCanvasPng,
   };
 })();

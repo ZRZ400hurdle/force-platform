@@ -1,252 +1,1419 @@
-"""Plain-language presentation of the professional engine's finalized decisions."""
+"""
+Coach Dashboard Evaluation, Zero-Jargon Visual Payloads, and Selectable Training Plans.
 
-import re
+Directly anchored to the Two-Tier (普通组 Regular & 精英组 Elite) key metrics in
+Professional Analysis (`standards.py` & `biomechanics_engine.py`), evaluating the
+three core athletic bottlenecks:
+  1. 双侧不对称性 (asymmetry: 左右腿不均衡 / 单侧偏载)
+  2. 绝对力量较弱 (strength: 底盘力量不足 / 弹跳高但深蹲高翻弱)
+  3. 弹性利用率低 (elasticity: 下蹲借力差 / 快速点火与反弹转化低)
 
-# Keep all cut-offs and load decisions in standards/biomechanics/prescription.
-_SAFETY = {
-    "30cm": "从 30 厘米高处落地后，站稳用时偏长。",
-    "TTS": "落地时冲击较大，站稳也慢。",
-    "落地冲击": "落地时，两条腿承受的冲击相差较大。",
-    "单腿叉腰跌落跳 RSI": "单脚落地再起跳时，左右腿的反弹能力差距较大。",
-    "单腿叉腰跌落跳高度": "单脚落地再起跳时，两条腿跳出的高度差距较大。",
-    "CMJ": "下蹲刹住身体时，两条腿用力差距较大。",
-    "单腿反应": "和双脚跳相比，单脚的反弹表现偏低。",
-    "马氏": "把左右腿的用力、触地和落地表现放在一起看，与参考范围差距较大。",
-}
-_PHASE = {
-    "前段偏低": "从最低点开始蹬地时，前半程发力偏少。",
-    "后段偏低": "快要离地时，后半程发力偏少。",
-    "两段偏低": "蹬地前后两段的发力都偏少。",
-    "均衡": "蹬地前后两段的发力都达到了同档参考水平。",
-}
+Ranks multiple shortcomings by severity, recommends fixing the worst first, and
+exposes all detected options (+ primary/secondary combo) so the coach can choose.
+Strictly zero math/scientific acronyms in all user-facing strings.
+"""
 
+from __future__ import annotations
 
-def coach_status(diag, plan):
-    rows = plan["final_weekly_plan"]
-    rd = diag["readiness"]
-    if not rows or rd["volume_coeff"] == 0:
-        return "hold"
-    if (rd["light"] != "GREEN" or rd["volume_coeff"] != 1
-            or any(item["sets"] == 0 for item in rows)):
-        return "review"
-    return "usual"
+from typing import Any
+
+CAPABILITY_ORDER = ("asymmetry", "strength", "elasticity")
 
 
-def _plain_slot(slot):
-    """Describe the actual slot, avoiding inherited template counts on substitutes."""
-    day = slot["day"]
-    if not slot["sets"]:
-        return dict(day=day, name="跌落跳" if slot["id"] == "S1_PLYO_HIGH" else "连续跳",
-                    cue="先不做，补测后再定", held=True)
-    if slot["exercise"] == "低冲击制动控制":
-        return dict(day=day, name="分腿蹲，下蹲后保持不动", cue="替代跳跃练习，复测后再提速", held=False)
-    if slot.get("override_note") == "实测候选":
-        return dict(day=day, name=slot["exercise"], cue="先复测，触地不超过 0.25 秒后再定组数", held=False)
-    name = re.sub(r" \([^)]+\)", "", slot["exercise"]).replace("VBT ", "").replace("快速向心", "快速起身")
-    name = name.replace("去摆臂高刚度簇组", "叉腰快速连续跳").replace("克服式等长拉", "固定杠铃用力上拉")
-    text = slot["prescription"].split(" · 分段重点")[0]
-    text = re.sub(r"^\d+ 组 · ", "", text)
-    text = re.sub(r"(\d+)×(\d+)/侧", r"\1 组，每侧 \2 次", text)
-    text = re.sub(r"(\d+)×(\d+)m\b", r"\1 组，每组走 \2 米", text)
-    text = re.sub(r"(\d+)×(\d+)s\b", r"\1 组，每组保持 \2 秒", text)
-    text = re.sub(r"(\d+)×\[(\d+)次叉腰快跳\]", r"\1 组，每组快跳 \2 次", text)
-    text = re.sub(r"(\d+)×(\d+)", r"\1 组，每组 \2 次", text)
-    text = re.sub(r"休 (\d+)s", lambda m: f"休息 {int(m[1]) // 60} 分钟" if int(m[1]) % 60 == 0
-                  else f"休息 {m[1]} 秒", text)
-    for key, value in (
-        ("节奏 2-0-X-0", "下放 2 秒，随即快速起身"), ("Cluster 1+1+1", "每次之间短歇"),
-        ("RPE 8", "用力感 8 分，满分 10 分"), ("锚定 ", ""), ("VBT ≥ ", "杠铃速度至少 "),
-        (" m/s", " 米/秒"), ("1RM", "单次最大重量"), ("RDL", "罗马尼亚硬拉"),
-        ("Nordic", "北欧挺"), ("3s离心", "下放 3 秒"), ("3s 匀速离心退让不后坐", "匀速下蹲 3 秒，不后坐"),
-        ("CT<190ms", "触地少于 0.19 秒"), ("目标 CT < 200ms", "触地少于 0.2 秒"),
-        ("簇间休 12–15s", "组间休息 12 至 15 秒"), ("等长炸拉", "固定杠铃快速发力"),
-        ("骨盆零侧倾", "骨盆保持水平"), ("kg", " 公斤"),
-    ):
-        text = text.replace(key, value)
-    text = re.sub(r"(\d+%(?:–\d+%)?) 单次最大重量", r"用单次最大重量的 \1", text)
-    # Only expose conversions for an explicit 1RM percentage, never velocity loss or effort.
-    load = re.search(r"(\d+)%(?:–(\d+)%)? 1RM", slot["prescription"])
-    percentages = [int(x) for x in load.groups() if x] if load else []
-    old = slot.get("sets_before_adjustment")
-    if old and old != slot["sets"]:
-        name += f"（原 {old} 组，现 {slot['sets']} 组）"
-    return dict(day=day, name=name, cue=text, held=False, percentages=percentages)
+def _clamp(val: float, lo: float = 0.0, hi: float = 100.0) -> float:
+    return max(lo, min(hi, val))
 
 
-def _missing(d, f):
-    required = {"cmj_asym_ecc": "下蹲时左右腿的用力差", "tts_30_ms": "落地站稳时间"}
-    if d["ila_rsi_pct"] is None or d["sl_ct_diff_ms"] is None:
-        required.update(sldj="左右单脚跳高和触地时间")
-    if f["today"] == "PENDING":
-        required.update(cmj_h_cm="跳高", cmj_ttt_ms="起跳用时",
-                        cmj_epf_bw="下蹲时最大受力", cmj_peak_power_w_kg="起跳峰值功率")
-    return [label for key, label in required.items() if d.get(key) is None]
+def _ruler_higher(val: float, reg_lo: float, eli_lo: float, top_hi: float) -> float:
+    """Maps a 'higher-is-better' metric onto [0, 100] with reg_lo=38 and eli_lo=72."""
+    if val <= reg_lo:
+        span = max(1e-6, reg_lo * 0.45)
+        return round(_clamp(38.0 * (1.0 - (reg_lo - val) / span), 4.0, 37.5), 1)
+    if val <= eli_lo:
+        return round(38.0 + 34.0 * ((val - reg_lo) / max(1e-6, eli_lo - reg_lo)), 1)
+    return round(_clamp(72.0 + 26.0 * ((val - eli_lo) / max(1e-6, top_hi - eli_lo)), 72.0, 98.0), 1)
 
 
-def explain(diag, history, status, reasons, retest, plan):
+def _ruler_lower(val: float, eli_hi: float, reg_hi: float, bad_hi: float) -> float:
+    """Maps a 'lower-is-better' metric (like contact time or decay %) onto [0, 100] where right=better (reg=38, eli=72)."""
+    if val <= eli_hi:
+        return round(_clamp(72.0 + 24.0 * ((eli_hi - val) / max(1e-6, eli_hi)), 72.0, 96.0), 1)
+    if val <= reg_hi:
+        return round(38.0 + 34.0 * ((reg_hi - val) / max(1e-6, reg_hi - eli_hi)), 1)
+    return round(_clamp(38.0 * (1.0 - (val - reg_hi) / max(1e-6, bad_hi - reg_hi)), 5.0, 37.5), 1)
+
+
+def _zone_tag(score: float) -> str:
+    if score >= 72.0:
+        return "elite"
+    if score >= 38.0:
+        return "regular"
+    return "below"
+
+
+def _kg_hint(one_rm_kg: float | None, lo_pct: int, hi_pct: int | None = None) -> str:
+    if not one_rm_kg or one_rm_kg <= 0:
+        return ""
+    lo = round(one_rm_kg * lo_pct / 100.0)
+    if hi_pct and hi_pct != lo_pct:
+        hi = round(one_rm_kg * hi_pct / 100.0)
+        return f"按本次实测最大重量 {one_rm_kg:g} 公斤折算，建议挂片约 {lo} 至 {hi} 公斤"
+    return f"按本次实测最大重量 {one_rm_kg:g} 公斤折算，建议挂片约 {lo} 公斤"
+
+
+def _level_from_severity(score: int, measurable: bool, reached_elite: bool) -> tuple[str, str]:
+    if not measurable:
+        return "missing", "待补测相关项目"
+    if score >= 70:
+        return "severe", "严重短板 · 急需优先补"
+    if score >= 38:
+        return "moderate", "明显短板 · 建议重点补"
+    if score >= 20:
+        return "mild", "表现合格 · 可继续巩固"
+    if reached_elite:
+        return "elite", "达到精英组高水平"
+    return "good", "达到普通组标准"
+
+
+# ---------------------------------------------------------------------------
+# 1. Dimension A: Bilateral Asymmetry (双侧不对称性 / 左右腿均衡度)
+# ---------------------------------------------------------------------------
+def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict[str, Any]:
+    is_elite_mode = tier_mode == "elite"
+    limit_pct = 8.0 if is_elite_mode else 12.0
+    danger_pct = 15.0
+    con_limit = 6.0 if is_elite_mode else 10.0
+    tts_asym_limit = 10.0 if is_elite_mode else 15.0
+    ct_diff_limit = 15.0 if is_elite_mode else 25.0
+    usr_min = 0.55 if is_elite_mode else 0.46
+    tts_limit_ms = 950.0 if is_elite_mode else 1200.0
+
+    ila_rsi = d.get("ila_rsi_pct")
+    ila_h = d.get("ila_h_pct")
+    sl_l_rsi, sl_r_rsi = d.get("sl_l_rsi"), d.get("sl_r_rsi")
+    sl_l_ct, sl_r_ct = d.get("sl_l_ct_ms"), d.get("sl_r_ct_ms")
+    sl_l_h = round(n["sldj_l_h_m"] * 100.0, 1) if n.get("sldj_l_h_m") else None
+    sl_r_h = round(n["sldj_r_h_m"] * 100.0, 1) if n.get("sldj_r_h_m") else None
+    sl_ct_diff = d.get("sl_ct_diff_ms")
+    hop_asym = d.get("hop10_asym_pct")
+    ecc_asym = d.get("cmj_asym_ecc")
+    con_asym = d.get("cmj_asym_con")
+    tts_asym = d.get("tts_asym")
+    tts_ms = d.get("tts_30_ms")
+    usr = d.get("usr")
+
+    sl_cmj_asym = d.get('sl_cmj_asym_pct')
+    sl_cmj_signed = d.get('sl_cmj_signed_pct')
+    sl_dl_ratio = d.get('sl_dl_ratio')
+    dj30_asym = d.get('dj30_asym_pct')
+    sl_cmj_l = n.get('sl_cmj_l_h_cm')
+    sl_cmj_r = n.get('sl_cmj_r_h_cm')
+    measurable = any(v is not None for v in (ila_rsi, ila_h, sl_cmj_asym, sl_dl_ratio, dj30_asym, hop_asym, ecc_asym, con_asym, tts_asym))
+
+    # Determine weak leg vs overburdened strong leg in plain Chinese
+    weak_leg = "弱侧腿"
+    strong_leg = "强侧腿"
+    if sl_l_rsi is not None and sl_r_rsi is not None and abs(sl_l_rsi - sl_r_rsi) > 0.01:
+        if sl_l_rsi >= sl_r_rsi:
+            weak_leg, strong_leg = "右腿", "左腿"
+        else:
+            weak_leg, strong_leg = "左腿", "右腿"
+    else:
+        candidates = [
+            v for v in (sl_cmj_signed, hop_asym, dj30_asym, ecc_asym, con_asym)
+            if v is not None and abs(v) >= 1.0
+        ]
+        if not candidates and tts_asym is not None and abs(tts_asym) >= 1.0:
+            candidates = [-tts_asym]
+        if candidates:
+            dominant = max(candidates, key=lambda v: abs(v))
+            if dominant > 0:
+                weak_leg, strong_leg = "右腿", "左腿"
+            else:
+                weak_leg, strong_leg = "左腿", "右腿"
+
+    # Build zero-jargon bilateral visual comparison bars
+    bars: list[dict[str, Any]] = []
+    penalties: list[float] = []
+    evidence_notes: list[str] = []
+
+    def _share_from_signed(signed_pct: float) -> tuple[float, float]:
+        # diff = (L - R) / max(L, R) * 100
+        g = min(75.0, abs(signed_pct))
+        if signed_pct >= 0:
+            l_u, r_u = 100.0, max(15.0, 100.0 - g)
+        else:
+            r_u, l_u = 100.0, max(15.0, 100.0 - g)
+        tot = l_u + r_u
+        return round(l_u / tot * 100.0, 1), round(r_u / tot * 100.0, 1)
+
+    if ila_rsi is not None:
+        gap = round(float(ila_rsi), 1)
+        signed = float(d.get("ila_rsi_signed") if d.get("ila_rsi_signed") is not None else gap)
+        l_share, r_share = _share_from_signed(signed)
+        l_txt = f"左腿跳 {sl_l_h:g}厘米（触地 {sl_l_ct/1000:.2f}秒）" if (sl_l_h and sl_l_ct) else "左腿单脚反弹"
+        r_txt = f"右腿跳 {sl_r_h:g}厘米（触地 {sl_r_ct/1000:.2f}秒）" if (sl_r_h and sl_r_ct) else "右腿单脚反弹"
+        st = "danger" if gap > danger_pct else ("warn" if gap > limit_pct else "ok")
+        bars.append({
+            "label": "单脚跳落地反弹",
+            "left_share": l_share,
+            "right_share": r_share,
+            "diff_pct": gap,
+            "weaker_side": "右腿偏弱" if signed >= 0 else "左腿偏弱",
+            "detail": f"{l_txt} vs {r_txt}，相差 {gap:g}%",
+            "status": st,
+        })
+        if gap > danger_pct:
+            penalties.append(74.0 + min(24.0, (gap - danger_pct) * 2.4))
+            evidence_notes.append(f"单脚落地再起跳时，左右腿反弹能力相差 {gap:g}%（{weak_leg}明显偏弱，已超过 15% 警戒线）")
+        elif gap > limit_pct:
+            penalties.append(44.0 + (gap - limit_pct) / max(1.0, danger_pct - limit_pct) * 26.0)
+            evidence_notes.append(f"单脚落地反弹左右相差 {gap:g}%（超出当前标准 {limit_pct:g}% 上限，{weak_leg}偏弱）")
+        elif gap >= limit_pct * 0.75:
+            penalties.append(20.0)
+    elif ila_h is not None:
+        gap = round(float(ila_h), 1)
+        signed = gap if (sl_l_h or 0) >= (sl_r_h or 0) else -gap
+        l_share, r_share = _share_from_signed(signed)
+        st = "danger" if gap > danger_pct else ("warn" if gap > limit_pct else "ok")
+        bars.append({
+            "label": "单脚跳高度对比",
+            "left_share": l_share,
+            "right_share": r_share,
+            "diff_pct": gap,
+            "weaker_side": "右腿偏低" if signed >= 0 else "左腿偏低",
+            "detail": f"左腿 {sl_l_h:g}厘米 vs 右腿 {sl_r_h:g}厘米，相差 {gap:g}%",
+            "status": st,
+        })
+        if gap > danger_pct:
+            penalties.append(72.0 + min(24.0, (gap - danger_pct) * 2.2))
+            evidence_notes.append(f"单脚跳高度左右相差 {gap:g}%（{weak_leg}明显跳得更低）")
+        elif gap > limit_pct:
+            penalties.append(42.0 + (gap - limit_pct) * 5.5)
+            evidence_notes.append(f"单脚跳高度左右相差 {gap:g}%（超出 {limit_pct:g}% 范围）")
+    elif sl_cmj_asym is not None and sl_cmj_l is not None and sl_cmj_r is not None:
+        gap = round(float(sl_cmj_asym), 1)
+        signed = float(sl_cmj_signed or 0.0)
+        l_share, r_share = _share_from_signed(signed)
+        st = "danger" if gap > danger_pct else ("warn" if gap > limit_pct else "ok")
+        bars.append({
+            "label": "单脚原地跳高度",
+            "left_share": l_share,
+            "right_share": r_share,
+            "diff_pct": gap,
+            "weaker_side": "右腿偏低" if signed >= 0 else "左腿偏低",
+            "detail": f"左腿 {sl_cmj_l:g}厘米 vs 右腿 {sl_cmj_r:g}厘米，相差 {gap:g}%",
+            "status": st,
+        })
+        if gap > danger_pct:
+            penalties.append(72.0 + min(24.0, (gap - danger_pct) * 2.2))
+            evidence_notes.append(f"单脚原地跳高度左右相差 {gap:g}%（左 {sl_cmj_l:g}厘米 vs 右 {sl_cmj_r:g}厘米）")
+        elif gap > limit_pct:
+            penalties.append(42.0 + (gap - limit_pct) * 5.5)
+            evidence_notes.append(f"单脚原地跳高度左右相差 {gap:g}%（超出 {limit_pct:g}% 范围）")
+
+    if dj30_asym is not None:
+        gap = round(abs(float(dj30_asym)), 1)
+        l_share, r_share = _share_from_signed(float(dj30_asym))
+        st = "danger" if gap > danger_pct else ("warn" if gap > limit_pct else "ok")
+        bars.append({
+            "label": "落台反跳左右支撑",
+            "left_share": l_share,
+            "right_share": r_share,
+            "diff_pct": gap,
+            "weaker_side": "右腿出力少" if dj30_asym >= 0 else "左腿出力少",
+            "detail": f"30厘米落台反跳触地阶段左右受力差 {gap:g}%",
+            "status": st,
+        })
+        if gap > danger_pct:
+            penalties.append(72.0 + min(22.0, (gap - danger_pct) * 2.2))
+            evidence_notes.append(f"30厘米落台反跳时左右腿触地出力相差 {gap:g}%")
+        elif gap > limit_pct:
+            penalties.append(42.0 + (gap - limit_pct) * 5.5)
+            evidence_notes.append(f"30厘米落台反跳左右出力差 {gap:g}%（超出 {limit_pct:g}% 标准线）")
+
+    sl_dl_min = 0.53 if is_elite_mode else 0.45
+    if sl_dl_ratio is not None and sl_dl_ratio < sl_dl_min:
+        penalties.append(44.0 + min(28.0, (sl_dl_min - sl_dl_ratio) * 240.0))
+        evidence_notes.append(
+            f"单脚跳最高仅占双脚跳高度的 {round(sl_dl_ratio*100)}%（左 {sl_cmj_l:g}厘米 / 右 {sl_cmj_r:g}厘米 vs 双脚 {d['cmj_h_cm']:g}厘米，标准至少占 {round(sl_dl_min*100)}%），单腿独立支撑力量偏弱"
+        )
+
+    if hop_asym is not None:
+        gap = round(abs(float(hop_asym)), 1)
+        l_share, r_share = _share_from_signed(float(hop_asym))
+        st = "danger" if gap > danger_pct else ("warn" if gap > limit_pct else "ok")
+        bars.append({
+            "label": "连续快跳左右支撑",
+            "left_share": l_share,
+            "right_share": r_share,
+            "diff_pct": gap,
+            "weaker_side": "右腿出力少" if hop_asym >= 0 else "左腿出力少",
+            "detail": f"连续弹跳过程中左右腿受力相差 {gap:g}%",
+            "status": st,
+        })
+        if gap > danger_pct:
+            penalties.append(73.0 + min(23.0, (gap - danger_pct) * 2.3))
+            evidence_notes.append(f"连续快速弹跳时，左右腿出力差距达 {gap:g}%（{strong_leg}一直在替{weak_leg}硬扛）")
+        elif gap > limit_pct:
+            penalties.append(43.0 + (gap - limit_pct) * 6.0)
+            evidence_notes.append(f"连续快速弹跳左右差 {gap:g}%（超出 {limit_pct:g}% 标准线）")
+
+    if ecc_asym is not None:
+        gap = round(abs(float(ecc_asym)), 1)
+        l_share, r_share = _share_from_signed(float(ecc_asym))
+        st = "danger" if gap > danger_pct else ("warn" if gap > limit_pct else "ok")
+        bars.append({
+            "label": "双脚下蹲刹住受力",
+            "left_share": l_share,
+            "right_share": r_share,
+            "diff_pct": gap,
+            "weaker_side": "右腿偷懒" if ecc_asym > 0 else ("左腿偷懒" if ecc_asym < 0 else "两侧均衡"),
+            "detail": f"下蹲刹住身体时左腿占 {l_share:g}%、右腿占 {r_share:g}%（差 {gap:g}%）",
+            "status": st,
+        })
+        if gap > danger_pct:
+            penalties.append(74.0 + min(24.0, (gap - danger_pct) * 2.3))
+            evidence_notes.append(f"双脚下蹲刹住身体时，左右腿出力相差 {gap:g}%（{strong_leg}承担过多，{weak_leg}不敢吃力）")
+        elif gap > limit_pct:
+            penalties.append(43.0 + (gap - limit_pct) / max(1.0, danger_pct - limit_pct) * 25.0)
+            evidence_notes.append(f"双脚下蹲刹住时左右出力差 {gap:g}%（高于 {limit_pct:g}% 对称要求）")
+        elif gap >= limit_pct * 0.75:
+            penalties.append(18.0)
+
+    if con_asym is not None:
+        gap = round(abs(float(con_asym)), 1)
+        l_share, r_share = _share_from_signed(float(con_asym))
+        st = "danger" if gap > 14.0 else ("warn" if gap > con_limit else "ok")
+        bars.append({
+            "label": "双脚向上蹬地发力",
+            "left_share": l_share,
+            "right_share": r_share,
+            "diff_pct": gap,
+            "weaker_side": "右腿偏弱" if con_asym > 0 else ("左腿偏弱" if con_asym < 0 else "两侧均衡"),
+            "detail": f"向上发力起跳时左腿占 {l_share:g}%、右腿占 {r_share:g}%（差 {gap:g}%）",
+            "status": st,
+        })
+        if gap > 14.0:
+            penalties.append(70.0 + min(22.0, (gap - 14.0) * 2.2))
+            evidence_notes.append(f"双脚蹬地起跳时左右腿出力相差 {gap:g}%")
+        elif gap > con_limit:
+            penalties.append(40.0 + (gap - con_limit) * 5.0)
+            evidence_notes.append(f"双脚蹬地发力左右差 {gap:g}%（高于 {con_limit:g}% 标准线）")
+
+    if tts_asym is not None:
+        gap = round(abs(float(tts_asym)), 1)
+        l_share, r_share = _share_from_signed(float(tts_asym))
+        st = "danger" if gap > 20.0 else ("warn" if gap > tts_asym_limit else "ok")
+        tts_tail = f"，落地耗时 {tts_ms/1000:.2f}秒才站稳" if tts_ms else ""
+        bars.append({
+            "label": "高处落地缓冲分担",
+            "left_share": l_share,
+            "right_share": r_share,
+            "diff_pct": gap,
+            "weaker_side": "偏左腿硬砸" if tts_asym > 0 else ("偏右腿硬砸" if tts_asym < 0 else "两侧均匀"),
+            "detail": f"30厘米跳下落地左右腿承受冲击差 {gap:g}%{tts_tail}",
+            "status": st,
+        })
+        if gap > 20.0:
+            penalties.append(74.0 + min(22.0, (gap - 20.0) * 2.0))
+            evidence_notes.append(f"从 30 厘米跳下落地时左右冲击相差 {gap:g}%，重心明显偏向{strong_leg}")
+        elif gap > tts_asym_limit:
+            penalties.append(44.0 + (gap - tts_asym_limit) * 4.5)
+            evidence_notes.append(f"落地缓冲左右腿承受冲击差 {gap:g}%（高于 {tts_asym_limit:g}% 标准）")
+
+    if sl_ct_diff is not None and sl_ct_diff > ct_diff_limit:
+        penalties.append(42.0 + min(26.0, (sl_ct_diff - ct_diff_limit) * 1.1))
+        evidence_notes.append(f"左右单脚触地停留时间相差 {sl_ct_diff:g} 毫秒（{weak_leg}落地明显粘地拖沓）")
+
+    if usr is not None and usr < usr_min:
+        penalties.append(44.0 + min(30.0, (usr_min - usr) * 220.0))
+        evidence_notes.append(f"换成{weak_leg}单脚跳时支撑明显掉档（仅达双脚反弹的 {round(usr*100)}%，标准至少 {round(usr_min*100)}%）")
+
+    if tts_ms is not None and tts_ms > tts_limit_ms and penalties and max(penalties) >= 18.0:
+        penalties.append(42.0 + min(28.0, (tts_ms - tts_limit_ms) / 18.0))
+        evidence_notes.append(f"30 厘米跳下用了 {tts_ms/1000:.2f} 秒才站稳（超过 {tts_limit_ms/1000:.2f} 秒标准），落地晃动伴随偏载")
+
+    if not penalties:
+        severity = 0 if not measurable else 8
+    else:
+        top_p = max(penalties)
+        extra_hits = sum(1 for p in penalties if p >= 40.0) - 1
+        severity = int(round(_clamp(top_p + max(0, extra_hits) * 5.0, 0.0, 99.0)))
+
+    all_elite = measurable and all(
+        b["diff_pct"] <= 8.0 for b in bars
+    ) and (usr is None or usr >= 0.55) and (tts_ms is None or tts_ms <= 950.0)
+    level, level_label = _level_from_severity(severity, measurable, all_elite)
+    is_shortcoming = measurable and severity >= 38
+
+    if not measurable:
+        summary = "本次尚未录入左右单脚跳或双板左右腿受力差，补测后即可评估左右腿均衡度。"
+    elif is_shortcoming:
+        main_bar = max(bars, key=lambda x: x["diff_pct"]) if bars else None
+        gap_str = f"最高相差 {main_bar['diff_pct']:g}%" if main_bar else "存在单侧支撑掉档"
+        summary = f"检测到{weak_leg}支撑与发力偏弱、{strong_leg}代偿硬扛（{gap_str}，当前标准要求控制在 {limit_pct:g}% 以内）。"
+    else:
+        max_gap = max((b["diff_pct"] for b in bars), default=0.0)
+        summary = f"左右腿发力与单脚支撑均衡（各项左右差均在 {max_gap:g}% 以内，符合{'精英组' if is_elite_mode else '普通组'}对称要求）。"
+
+    why_lines = evidence_notes[:3] if evidence_notes else [
+        summary,
+        "双脚起跳总成绩好不代表两条腿一样稳，持续保持左右对称能大幅减轻强侧膝盖与脚踝的累积劳损。",
+    ]
+    if is_shortcoming:
+        why_lines.append(
+            f"场上的直观表现是：急停、抢篮板落地或加速蹬地时身体会不知不觉往{strong_leg}偏，长期盲目加练双腿大重量深蹲只会让{strong_leg}越来越累、{weak_leg}越来越懒。"
+        )
+
+    coaching_tips = [
+        f"铁律一（先弱后强、同重同数）：所有单腿练习一律先做{weak_leg}；{weak_leg}能标准完成几次、用多重，{strong_leg}就只做同样次数和重量，绝不给{strong_leg}多练。",
+        f"铁律二（盯裤腰带与膝盖）：站在队员正前方看动作，下蹲与落地时要求骨盆端平不歪斜，{weak_leg}膝盖对准第二脚趾，不允许往里扣或脚跟提前翘起。",
+        "铁律三（先练稳刹停、再加高弹跳）：左右差距压回安全线前，暂停高箱双腿猛跳，改用单腿低箱跳下稳稳站定 2 秒。",
+    ]
+
+    bw = d.get("bw_kg") or 75.0
+    db_pair = round(bw * 0.16)
+    plan = {
+        "focus_title": f"补双侧对称性专项课表（重点追平{weak_leg}支撑与控制）",
+        "coach_quote": f"这周我们先把{weak_leg}单独拎出来吃小灶，每次单腿动作先做{weak_leg}、落地稳住两秒不晃，等两条腿劲儿齐了再往上冲大重量！",
+        "retest_goal": f"2 至 3 周后按相同动作复测：左右单脚跳与双脚下蹲左右差缩小到 {limit_pct:g}% 以内，30 厘米跳下 1.1 秒内稳稳站定。",
+        "days": [
+            {
+                "day": "周一",
+                "name": f"后脚抬高分腿蹲（先做{weak_leg}）",
+                "purpose": f"单独强化{weak_leg}大腿与臀部承重力，杜绝{strong_leg}帮忙借力",
+                "cue": f"4 组，每侧 6 次（{weak_leg}额外多做 1 组慢下放激活） · 下蹲用 3 秒，底部停稳 1 秒再起身 · 双手各持约 {db_pair} 公斤哑铃 · 组间休息 90 秒",
+                "percentages": [70, 78],
+                "auto_kg": _kg_hint(n.get("sq_1rm"), 36, 42) and f"若用杠铃分腿蹲，建议总负重约 {round((n['sq_1rm'] or bw*1.5)*0.40)} 公斤",
+            },
+            {
+                "day": "周二",
+                "name": f"20厘米低箱单脚跳下定帧站稳 + {weak_leg}单脚低跳反弹",
+                "purpose": f"教会{weak_leg}落地瞬间主动刹住重心、对齐膝踝方向",
+                "cue": f"单脚落地定帧 3 组，每侧 5 次（落地膝盖微屈锁死保持 2 秒不挪脚） + 单脚原地低幅快跳 3 组，每侧 6 次 · 休息 90 秒",
+                "percentages": [],
+                "auto_kg": "",
+            },
+            {
+                "day": "周四",
+                "name": f"单腿罗马尼亚硬拉 + 侧向弹力带跨步稳髋",
+                "purpose": f"补齐{weak_leg}大腿后侧与髋外侧稳定肌，防止变向落地骨盆歪斜",
+                "cue": f"单腿硬拉 4 组，每侧 8 次（先做{weak_leg}，下放 3 秒保持骨盆水平） + 弹力带侧向半蹲走 3 组，每侧 12 步 · 休息 90 秒",
+                "percentages": [],
+                "auto_kg": f"建议单手持约 {round(bw * 0.20)} 至 {round(bw * 0.28)} 公斤哑铃或壶铃",
+            },
+            {
+                "day": "周五",
+                "name": "双脚节奏停顿深蹲（镜前对称校准）",
+                "purpose": "把修好的单侧发力重新整合回双腿动作，改掉下蹲偏重习惯",
+                "cue": "4 组，每组 5 次 · 用单次最大重量的 70% 至 75% · 下蹲到底部停住 2 秒，确认两脚掌受力均匀再笔直蹬起 · 休息 2 分钟",
+                "percentages": [70, 75],
+                "auto_kg": _kg_hint(n.get("sq_1rm"), 70, 75),
+            },
+        ],
+    }
+
+    return {
+        "key": "asymmetry",
+        "title": "左右腿均衡度",
+        "short_action": "补左右腿对称性",
+        "measurable": measurable,
+        "is_shortcoming": is_shortcoming,
+        "severity_score": severity,
+        "level": level,
+        "level_label": level_label,
+        "weak_leg": weak_leg,
+        "strong_leg": strong_leg,
+        "summary": summary,
+        "why_lines": why_lines,
+        "coaching_tips": coaching_tips,
+        "visual": {
+            "chart_type": "asymmetry_balance",
+            "weak_leg": weak_leg,
+            "strong_leg": strong_leg,
+            "active_limit_pct": limit_pct,
+            "regular_limit_pct": 12.0,
+            "elite_limit_pct": 8.0,
+            "danger_limit_pct": danger_pct,
+            "tts_seconds": round(tts_ms / 1000.0, 2) if tts_ms else None,
+            "usr_pct": round(usr * 100.0) if usr is not None else None,
+            "bars": bars,
+        },
+        "plan": plan,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 2. Dimension B: Weak Absolute Strength (绝对力量较弱 / 弹跳高但深蹲高翻底盘虚)
+# ---------------------------------------------------------------------------
+def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict[str, Any]:
+    is_elite_mode = tier_mode == "elite"
+    bw = d.get("bw_kg") or 75.0
+    sq_rel = d.get("sq_rel")
+    dl_rel = d.get("dl_rel")
+    pc_rel = d.get("pc_rel")
+    fc_rel = d.get("floor_clean_rel")
+    imtp_rel = None if d.get("imtp_is_proxy") else d.get("imtp_rel")
+    dsi = None if d.get("imtp_is_proxy") else d.get("dsi")
+    cmj_h = d.get("cmj_h_cm")
+    sj_h = d.get("sj_h_cm")
+
+    sq_kg = n.get("sq_1rm")
+    dl_kg = n.get("dl_1rm")
+    pc_kg = n.get("pc_1rm")
+    fc_kg = n.get("floor_clean_kg")
+
+    has_strength_metric = any(v is not None for v in (sq_rel, dl_rel, pc_rel, fc_rel, imtp_rel))
+    measurable = has_strength_metric
+
+    # Evaluate Jump Grade (0=low, 1=regular, 1.5=upper-regular, 2=elite)
+    jump_grades: list[float] = []
+    if cmj_h is not None:
+        jump_grades.append(2.0 if cmj_h >= 47.0 else (1.5 if cmj_h >= 41.5 else (1.0 if cmj_h >= 36.0 else 0.3)))
+    if sj_h is not None:
+        jump_grades.append(2.0 if sj_h >= 42.0 else (1.5 if sj_h >= 37.0 else (1.0 if sj_h >= 32.0 else 0.3)))
+    jump_grade = max(jump_grades) if jump_grades else None
+
+    # Evaluate Barbell Squat / Clean / Pull Grades
+    barbell_grades: list[float] = []
+    if sq_rel is not None:
+        barbell_grades.append(2.0 if sq_rel >= 1.95 else (1.3 if sq_rel >= 1.68 else (1.0 if sq_rel >= 1.40 else 0.2)))
+    clean_eff = pc_rel if pc_rel is not None else ((fc_rel - 0.10) if fc_rel is not None else None)
+    if clean_eff is not None:
+        barbell_grades.append(2.0 if clean_eff >= 1.28 else (1.3 if clean_eff >= 1.12 else (1.0 if clean_eff >= 0.95 else 0.2)))
+    if dl_rel is not None:
+        barbell_grades.append(2.0 if dl_rel >= 2.20 else (1.3 if dl_rel >= 1.95 else (1.0 if dl_rel >= 1.70 else 0.2)))
+    if imtp_rel is not None:
+        barbell_grades.append(2.0 if imtp_rel >= 4.60 else (1.3 if imtp_rel >= 4.10 else (1.0 if imtp_rel >= 3.60 else 0.2)))
+
+    min_lift_grade = min(barbell_grades) if barbell_grades else None
+
+    # Build ruler gauges for zero-math visual chart (38 = 普通组线, 72 = 精英组线)
+    gauges: list[dict[str, Any]] = []
+    if cmj_h is not None:
+        sc = _ruler_higher(cmj_h, 36.0, 47.0, 60.0)
+        gauges.append({
+            "group": "弹跳等级",
+            "label": "原地快速下蹲跳",
+            "current": f"{cmj_h:g} 厘米",
+            "score": sc,
+            "zone": _zone_tag(sc),
+            "regular_ref": "普通线 36厘米",
+            "elite_ref": "精英线 47厘米",
+            "note": "已达精英弹跳" if cmj_h >= 47 else ("达普通组弹跳" if cmj_h >= 36 else "弹跳待提升"),
+        })
+    if sj_h is not None:
+        sc = _ruler_higher(sj_h, 32.0, 42.0, 54.0)
+        gauges.append({
+            "group": "弹跳等级",
+            "label": "蹲好停稳起跳",
+            "current": f"{sj_h:g} 厘米",
+            "score": sc,
+            "zone": _zone_tag(sc),
+            "regular_ref": "普通线 32厘米",
+            "elite_ref": "精英线 42厘米",
+            "note": "已达精英弹跳" if sj_h >= 42 else ("达普通组弹跳" if sj_h >= 32 else "基础起跳偏弱"),
+        })
+
+    reg_sq_kg, eli_sq_kg = round(bw * 1.40), round(bw * 1.95)
+    if sq_rel is not None and sq_kg is not None:
+        sc = _ruler_higher(sq_rel, 1.40, 1.95, 2.50)
+        target_kg = eli_sq_kg if is_elite_mode else reg_sq_kg
+        gap_kg = round(target_kg - sq_kg)
+        gauges.append({
+            "group": "底盘力量",
+            "label": "深蹲最大重量",
+            "current": f"{sq_kg:g} 公斤（{sq_rel:.2f}倍体重）",
+            "score": sc,
+            "zone": _zone_tag(sc),
+            "regular_ref": f"普通线 {reg_sq_kg}公斤",
+            "elite_ref": f"精英线 {eli_sq_kg}公斤",
+            "note": f"差 {gap_kg} 公斤达{'精英' if is_elite_mode else '普通'}线" if gap_kg > 0 else ("已达精英力量" if sq_rel >= 1.95 else "已达普通组力量"),
+        })
+
+    reg_pc_kg, eli_pc_kg = round(bw * 0.95), round(bw * 1.28)
+    if pc_rel is not None and pc_kg is not None:
+        sc = _ruler_higher(pc_rel, 0.95, 1.28, 1.58)
+        target_kg = eli_pc_kg if is_elite_mode else reg_pc_kg
+        gap_kg = round(target_kg - pc_kg)
+        gauges.append({
+            "group": "底盘力量",
+            "label": "高翻最大重量",
+            "current": f"{pc_kg:g} 公斤（{pc_rel:.2f}倍体重）",
+            "score": sc,
+            "zone": _zone_tag(sc),
+            "regular_ref": f"普通线 {reg_pc_kg}公斤",
+            "elite_ref": f"精英线 {eli_pc_kg}公斤",
+            "note": f"差 {gap_kg} 公斤达{'精英' if is_elite_mode else '普通'}线" if gap_kg > 0 else ("已达精英水平" if pc_rel >= 1.28 else "已达普通组水平"),
+        })
+    elif fc_rel is not None and fc_kg is not None:
+        reg_fc_kg, eli_fc_kg = round(bw * 1.05), round(bw * 1.38)
+        sc = _ruler_higher(fc_rel, 1.05, 1.38, 1.68)
+        target_kg = eli_fc_kg if is_elite_mode else reg_fc_kg
+        gap_kg = round(target_kg - fc_kg)
+        gauges.append({
+            "group": "底盘力量",
+            "label": "地面高翻重量",
+            "current": f"{fc_kg:g} 公斤（{fc_rel:.2f}倍体重）",
+            "score": sc,
+            "zone": _zone_tag(sc),
+            "regular_ref": f"普通线 {reg_fc_kg}公斤",
+            "elite_ref": f"精英线 {eli_fc_kg}公斤",
+            "note": f"差 {gap_kg} 公斤达{'精英' if is_elite_mode else '普通'}线" if gap_kg > 0 else "已达标",
+        })
+
+    reg_dl_kg, eli_dl_kg = round(bw * 1.70), round(bw * 2.20)
+    if dl_rel is not None and dl_kg is not None:
+        sc = _ruler_higher(dl_rel, 1.70, 2.20, 2.75)
+        target_kg = eli_dl_kg if is_elite_mode else reg_dl_kg
+        gap_kg = round(target_kg - dl_kg)
+        gauges.append({
+            "group": "底盘力量",
+            "label": "硬拉最大重量",
+            "current": f"{dl_kg:g} 公斤（{dl_rel:.2f}倍体重）",
+            "score": sc,
+            "zone": _zone_tag(sc),
+            "regular_ref": f"普通线 {reg_dl_kg}公斤",
+            "elite_ref": f"精英线 {eli_dl_kg}公斤",
+            "note": f"差 {gap_kg} 公斤达{'精英' if is_elite_mode else '普通'}线" if gap_kg > 0 else ("已达精英力量" if dl_rel >= 2.20 else "已达普通组力量"),
+        })
+
+    if imtp_rel is not None:
+        sc = _ruler_higher(imtp_rel, 3.60, 4.60, 6.00)
+        gauges.append({
+            "group": "底盘力量",
+            "label": "固定杠铃全力上拉",
+            "current": f"{imtp_rel:.2f} 倍体重",
+            "score": sc,
+            "zone": _zone_tag(sc),
+            "regular_ref": "普通线 3.6倍体重",
+            "elite_ref": "精英线 4.6倍体重",
+            "note": "底盘拉力充足" if imtp_rel >= (4.60 if is_elite_mode else 3.60) else "全身最大拉力偏弱",
+        })
+
+    # Compute Deficit Severity Score & Mismatch Detection
+    penalties: list[float] = []
+    evidence_notes: list[str] = []
+    mismatch_flag = False
+    mismatch_banner = ""
+
+    sq_target = 1.95 if is_elite_mode else 1.40
+    pc_target = 1.28 if is_elite_mode else 0.95
+    fc_target = 1.38 if is_elite_mode else 1.05
+    dl_target = 2.20 if is_elite_mode else 1.70
+    imtp_target = 4.60 if is_elite_mode else 3.60
+
+    if sq_rel is not None and sq_rel < sq_target:
+        deficit_ratio = (sq_target - sq_rel) / sq_target
+        penalties.append(45.0 + min(48.0, deficit_ratio * 155.0))
+        evidence_notes.append(
+            f"深蹲目前 {sq_kg:g} 公斤（{sq_rel:.2f} 倍体重），低于{'精英组' if is_elite_mode else '普通组'}要求（至少 {round(bw*sq_target)} 公斤 / {sq_target:.2f} 倍体重）"
+        )
+    if pc_rel is not None and pc_rel < pc_target:
+        deficit_ratio = (pc_target - pc_rel) / pc_target
+        penalties.append(44.0 + min(48.0, deficit_ratio * 150.0))
+        evidence_notes.append(
+            f"高翻目前 {pc_kg:g} 公斤（{pc_rel:.2f} 倍体重），低于{'精英组' if is_elite_mode else '普通组'}要求（至少 {round(bw*pc_target)} 公斤 / {pc_target:.2f} 倍体重）"
+        )
+    elif fc_rel is not None and fc_rel < fc_target:
+        deficit_ratio = (fc_target - fc_rel) / fc_target
+        penalties.append(42.0 + min(46.0, deficit_ratio * 145.0))
+        evidence_notes.append(f"地面高翻 {fc_kg:g} 公斤（{fc_rel:.2f} 倍体重），尚未达到 {round(bw*fc_target)} 公斤标准线")
+
+    if dl_rel is not None and dl_rel < dl_target:
+        deficit_ratio = (dl_target - dl_rel) / dl_target
+        penalties.append(40.0 + min(45.0, deficit_ratio * 145.0))
+        evidence_notes.append(f"硬拉目前 {dl_kg:g} 公斤（{dl_rel:.2f} 倍体重），低于 {round(bw*dl_target)} 公斤标准线")
+
+    if imtp_rel is not None and imtp_rel < imtp_target:
+        deficit_ratio = (imtp_target - imtp_rel) / imtp_target
+        penalties.append(44.0 + min(46.0, deficit_ratio * 155.0))
+        evidence_notes.append(f"固定杠铃全力上拉峰值仅 {imtp_rel:.2f} 倍体重，低于 {imtp_target:.1f} 倍体重底盘线")
+
+    # Cross-metric rule: High Jump Score (CMJ or SJ) + Lagging Squat / Clean / Max Pull
+    jump_scores = []
+    if cmj_h is not None:
+        jump_scores.append(_ruler_higher(cmj_h, 36.0, 47.0, 60.0))
+    if sj_h is not None:
+        jump_scores.append(_ruler_higher(sj_h, 32.0, 42.0, 54.0))
+    best_jump_sc = max(jump_scores) if jump_scores else None
+
+    sq_sc = _ruler_higher(sq_rel, 1.40, 1.95, 2.50) if sq_rel is not None else None
+    pc_sc = _ruler_higher(clean_eff, 0.95, 1.28, 1.58) if clean_eff is not None else None
+    imtp_sc = _ruler_higher(imtp_rel, 3.60, 4.60, 6.00) if imtp_rel is not None else None
+
+    sq_weak_vs_jump = (best_jump_sc is not None and sq_sc is not None
+                       and best_jump_sc >= 55.0 and sq_sc < 54.0 and (best_jump_sc - sq_sc) >= 22.0)
+    pc_weak_vs_jump = (best_jump_sc is not None and pc_sc is not None
+                       and best_jump_sc >= 55.0 and pc_sc < 54.0 and (best_jump_sc - pc_sc) >= 22.0)
+    imtp_weak_vs_jump = (best_jump_sc is not None and imtp_sc is not None
+                         and best_jump_sc >= 72.0 and imtp_sc < 52.0 and (best_jump_sc - imtp_sc) >= 24.0)
+
+    if sq_weak_vs_jump or pc_weak_vs_jump or imtp_weak_vs_jump:
+        mismatch_flag = True
+        j_desc = f"原地跳 {cmj_h:g} 厘米" if (cmj_h is not None and (sj_h is None or cmj_h >= sj_h)) else f"停稳起跳 {sj_h:g} 厘米"
+        j_tier_txt = "精英水平" if (best_jump_sc or 0) >= 72.0 else "普通组中上水平"
+        weak_parts = []
+        gaps = []
+        if sq_weak_vs_jump and sq_kg is not None:
+            weak_parts.append(f"深蹲只有 {sq_kg:g} 公斤（{sq_rel:.2f} 倍体重）")
+            gaps.append(best_jump_sc - sq_sc)
+        if pc_weak_vs_jump and (pc_kg or fc_kg):
+            w_kg = pc_kg if pc_kg is not None else fc_kg
+            w_rel = pc_rel if pc_rel is not None else fc_rel
+            weak_parts.append(f"高翻只有 {w_kg:g} 公斤（{w_rel:.2f} 倍体重）")
+            gaps.append(best_jump_sc - pc_sc)
+        if imtp_weak_vs_jump:
+            weak_parts.append(f"全力上拉仅 {imtp_rel:.2f} 倍体重")
+            gaps.append(best_jump_sc - imtp_sc)
+        mismatch_banner = f"{j_desc}已达{j_tier_txt}，但{'、'.join(weak_parts)}——属于典型的“弹跳好但杠铃底盘虚”！"
+        gap_boost = _clamp(42.0 + max(gaps) * 0.82, 52.0, 86.0)
+        penalties.append(gap_boost)
+        evidence_notes.insert(0, mismatch_banner)
+
+    dsi_ceil = 0.80 if is_elite_mode else 0.82
+    if dsi is not None and dsi > dsi_ceil and ((imtp_rel or 9) < 4.60 or (sq_rel or 9) < 1.90):
+        penalties.append(62.0 + min(26.0, (dsi - 0.80) * 180.0))
+        evidence_notes.append(
+            f"起跳瞬间已经动用了全身最大力气的 {round(dsi*100)}%（超过 80% 见顶线），说明现有肌肉力量已经被榨干，不涨绝对力量就很难再跳得更高"
+        )
+
+    if not penalties:
+        severity = 0 if not measurable else 10
+    else:
+        top_p = max(penalties)
+        extra = sum(1 for p in penalties if p >= 44.0) - 1
+        severity = int(round(_clamp(top_p + max(0, extra) * 5.0, 0.0, 98.0)))
+
+    reached_elite = measurable and (min_lift_grade is not None and min_lift_grade >= 2.0) and not mismatch_flag
+    level, level_label = _level_from_severity(severity, measurable, reached_elite)
+    is_shortcoming = measurable and severity >= 38
+
+    if not measurable:
+        summary = "本次未录入深蹲、高翻、硬拉或全力上拉成绩，补测后可对照弹跳高度判断底盘力量够不够。"
+    elif mismatch_flag:
+        summary = mismatch_banner
+    elif is_shortcoming:
+        summary = evidence_notes[0] + "，下肢绝对力量底座偏弱。"
+    else:
+        parts = []
+        if sq_rel is not None:
+            parts.append(f"深蹲 {sq_rel:.2f}倍体重")
+        if pc_rel is not None:
+            parts.append(f"高翻 {pc_rel:.2f}倍体重")
+        if imtp_rel is not None:
+            parts.append(f"最大拉力 {imtp_rel:.2f}倍体重")
+        summary = f"下肢底盘力量扎实（{' · '.join(parts)}），与当前弹跳表现匹配良好。"
+
+    why_lines = evidence_notes[:3] if evidence_notes else [summary]
+    if is_shortcoming:
+        why_lines.append(
+            "通俗来说就像“小排量轻跑车”：空身没对抗时跳得挺轻巧，但一上场卡位身体对抗就容易吃亏；而且腿部力量上限锁死了弹跳天花板，这时候继续猛练徒手跳箱子效果很差，把深蹲和高翻重量涨上去才能迎来二次突破。"
+        )
+
+    coaching_tips = [
+        "抓手一（重训优先、少做疲劳空跳）：把每周体力最好的时段留给大重量深蹲、硬拉和高翻技术，徒手反复弹跳的组数减掉三分之一，留出恢复空间长力量。",
+        "抓手二（下放稳、起身猛、休够时间）：做深蹲和硬拉时下放控制 2 秒不砸底，起身全力加速向上顶；大重量组间必须歇够 3 到 4 分钟，别练成气喘吁吁的有氧课。",
+        f"抓手三（盯住体重公斤目标）：以当前体重 {bw:g} 公斤计算，阶段性先把深蹲推向 {eli_sq_kg if is_elite_mode else max(reg_sq_kg, round((sq_kg or reg_sq_kg)*1.08))} 公斤、高翻推向 {eli_pc_kg if is_elite_mode else max(reg_pc_kg, round((pc_kg or reg_pc_kg)*1.08))} 公斤。",
+    ]
+
+    plan = {
+        "focus_title": "补下肢绝对力量专项课表（扩容深蹲、硬拉与高翻底盘）",
+        "coach_quote": "你现在的弹跳底子很好，但腿上绝对力量太轻，现有的劲儿已经用满格了。这几周我们少跳一点、多蹲一点，把深蹲和高翻涨上去，你的弹跳和对抗还能再涨一大截！",
+        "retest_goal": f"4 至 6 周力量周期后复测：深蹲向 {eli_sq_kg if is_elite_mode else max(reg_sq_kg, round(bw*1.55))} 公斤推进，高翻向 {eli_pc_kg if is_elite_mode else max(reg_pc_kg, round(bw*1.05))} 公斤推进，同时原地跳高保持不掉。",
+        "days": [
+            {
+                "day": "周一",
+                "name": "杠铃后深蹲（大重量底盘主项）",
+                "purpose": "直接提高大腿与臀部最大力量上限，给弹跳扩容发动机排量",
+                "cue": "5 组，每组 3 至 4 次 · 用单次最大重量的 85% 至 90% · 下蹲 2 秒稳住，起身全力向上顶 · 组间必须休息 3 至 4 分钟",
+                "percentages": [85, 90],
+                "auto_kg": _kg_hint(sq_kg, 85, 90),
+            },
+            {
+                "day": "周一",
+                "name": "膝上悬挂高翻（全身协同传力主项）",
+                "purpose": "学会把腿部大力量通过腰背干脆地传到全身，防止练成死肌肉",
+                "cue": "5 组，每组 3 次 · 用高翻单次最大重量的 75% 至 82% · 杠铃贴身快速耸肩翻起，动作变形即停 · 休息 3 分钟",
+                "percentages": [75, 82],
+                "auto_kg": _kg_hint(pc_kg or fc_kg, 75, 82),
+            },
+            {
+                "day": "周四",
+                "name": "六角杠硬拉（或传统杠铃硬拉）",
+                "purpose": "强化后链臀腿蹬地推力与躯干扛对抗底盘",
+                "cue": "4 组，每组 4 次 · 用单次最大重量的 84% 至 88% · 腰背绷紧成一块铁板，脚掌全力把地面踩穿 · 休息 3 分钟",
+                "percentages": [84, 88],
+                "auto_kg": _kg_hint(dl_kg, 84, 88),
+            },
+            {
+                "day": "周五",
+                "name": "负重保加利亚分腿蹲 + 低组数腾空跳保温",
+                "purpose": "巩固单腿负重支撑力，同时用极少量干脆起跳保持动作弹性感",
+                "cue": "负重分腿蹲 3 组，每侧 5 次（休息 2 分钟） + 原地全力摸高或低箱跳 3 组，每组仅 3 次（重质不重量，休息 2 分钟）",
+                "percentages": [],
+                "auto_kg": f"分腿蹲建议双手各持约 {round(bw * 0.22)} 至 {round(bw * 0.30)} 公斤哑铃",
+            },
+        ],
+    }
+
+    return {
+        "key": "strength",
+        "title": "下肢绝对力量",
+        "short_action": "补下肢绝对力量",
+        "measurable": measurable,
+        "is_shortcoming": is_shortcoming,
+        "severity_score": severity,
+        "level": level,
+        "level_label": level_label,
+        "mismatch_flag": mismatch_flag,
+        "summary": summary,
+        "why_lines": why_lines,
+        "coaching_tips": coaching_tips,
+        "visual": {
+            "chart_type": "strength_rulers",
+            "bw_kg": bw,
+            "mismatch_flag": mismatch_flag,
+            "mismatch_banner": mismatch_banner,
+            "regular_mark": 38,
+            "elite_mark": 72,
+            "gauges": gauges,
+        },
+        "plan": plan,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 3. Dimension C: Low Elastic Utilization (弹性利用率低 / 有劲使不出 / 需补增强式与快速反弹)
+# ---------------------------------------------------------------------------
+def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict[str, Any]:
+    is_elite_mode = tier_mode == "elite"
+    bw = d.get("bw_kg") or 75.0
+    cmj_h = d.get("cmj_h_cm")
+    sj_h = d.get("sj_h_cm")
+    eur = d.get("eur")
+    dsi = None if d.get("imtp_is_proxy") else d.get("dsi")
+    imtp_rel = None if d.get("imtp_is_proxy") else d.get("imtp_rel")
+    rfdi_pct = d.get("rfdi_pct")
+    rfd_bw_s = d.get("rfd_bw_s")
+    mcp = d.get("mcp_w_kg")
+    bcr = d.get("bcr")
+    rsi_mod = d.get("rsi_mod")
+    ttt_ms = d.get("cmj_ttt_ms")
+    dj30_rsi = d.get("dj30_rsi_ft")
+    dj30_ct = d.get("dj30_ct_ms")
+    gamma = d.get("gamma_dj")
+    sdi = d.get("sdi_10_pct")
+    sq_rel = d.get("sq_rel")
+    dl_rel = d.get("dl_rel")
+
+    measurable = any(v is not None for v in (eur, dsi, rfdi_pct, dj30_rsi, rsi_mod, bcr, sdi))
+
+    # Check if athlete has a solid/strong absolute force base ("绝对力量较强，但弹性利用率低")
+    has_strong_base = (
+        (sq_rel is not None and sq_rel >= 1.70)
+        or (dl_rel is not None and dl_rel >= 2.00)
+        or (imtp_rel is not None and imtp_rel >= 4.40)
+    )
+
+    eur_min = 1.10 if is_elite_mode else 1.08
+    dsi_min = 0.60 if is_elite_mode else 0.58
+    rfdi_min = 80.0 if is_elite_mode else 70.0
+    rfd_min = 15.5 if is_elite_mode else 10.0
+    dj_rsi_min = 2.35 if is_elite_mode else 1.50
+    dj_ct_max = 185.0 if is_elite_mode else 230.0
+    mrsi_min = 0.68 if is_elite_mode else 0.45
+    bcr_min = 0.65 if is_elite_mode else 0.56
+    mcp_min = 62.0 if is_elite_mode else 46.0
+    gamma_min = 0.96 if is_elite_mode else 0.88
+    sdi_max = 12.0 if is_elite_mode else 18.0
+
+    penalties: list[float] = []
+    evidence_notes: list[str] = []
+    meters: list[dict[str, Any]] = []
+
+    # 1) Squat-down elastic gain (CMJ vs SJ)
+    jump_compare = None
+    if cmj_h is not None and sj_h is not None and eur is not None:
+        gain_cm = round(cmj_h - sj_h, 1)
+        gain_pct = round((eur - 1.0) * 100.0, 1)
+        sc = _ruler_higher(gain_pct, 8.0, 11.0, 22.0) if eur <= 1.30 else 65.0
+        jump_compare = {
+            "sj_cm": round(sj_h, 1),
+            "cmj_cm": round(cmj_h, 1),
+            "gain_cm": gain_cm,
+            "gain_pct": gain_pct,
+            "ideal_text": "合理借力提升 8%–25%（多跳约 3–9 厘米）",
+        }
+        meters.append({
+            "label": "下蹲借力加分幅度",
+            "current": f"多跳 {gain_cm:+g} 厘米（提升 {gain_pct:g}%）",
+            "score": sc,
+            "zone": _zone_tag(sc),
+            "regular_ref": "普通线 +8%",
+            "elite_ref": "精英线 +10%以上",
+            "note": "下蹲没借上皮筋回弹劲" if eur < eur_min else ("过度靠深蹲甩动" if eur > 1.30 else "下蹲借力正常"),
+        })
+        if eur < eur_min:
+            base_p = 50.0 + min(38.0, (eur_min - eur) * 420.0)
+            penalties.append(base_p)
+            evidence_notes.append(
+                f"停稳死起跳 {sj_h:g} 厘米，快速下蹲再跳只有 {cmj_h:g} 厘米（仅提高 {gain_pct:g}%，正常应提高 10% 以上），说明下蹲这一下没有把跟腱和肌肉的皮筋弹性借出来"
+            )
+
+    # 2) Rapid force ignition & dynamic utilization (RFDI / 250ms / RFD / DSI)
+    if rfdi_pct is not None or dsi is not None:
+        if rfdi_pct is not None:
+            sc_fast = _ruler_higher(rfdi_pct, 70.0, 80.0, 92.0)
+            cur_txt = f"0.25秒使出 {rfdi_pct:g}% 最大力气"
+            if dsi is not None:
+                cur_txt += f"（起跳动用 {round(dsi*100)}%）"
+        else:
+            sc_fast = _ruler_higher(dsi * 100.0, 58.0, 65.0, 78.0)
+            cur_txt = f"起跳动用 {round(dsi*100)}% 最大底盘力"
+        meters.append({
+            "label": "瞬间点火发力速度",
+            "current": cur_txt,
+            "score": sc_fast,
+            "zone": _zone_tag(sc_fast),
+            "regular_ref": "普通线 70% / 动用58%",
+            "elite_ref": "精英线 80% / 动用60%+",
+            "note": "发力启动偏慢，劲使不出来" if (
+                (rfdi_pct is not None and rfdi_pct < rfdi_min) or (dsi is not None and dsi < dsi_min)
+            ) else "瞬间发力干脆",
+        })
+        if dsi is not None and dsi < dsi_min:
+            penalties.append(54.0 + min(36.0, (dsi_min - dsi) * 260.0))
+            evidence_notes.append(
+                f"全身最大底盘力很足，但起跳瞬间只动用出 {round(dsi*100)}%（低于 {round(dsi_min*100)}% 转化线），属于典型的“有大劲但来不及使出来”"
+            )
+        if rfdi_pct is not None and rfdi_pct < rfdi_min:
+            penalties.append(48.0 + min(36.0, (rfdi_min - rfdi_pct) * 2.2))
+            evidence_notes.append(
+                f"开始发力后的前 0.25 秒仅使出最大力气的 {rfdi_pct:g}%（目标至少 {rfdi_min:g}%），场上短暂触地时间内来不及把力气放出来"
+            )
+        elif rfd_bw_s is not None and rfd_bw_s < rfd_min:
+            penalties.append(42.0 + min(30.0, (rfd_min - rfd_bw_s) * 4.5))
+            evidence_notes.append(f"瞬间发力爬升偏慢（每秒拉起 {rfd_bw_s:g} 倍体重，低于 {rfd_min:g} 倍标准）")
+
+    # 3) Fast ground rebound & contact crispness (DJ30 RSI / CT / mRSI)
+    if dj30_rsi is not None or rsi_mod is not None:
+        if dj30_rsi is not None:
+            sc_reb = _ruler_higher(dj30_rsi, 1.50, 2.35, 3.10)
+            if dj30_ct is not None:
+                sc_ct = _ruler_lower(dj30_ct, 185.0, 230.0, 380.0)
+                sc_reb = min(sc_reb, sc_ct)
+            ct_str = f" · 脚触地 {dj30_ct/1000:.2f}秒" if dj30_ct else ""
+            meters.append({
+                "label": "跳箱落地快速反弹",
+                "current": f"反弹活力 {dj30_rsi:.2f}{ct_str}",
+                "score": sc_reb,
+                "zone": _zone_tag(sc_reb),
+                "regular_ref": "普通线 1.50（触地≤0.23秒）",
+                "elite_ref": "精英线 2.35（触地≤0.18秒）",
+                "note": "落地粘地偏慢" if (dj30_rsi < dj_rsi_min or (dj30_ct or 0) > dj_ct_max) else "触地反弹干脆",
+            })
+            if dj30_rsi < dj_rsi_min:
+                penalties.append(48.0 + min(40.0, (dj_rsi_min - dj30_rsi) * 45.0))
+                evidence_notes.append(
+                    f"30 厘米跳下快速反弹表现偏低（{dj30_rsi:.2f}，低于 {dj_rsi_min:.2f} 标准线），落地后回弹不够清脆"
+                )
+            elif has_strong_base and dj30_rsi < 1.95:
+                penalties.append(44.0)
+                evidence_notes.append(f"深蹲与底盘力量不错，但 30 厘米跳下反弹（{dj30_rsi:.2f}）没有跟上力量水平")
+            if dj30_ct is not None and dj30_ct > dj_ct_max:
+                penalties.append(46.0 + min(36.0, (dj30_ct - dj_ct_max) * 0.55))
+                evidence_notes.append(
+                    f"从 30 厘米落下脚在地上停留了 {dj30_ct/1000:.2f} 秒（超过 {dj_ct_max/1000:.2f} 秒上限），脚粘在地上把弹性卸掉了"
+                )
+        if rsi_mod is not None:
+            sc_mrsi = _ruler_higher(rsi_mod, 0.45, 0.68, 0.90)
+            ttt_str = f" · 耗时 {ttt_ms/1000:.2f}秒" if ttt_ms else ""
+            slow_takeoff = rsi_mod < mrsi_min or (ttt_ms is not None and ttt_ms > (750 if is_elite_mode else 850))
+            if slow_takeoff and sc_mrsi >= 38.0 and not is_elite_mode:
+                sc_mrsi = min(sc_mrsi, 34.0)
+            meters.append({
+                "label": "原地起跳快慢效率",
+                "current": f"起跳效率 {rsi_mod:.2f}{ttt_str}",
+                "score": sc_mrsi,
+                "zone": _zone_tag(sc_mrsi),
+                "regular_ref": "普通线 0.45（耗时≤0.85秒）",
+                "elite_ref": "精英线 0.68（耗时≤0.72秒）",
+                "note": "下蹲蓄力拖太久" if slow_takeoff else "起跳节奏干脆",
+            })
+            if rsi_mod < mrsi_min:
+                penalties.append(48.0 + min(38.0, (mrsi_min - rsi_mod) * 150.0))
+                evidence_notes.append(f"原地起跳节奏偏慢（起跳效率 {rsi_mod:.2f}{ttt_str}，低于 {mrsi_min:.2f} 标准线），下蹲到底后转换不够果断")
+            elif ttt_ms is not None and ttt_ms > (750 if is_elite_mode else 850):
+                penalties.append(43.0)
+                evidence_notes.append(f"原地从下蹲到离地耗时 {ttt_ms/1000:.2f} 秒偏长，蹲到底转蹬地不够快")
+
+    # 4) Barbell speed conversion (BCR), Takeoff Power (MCP), High-box hold (Gamma) & 10-Hop Endurance (SDI)
+    if bcr is not None or mcp is not None:
+        if bcr is not None and (sq_rel is None or sq_rel >= 1.50):
+            sc_conv = _ruler_higher(bcr * 100.0, 56.0, 65.0, 76.0)
+            mcp_tail = f" · 起跳爆发火力 {mcp:g}" if mcp else ""
+            meters.append({
+                "label": "慢力气转快爆发比例",
+                "current": f"高翻占深蹲 {round(bcr*100)}%{mcp_tail}",
+                "score": sc_conv,
+                "zone": _zone_tag(sc_conv),
+                "regular_ref": "普通线 56%",
+                "elite_ref": "精英线 65%",
+                "note": "深蹲重但快速翻不起重量" if bcr < bcr_min else "力量向爆发转化顺畅",
+            })
+            if bcr < bcr_min:
+                penalties.append(43.0 + min(32.0, (bcr_min - bcr) * 240.0))
+                evidence_notes.append(
+                    f"高翻重量只占深蹲的 {round(bcr*100)}%（理想应达 {round(bcr_min*100)}% 以上），说明腿部慢力气没能顺畅转化成快速爆发"
+                )
+        elif mcp is not None:
+            sc_mcp = _ruler_higher(mcp, 46.0, 62.0, 76.0)
+            meters.append({
+                "label": "起跳瞬间爆发火力",
+                "current": f"{mcp:g} 瓦/公斤",
+                "score": sc_mcp,
+                "zone": _zone_tag(sc_mcp),
+                "regular_ref": "普通线 46",
+                "elite_ref": "精英线 62",
+                "note": "起跳蹬伸爆发偏弱" if mcp < mcp_min else "起跳爆发功率达标",
+            })
+            if mcp < mcp_min and has_strong_base:
+                penalties.append(45.0 + min(30.0, (mcp_min - mcp) * 1.8))
+                evidence_notes.append(f"虽然力量底子够，但起跳瞬间爆发功率偏低（{mcp:g}，低于 {mcp_min:g} 标准线）")
+
+    if gamma is not None and gamma < gamma_min:
+        penalties.append(44.0 + min(30.0, (gamma_min - gamma) * 210.0))
+        evidence_notes.append(
+            f"跳箱从 30 厘米升到 45 厘米后，反弹表现掉到了原来的 {round(gamma*100)}%（低于 {round(gamma_min*100)}% 保持线），遇到高冲击容易软腿卸力"
+        )
+
+    if sdi is not None:
+        sc_sdi = _ruler_lower(sdi, 12.0, 18.0, 30.0)
+        meters.append({
+            "label": "连跳10次连续耐弹力",
+            "current": f"后半程掉劲 {sdi:g}%",
+            "score": sc_sdi,
+            "zone": _zone_tag(sc_sdi),
+            "regular_ref": "普通线 掉劲≤18%",
+            "elite_ref": "精英线 掉劲≤12%",
+            "note": "跳几下后小腿跟腱迅速泄劲" if sdi > sdi_max else "连续弹跳弹性持久",
+        })
+        if sdi > sdi_max:
+            penalties.append(42.0 + min(36.0, (sdi - sdi_max) * 2.2))
+            evidence_notes.append(
+                f"叉腰连续快跳 10 次时，最后三跳比前几跳弹性衰减了 {sdi:g}%（超过 {sdi_max:g}% 上限），连续起跳后劲不足"
+            )
+
+    if not penalties:
+        severity = 0 if not measurable else 9
+    else:
+        top_p = max(penalties)
+        extra = sum(1 for p in penalties if p >= 42.0) - 1
+        raw_sev = top_p + max(0, extra) * 5.0
+        # Amplify when absolute strength is already strong ("绝对力量较强，但弹性利用率低")
+        if has_strong_base and raw_sev >= 40.0:
+            raw_sev = min(98.0, raw_sev * 1.15 + 4.0)
+        severity = int(round(_clamp(raw_sev, 0.0, 98.0)))
+
+    reached_elite = measurable and severity < 20 and all(m["score"] >= 70.0 for m in meters[:3]) if meters else False
+    level, level_label = _level_from_severity(severity, measurable, reached_elite)
+    is_shortcoming = measurable and severity >= 38
+
+    base_tag = (
+        "底盘力量较强，但快速借力与地面回弹没有充分兑现"
+        if (has_strong_base and is_shortcoming)
+        else ("弹性借力与快速回弹转化偏弱" if is_shortcoming else "下蹲借力与地面快速回弹表现良好")
+    )
+
+    if not measurable:
+        summary = "本次尚未录入停稳起跳、跳箱反弹或瞬间发力指标，补测后即可评估弹性借力效率。"
+    elif is_shortcoming:
+        prefix = "绝对力量底子不错，但存在“有劲使不出”：" if has_strong_base else "弹性与快速反弹偏弱："
+        summary = prefix + evidence_notes[0] + "。"
+    else:
+        summary = "下蹲借力与地面快速回弹衔接顺畅，能把腿部力量干脆地转化为弹跳与启动速度。"
+
+    why_lines = evidence_notes[:3] if evidence_notes else [summary]
+    if is_shortcoming:
+        if has_strong_base:
+            why_lines.append(
+                "通俗来说就像“马力很大的推土机，但轮胎没气、弹簧偏软”：做慢速大重量没问题，但球场上抢篮板二次起跳、急停第一步启动只有零点二秒，动作一慢弹性就漏光了。现在最该练的是快速反弹跳和借力转换，把死力气练活、练脆！"
+            )
+        else:
+            why_lines.append(
+                "通俗来说就像“跳得很高但必须深蹲蓄力半天的大弹簧”：给足时间深蹲能跳出很漂亮的高度，但赛场上抢点二次起跳、急停第一步启动只有零点二秒，一旦脚粘在地上深蹲，快速回弹劲就漏光了。现在最该练的是短触地快速反弹跳和果断借力转换，把起跳节奏练快、练脆！"
+            )
+
+    coaching_tips = [
+        "抓手一（落地像踩烫铁板）：所有跳跃练习反复提醒队员“脚掌一沾地马上弹起来，别蹲在地上喘气”，只要听见落地声音发闷、粘地变慢就立刻停组休息。",
+        "抓手二（每组次数少、组间歇透彻）：练快速弹跳不是练耐力！每组只跳 4 到 6 下最干脆的高质量反弹（连续快跳控制在掉劲前停下），组间歇够 2 分钟。",
+        "抓手三（把慢深蹲改成轻快爆发）：暂时减少大重量慢蹲组数，换成中等偏轻重量的快速半蹲跳和快速高翻，专练“一眨眼把力炸出来”。",
+    ]
+
+    sq_kg = n.get("sq_1rm")
+    pc_kg = n.get("pc_1rm") or n.get("floor_clean_kg")
+    hop_reps = max(4, (d.get("hop10_inflection_k") or 7) - 1) if (sdi and sdi > sdi_max) else 6
+
+    plan = {
+        "focus_title": "补快速反弹与借力弹性专项课表（激活跟腱弹簧与瞬间爆发）",
+        "coach_quote": "你的腿部力气其实够用了，吃亏在起跳太粘、不会借那一下回弹的巧劲。这几周我们少扛大重量死蹲，重点练脚底下像踩弹簧一样一沾地就弹起来，把身上的死劲全都练活！",
+        "retest_goal": f"3 至 4 周后同条件复测：快速下蹲跳比停稳跳多跳 10% 以上，30 厘米跳下触地压进 {dj_ct_max/1000:.2f} 秒以内，0.25 秒发力比例提升到 {rfdi_min:g}% 以上。",
+        "days": [
+            {
+                "day": "周一",
+                "name": "轻中负重快速蹲跳 + 膝上快速高翻",
+                "purpose": "打通“瞬间点火”神经速度，把慢力气转化成零点二秒内的爆发蹬伸",
+                "cue": "快速负重蹲跳 4 组，每组 4 次（用深蹲单次最大重量的 35% 至 45%，每次用最快速度腾空） + 快速高翻 4 组，每组 3 次（用高翻最大重量的 70% 至 75%） · 休息 2 至 3 分钟",
+                "percentages": [35, 45],
+                "auto_kg": _kg_hint(sq_kg, 35, 45),
+            },
+            {
+                "day": "周二",
+                "name": "20至30厘米低箱快速跌落反弹跳",
+                "purpose": "专治落地粘地，强化脚踝与跟腱像皮筋一样瞬间借力回弹",
+                "cue": "4 组，每组 5 次 · 从箱上自然迈下，双脚前脚掌刚一碰地立刻全力向上弹起（目标触地少于 0.20 秒，声音清脆不闷砸） · 休息 2 分钟",
+                "percentages": [],
+                "auto_kg": "",
+            },
+            {
+                "day": "周四",
+                "name": "快速下蹲转换起跳 + 固定杠铃 3 秒极限快拉",
+                "purpose": "缩短下蹲到起跳的转换卡顿，提升一眨眼调动全身力量的速度",
+                "cue": "快速下蹲连贯起跳 4 组，每组 5 次（下蹲到底不许停顿，像压弹簧立刻反弹摸高） + 固定杆极限快拉 4 组，每组全力拉 3 秒（口令：听哨音一瞬间炸出最大力） · 休息 2 分钟",
+                "percentages": [],
+                "auto_kg": "",
+            },
+            {
+                "day": "周五",
+                "name": f"连续低栏架快跳（或叉腰分段快跳每组 {hop_reps} 次）",
+                "purpose": "提升连续弹跳时的脚踝刚度与耐弹能力，防止比赛后半段腿软掉速",
+                "cue": f"4 组，每组连续快跳 {hop_reps} 次 · 全程脚跟不砸地、膝盖不深弯，一旦感觉变慢立刻停下休息 · 组间休息 90 秒 + 负重提踵保持 3 组，每组 30 秒",
+                "percentages": [],
+                "auto_kg": "",
+            },
+        ],
+    }
+
+    return {
+        "key": "elasticity",
+        "title": "弹性与快速反弹",
+        "short_action": "补快速反弹与借力弹性",
+        "measurable": measurable,
+        "is_shortcoming": is_shortcoming,
+        "severity_score": severity,
+        "level": level,
+        "level_label": level_label,
+        "has_strong_base": has_strong_base,
+        "summary": summary,
+        "why_lines": why_lines,
+        "coaching_tips": coaching_tips,
+        "visual": {
+            "chart_type": "elasticity_meters",
+            "base_tag": base_tag,
+            "regular_mark": 38,
+            "elite_mark": 72,
+            "jump_compare": jump_compare,
+            "meters": meters,
+        },
+        "plan": plan,
+    }
+
+
+def _build_combo_plan(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    """Builds a balanced Primary + Secondary combined weekly plan when >=2 shortcomings exist."""
+    d1 = first["plan"]["days"]
+    d2 = second["plan"]["days"]
+    return {
+        "key": "combo",
+        "label": f"主副兼顾：先抓{first['title']} + 兼顾{second['title']}",
+        "focus_title": f"主副兼顾周课表（70% 精力主补{first['title']} + 30% 精力兼顾{second['title']}）",
+        "coach_quote": f"这周我们重点先解决最要紧的“{first['title']}”，同时每次课顺带保留一项“{second['title']}”练习，两边都不耽误，但绝不贪多求累！",
+        "retest_goal": f"优先看【{first['title']}】达标进度（{first['plan']['retest_goal']}），同时跟踪【{second['title']}】稳步改善。",
+        "days": [
+            {**d1[0], "day": "周一（主攻）"},
+            {**d1[1], "day": "周二（主攻）"},
+            {**d2[0], "day": "周四（副补）", "name": f"【兼顾{second['title']}】" + d2[0]["name"]},
+            {**d2[1], "day": "周五（主副衔接）", "name": f"【兼顾{second['title']}】" + d2[1]["name"]},
+        ],
+    }
+
+
+def _build_balanced_plan(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict[str, Any]:
+    tier_name = "精英高水平组" if tier_mode == "elite" else "普通训练组"
+    sq_kg = n.get("sq_1rm")
+    pc_kg = n.get("pc_1rm") or n.get("floor_clean_kg")
+    dl_kg = n.get("dl_1rm")
+    return {
+        "focus_title": f"三大能力均衡保持与稳步进阶课表（当前已达{tier_name}标准）",
+        "coach_quote": "你目前左右腿均衡度、底盘力量和快速弹跳都没有明显短板，按常规节奏稳步推进、注意睡好恢复就行！",
+        "retest_goal": "每 2 至 4 周用相同动作复测一次，确认力量稳步增长、左右腿差距继续保持在安全区内。",
+        "days": [
+            {
+                "day": "周一",
+                "name": "杠铃后深蹲 + 膝上高翻（力量与爆发综合维持）",
+                "purpose": "同步巩固下肢底盘力量与全身爆发协调传力",
+                "cue": "深蹲 4 组，每组 5 次（单次最大重量的 80% 至 83%） + 高翻 4 组，每组 3 次（最大重量的 75%） · 组间休息 3 分钟",
+                "percentages": [80, 83],
+                "auto_kg": _kg_hint(sq_kg, 80, 83),
+            },
+            {
+                "day": "周二",
+                "name": "30厘米跳箱快速反弹跳",
+                "purpose": "维持脚踝与跟腱的快速反弹敏锐度",
+                "cue": "4 组，每组 5 次 · 触地少于 0.20 秒干脆弹起，落地稳健不偏载 · 休息 2 分钟",
+                "percentages": [],
+                "auto_kg": _kg_hint(pc_kg, 75),
+            },
+            {
+                "day": "周四",
+                "name": "六角杠硬拉 + 单腿分腿蹲对称巩固",
+                "purpose": "维持后链蹬伸推力与左右单腿对称控制",
+                "cue": "硬拉 4 组，每组 4 次（单次最大重量的 82%） + 分腿蹲 3 组，每侧 6 次（两侧同重同数） · 休息 2 分钟",
+                "percentages": [82],
+                "auto_kg": _kg_hint(dl_kg, 82),
+            },
+            {
+                "day": "周五",
+                "name": "连续跨栏快跳与单脚落地稳控",
+                "purpose": "保持连续起跳弹性耐力与高冲击落地稳定性",
+                "cue": "连续低栏快跳 3 组，每组 6 次 + 单脚跨步跳落地稳停 3 组，每侧 4 次 · 休息 2 分钟",
+                "percentages": [],
+                "auto_kg": "",
+            },
+        ],
+    }
+
+
+def _evaluate_tier_bundle(diag: dict[str, Any], tier_mode: str) -> dict[str, Any]:
     d = diag["derived"]
-    f = diag["standards"]
     n = diag["normalized_input"]
-    guide = []
-    hold = status == "hold"
-    def section(title, *lines):
-        lines = [line for line in lines if line]
-        if lines:
-            guide.append([title, lines])
+    tier_name = "精英高水平组" if tier_mode == "elite" else "普通训练组"
 
-    height, time = d["cmj_h_cm"], d["cmj_ttt_ms"]
-    gap, stable = d["cmj_asym_ecc"], d["tts_30_ms"]
-    previous = next((r for r in reversed(history) if
-        all(r.get(k) == n.get(k) for k in ("cmj_protocol", "cmj_height_method"))
-        and r.get("cmj_h_cm") is not None and r.get("cmj_ttt_ms") is not None), None)
-    if hold:
-        priority = "先把原课表里的大重量和连续冲击项目划掉。先看队员怎样刹住、能否站稳，再谈跳得够不够高。"
-    elif any(r.get("sets_before_adjustment") for r in plan["final_weekly_plan"]):
-        priority = "本周先减量。下方动作表写的就是调整后的组数，不要再减一次，也不要把少做的组数挪到第二天补齐。"
-    elif any(not r["sets"] for r in plan["final_weekly_plan"]):
-        priority = "先看本周动作表里的暂停项。缺了一项测试，只能说明证据不够，不能据此说队员这项能力差。"
+    mods = {
+        "asymmetry": _eval_asymmetry(d, n, tier_mode),
+        "strength": _eval_strength(d, n, tier_mode),
+        "elasticity": _eval_elasticity(d, n, tier_mode),
+    }
+
+    shortcomings = [mods[k] for k in CAPABILITY_ORDER if mods[k]["is_shortcoming"]]
+    # Sort strictly by severity_score descending; tie-break by safety/foundation order: asymmetry -> strength -> elasticity
+    tie_order = {"asymmetry": 0, "strength": 1, "elasticity": 2}
+    shortcomings.sort(key=lambda item: (-item["severity_score"], tie_order[item["key"]]))
+
+    for idx, item in enumerate(shortcomings, start=1):
+        item["priority_rank"] = idx
+    for k in CAPABILITY_ORDER:
+        if not mods[k]["is_shortcoming"]:
+            mods[k]["priority_rank"] = None
+
+    shortcoming_keys = [s["key"] for s in shortcomings]
+    primary_key = shortcoming_keys[0] if shortcoming_keys else "balanced"
+
+    # Build selectable focus options for the coach
+    choices: list[dict[str, Any]] = []
+    for idx, sc in enumerate(shortcomings, start=1):
+        badge = "系统推荐首选（最薄弱项）" if idx == 1 else f"第 {idx} 顺位可选短板"
+        choices.append({
+            "choice_id": sc["key"],
+            "rank": idx,
+            "recommended": idx == 1,
+            "badge": badge,
+            "button_label": f"{'★ 优先补：' if idx == 1 else f'顺位 {idx}：'}{sc['short_action']}",
+            "title": sc["title"],
+            "severity_score": sc["severity_score"],
+            "level_label": sc["level_label"],
+            "reason_short": sc["summary"],
+            "plan": sc["plan"],
+            "why_lines": sc["why_lines"],
+            "coaching_tips": sc["coaching_tips"],
+        })
+
+    if len(shortcomings) >= 2:
+        combo = _build_combo_plan(shortcomings[0], shortcomings[1])
+        choices.append({
+            "choice_id": "combo",
+            "rank": len(shortcomings) + 1,
+            "recommended": False,
+            "badge": "双项折中兼顾模式",
+            "button_label": f"主副兼顾：{shortcomings[0]['short_action']} + {shortcomings[1]['short_action']}",
+            "title": f"{shortcomings[0]['title']} + {shortcomings[1]['title']}",
+            "severity_score": shortcomings[0]["severity_score"],
+            "level_label": "主攻第 1 项 · 辅补第 2 项",
+            "reason_short": f"以最急需的【{shortcomings[0]['title']}】占七成训练量，同时保留三成训练量兼顾【{shortcomings[1]['title']}】。",
+            "plan": combo,
+            "why_lines": [shortcomings[0]["summary"], shortcomings[1]["summary"]],
+            "coaching_tips": shortcomings[0]["coaching_tips"][:2] + shortcomings[1]["coaching_tips"][:1],
+        })
+
+    if not choices:
+        bal_plan = _build_balanced_plan(d, n, tier_mode)
+        choices.append({
+            "choice_id": "balanced",
+            "rank": 1,
+            "recommended": True,
+            "badge": f"三大维度均已达{tier_name}标准",
+            "button_label": "全面达标：常规均衡进阶计划",
+            "title": "三大能力均衡保持",
+            "severity_score": 0,
+            "level_label": f"已达{tier_name}要求",
+            "reason_short": (
+                "按普通训练组标准，该队员左右均衡度、绝对力量与快速弹性均已过关；如需更高要求，可在上方切换至“精英高水平组”查看拔高短板。"
+                if tier_mode == "regular"
+                else "按精英高水平组标准，该队员左右均衡度、绝对力量与快速弹性全部达标，保持当前训练配比并监控疲劳即可。"
+            ),
+            "plan": bal_plan,
+            "why_lines": [mods[k]["summary"] for k in CAPABILITY_ORDER],
+            "coaching_tips": [
+                "继续保持每周单双腿动作均衡搭配，不盲目暴增单周跳跃总量。",
+                "大重量训练注意动作幅度完整，跳跃训练保持清脆短触地。",
+                "每 2 至 4 周用相同条件复测一次，跟踪纵向变化。",
+            ],
+        })
+
+    if len(shortcomings) == 0:
+        headline = f"按{tier_name}标准：三大核心能力均达标"
+        priority_advice = (
+            f"在{tier_name}区间下未检出明显短板，可按均衡课表稳步推进。"
+            + ("若该队员为主力拔尖对象，可点击右上角切换到【精英高水平组】查看更高标准下的提升点。" if tier_mode == "regular" else "")
+        )
+    elif len(shortcomings) == 1:
+        s0 = shortcomings[0]
+        headline = f"检出 1 项短板：建议重点{s0['short_action']}"
+        priority_advice = f"对照{tier_name}关键指标，当前唯一明显短板是【{s0['title']}】（{s0['level_label']}），其余能力表现正常，建议本周期集中解决该短板。"
     else:
-        priority = "课前先问最近睡眠、上一堂课有多累、今天有没有不舒服，再对照下面的测试表现安排本次训练。"
-    section("这堂课先抓什么", priority, *reasons[2:])
-    if height is not None or time is not None:
-        comparison = "还没有可对照的完整记录。这次先记下来，不凭一次成绩判断进步或退步。"
-        if previous and height is not None and time is not None:
-            change = height-previous["cmj_h_cm"]
-            delay = time-previous["cmj_ttt_ms"]
-            h = "跳高持平" if abs(change)<.05 else f"跳高{'增加' if change>0 else '减少'}了 {abs(change):.1f} 厘米"
-            t = "起跳用时相同" if abs(delay)<.5 else f"起跳{'多用' if delay>0 else '少用'}了 {abs(delay)/1000:.3f} 秒"
-            comparison = f"和 {previous['test_date']} 的上次记录相比，{h}，{t}。"
-            comparison += ("成绩保住了，但准备时间变长。看一看是不是蹲得更深，或蹲到底后停了一下。" if delay>0 and change>=0
-                else "虽然离地更快，但跳低了。先看动作是否做完整，别只催他快。" if delay<0 and change<0
-                else "跳得更低，准备也更久。先问近期训练量和恢复情况，再按相同条件复测。" if delay>0 and change<0
-                else "下次继续对照这两个数，看变化能不能重复出现。")
-            if n.get("cmj_height_method") in (None,"unspecified"):
-                comparison += "记录未标明测高方法，请先确认两次用的是同一种方法。"
-        section("跳得高，起跳就一定快吗",
-                f"这次跳高 {height:g} 厘米，反映最后把身体送上去多高。" if height is not None else "",
-                f"从开始下蹲到双脚离地用了 {time/1000:.3f} 秒。这段时间包括下蹲、刹住和蹬地，不是身体在空中停留的时间。" if time is not None else "",
-                comparison)
-    if gap is not None:
-        more, less = ("左","右") if gap>0 else ("右","左")
-        side = f"这次两腿相差 {abs(gap):g}%，{more}腿承担得更多，{less}腿贡献较少。" if gap else "这次下蹲制动时两侧贡献相同。"
-        section("下蹲时，哪条腿承担得更多",
-                "想象队员从站立开始下蹲。到最低点之前，两腿要先把下落的身体刹住。这里看的是这一小段里两条腿各出了多少力。"+side,
-                f"回看正面录像，留意腰带扣有没有向{more}边移，{less}脚有没有提前抬跟。先核对两脚是不是各踩一块板、站距是否一致。差值不能直接当作两腿肌力差。" if gap else "这一段对称，不代表蹬地和落地也完全一致。",
-                "复测时看差距有没有缩小，也看每次是否总往同一边偏。若每次方向都不同，先检查脚位和动作是否一致。")
-    if stable is not None:
-        section("落地后能不能及时站稳",
-                f"这次从 30 厘米高处落地，脚碰地后用了 {stable/1000:.2f} 秒才站稳。这和跳深时脚接触地面多久是两件事。",
-                "回看落地后第一步，先看脚有没有挪，再看身体是否左右晃、是否又蹲了一次才稳住。把观察到的动作记下来，别只记录一个时间。",
-                "下一次保持相同落差、鞋和站位。既看站稳时间，也看有没有通过迈步、换脚或扶物来找平衡。")
-    sj=d.get("sj_h_cm")
-    if sj and height:
-        section("下蹲这一下，有没有帮上忙",
-                f"先蹲好、停稳再跳是 {sj:g} 厘米，站着快速下蹲再跳是 {height:g} 厘米。两种跳法相差 {abs(height-sj):.1f} 厘米。",
-                "两次都要叉腰，第二次才允许快速下蹲。如果静蹲跳偷偷又蹲了一下，两次成绩就不好比。" if n.get("cmj_protocol")=="akimbo" else "起跳姿势和摆臂方式不同会影响结果，先统一动作再比较。",
-                "快速下蹲后高度提高较多，也可能是停稳起跳做得不好。先复核静蹲动作，再决定是否需要补基础力量。")
-    if d.get("imtp_rel") is not None:
-        section("有多大劲，和能不能马上用出来",
-                "最大拉力来自估算。不能把它当作力台实测成绩，也不要照它给队员加重量。" if d["imtp_is_proxy"] else
-                f"固定住杠铃向上用力拉，测得的峰值力约为体重的 {d['imtp_rel']:.2f} 倍。它描述用力上限，不能直接换成深蹲重量。",
-                f"开始用力后的四分之一秒，已用出这次峰值的 {d['eta_250']:g}%。短时间发力要看这个过程，不能只看最后拉到多大。" if d.get("eta_250") is not None and not d["imtp_is_proxy"] else "要判断能不能快速用出力量，还需要同次测试的早期拉力记录。")
-    section("下次复测怎么判断",retest,
-            "沿用相同热身、脚位、摆臂方式和测高方法。记录每次有效动作，比较平均表现，别只挑最高的一跳。",
-            "如果跳得更高，但偏向一侧更明显，或者落地更久才站稳，先复核动作，不急着增加难度。")
-    words = "今天先不抢高度和重量。我们先把刚才的动作看清楚，等复核完再决定什么时候恢复。" if hold else (
-        "今天先按调整后的量做，不补组。下次我们一起看，能不能用更短的时间跳到原来的高度。" if f["monitoring"]["flag"]=="YELLOW"
-        else "今天先把已经确认的动作做好。每次站在同一个位置，落地后稳住，让我看清楚两边怎么用力。")
-    section("可以直接这样跟队员说", "“"+words+"”")
-    return guide
+        names_ranked = " → ".join(f"第{i}优先【{s['title']}】" for i, s in enumerate(shortcomings, start=1))
+        headline = f"检出 {len(shortcomings)} 项短板：建议首选{shortcomings[0]['short_action']}"
+        priority_advice = (
+            f"对照{tier_name}标准共发现 {len(shortcomings)} 项短板。按薄弱严重程度排序为：{names_ranked}。"
+            f"系统建议先集中补最薄弱的【{shortcomings[0]['title']}】，同时已将各项补强方案全部列出，教练可在下方点击自由切换本周到底先补哪一项。"
+        )
+
+    return {
+        "tier_mode": tier_mode,
+        "tier_label": tier_name,
+        "primary_status": primary_key,
+        "shortcoming_keys": shortcoming_keys,
+        "shortcoming_count": len(shortcomings),
+        "headline": headline,
+        "priority_advice": priority_advice,
+        "default_choice_id": choices[0]["choice_id"],
+        "dimensions": [mods[k] for k in CAPABILITY_ORDER],
+        "choices": choices,
+    }
 
 
-def coach_brief(diag, plan, history=()):
-    status = coach_status(diag, plan)
+def coach_squad_tags(diag: dict[str, Any]) -> dict[str, Any]:
+    """Compact summary attached to every squad roster row for instant multi-tier filtering."""
     if not diag["dirty_data_gate"]["passed"]:
-        return dict(status=status, headline="先核对记录，暂不排课", action="请核对测试数值和单位。",
-                    reasons=["这次数据没有通过检查。"], retest="更正或补测后重新录入。", week=[], facts=[])
-    d, f = diag["derived"], diag["standards"]
-    gate, monitor = diag["gates"]["safety_mahalanobis"], f["monitoring"]
-    if status != "hold" and not any(d.get(k) is not None for k in (
-            "cmj_h_cm", "rsi_mod", "cmj_pf_bw", "sj_h_cm", "sq_rel", "dl_rel", "pc_rel", "imtp_rel",
-            "sdi_10_pct", "dj30_rsi_ft", "dj45_rsi_ft", "ila_rsi_pct", "tts_30_ms")):
-        return dict(status="review", headline="测试记录不足，先补测", action="先核对录入项目，暂不按模板安排训练。",
-                    reasons=["缺少可用于安排本周训练的力量、跳跃或落地表现。"],
-                    retest="按原测试方法补充本次实测值后再查看。", week=[], facts=[])
-    rows = plan["final_weekly_plan"]
-    flag, diff = monitor["flag"], d["cmj_asym_ecc"]
-    reasons = [next((value for key, value in _SAFETY.items() if r.startswith(key)),
-                    "落地或左右腿表现需要复核。") for r in gate["reasons"]]
-    if flag in ("YELLOW", "ORANGE", "RED", "REVIEW"):
-        acute = monitor["acute_drop_pct"]
-        if flag in ("RED", "REVIEW") and acute is not None and acute > 10:
-            reasons.append(f"综合跳高和起跳用时，这次表现比上一次下降了 {acute:g}%。")
-        else:
-            prefix = "连续两次" if flag in ("YELLOW", "ORANGE") else "本次"
-            reasons.append(f"综合跳高和起跳用时，{prefix}低于个人基准，本次低了 {monitor['drop_pct']:g}%。")
-    if f["screen"] == "复核":
-        reasons.append("下蹲时两条腿用力有差别，先核对站位和两块力台的零点。")
-    if monitor["asym_alert"]:
-        reasons.append("左右腿用力差比个人基准明显增大。")
-    if f["signal"] == "白组":
-        reasons.append("综合跳高和起跳用时，表现低于该位置的训练参考。")
-    missing = _missing(d, f)
-    if gate["warning"] and not reasons:
-        reasons.append("落地站稳或左右腿表现需要再确认。")
-    if missing:
-        reasons.append("还缺" + "、".join(missing) + "。")
-    if status == "hold":
-        headline, action = "暂缓大重量和强冲击训练", "先停下原计划中的大重量、快速发力和跳跃练习，交由教练与专业人员复核。"
-        retest = "今天先安排专业评估，确认可以复测后，再按相同动作和条件测试。"
-        if flag != "RED" and f["screen"] == "限制":
-            retest = "48 小时内请专业人员复核。确认可以复测后，再按相同站位检查左右腿用力。"
-    else:
-        retest = "下次队测沿用相同动作、设备和测量方法，和自己的记录比较。"
-        if status == "review":
-            retest = "恢复原训练量或增加冲击前，按相同动作和条件复测。"
-        if flag == "YELLOW":
-            retest = "48 小时内按相同条件复测跳高和起跳用时，再决定是否恢复原量。"
-        elif flag == "ORANGE":
-            retest = "本轮训练周期先复核状态，恢复反弹跳之前再测一次。"
-        scaled = [row for row in rows if "sets_before_adjustment" in row]
-        held = [row for row in rows if row["sets"] == 0]
-        replaced = any(row["exercise"] == "低冲击制动控制" for row in rows)
-        if scaled:
-            old = sum(row["sets_before_adjustment"] for row in scaled)
-            new = sum(row["sets"] for row in scaled)
-            headline = "本周减少训练组数" if new < old else "本周训练量需确认"
-            action = f"本周受调整的主项合计从 {old} 组改为 {new} 组。下表已算好，无需再次调整。"
-            if monitor["baseline"] is None:
-                reasons.append("根据近期多项测试的变化，建议课前再核对状态。")
-        elif diag["readiness"]["volume_coeff"] != 1:
-            headline, action = "先确认本周训练量", "建议的组数调整尚未应用，请和体能教练确认后再执行。"
-        elif replaced:
-            headline, action = "把跳跃改为低冲击练习", "用分腿蹲停顿练习替代跳跃，重点练习下蹲时稳稳刹住身体。"
-        elif held:
-            headline = "先补测，再安排" + "和".join(_plain_slot(r)["name"] for r in held)
-            action = "标记为暂停的项目先不做，其余项目按表复核。"
-        elif status == "review":
-            headline, action = "课前先复核", "先核对本次表现和身体感受，确认后再按下表训练。"
-        else:
-            headline, action = "按本周计划训练", "已测项目未触发限制，按下表执行，课前照常询问身体感受。"
-        if held:
-            reasons.append("跳跃测试或落地复核还不完整，暂不安排" + "、".join(_plain_slot(r)["name"] for r in held) + "。")
-        if replaced:
-            reasons.append("根据本次起跳和下蹲表现，先练控制，再提高速度。")
-        if d["imtp_is_proxy"]:
-            reasons.append("最大拉力来自估算，安排加重前先补测。")
-        if f["phase"]["quadrant"] in _PHASE and f["today"] in ("GOLD", "PURPLE"):
-            reasons.append(_PHASE[f["phase"]["quadrant"]])
-    if not reasons:
-        reasons.append("现有测试未提示需要减量。" if status == "usual" else "请对照专业分析复核本次训练安排。")
-    facts = []
-    for label, value, unit in (("跳了多高", d["cmj_h_cm"], "厘米"),
-                               ("起跳用了多久", d["cmj_ttt_ms"], "毫秒"),
-                               ("落地多久站稳", d["tts_30_ms"], "毫秒")):
-        if value is not None:
-            facts.append([label, f"{value:g} {unit}"])
-    if diff is not None:
-        side = "左侧较大" if diff > 0 else "右侧较大" if diff < 0 else "两侧相同"
-        facts.append(["下蹲时左右用力差", f"{abs(diff):g}% · {side}"])
-    return dict(status=status, headline=headline, action=action, reasons=reasons, retest=retest,
-                week=[] if status == "hold" else [_plain_slot(row) for row in rows], facts=facts,
-                guide=explain(diag, history, status, reasons, retest, plan))
+        return {
+            "coach_status": "hold",
+            "regular": {"primary": "hold", "keys": [], "count": 0, "badge": "数据待核对"},
+            "elite": {"primary": "hold", "keys": [], "count": 0, "badge": "数据待核对"},
+        }
+    d = diag["derived"]
+    has_any = any(d.get(k) is not None for k in (
+        "cmj_h_cm", "rsi_mod", "cmj_pf_bw", "sj_h_cm", "sq_rel", "dl_rel", "pc_rel", "imtp_rel",
+        "sdi_10_pct", "dj30_rsi_ft", "dj45_rsi_ft", "ila_rsi_pct", "tts_30_ms", "cmj_asym_ecc", "hop10_asym_pct"
+    ))
+    if not has_any:
+        return {
+            "coach_status": "hold",
+            "regular": {"primary": "hold", "keys": [], "count": 0, "badge": "待补测试"},
+            "elite": {"primary": "hold", "keys": [], "count": 0, "badge": "待补测试"},
+        }
+
+    badge_map = {
+        "asymmetry": "左右不均衡",
+        "strength": "绝对力量弱",
+        "elasticity": "弹性利用低",
+        "balanced": "全面达标",
+    }
+    reg = _evaluate_tier_bundle(diag, "regular")
+    eli = _evaluate_tier_bundle(diag, "elite")
+
+    def _pack(bundle: dict[str, Any]) -> dict[str, Any]:
+        p = bundle["primary_status"]
+        cnt = bundle["shortcoming_count"]
+        b = badge_map.get(p, "全面达标")
+        if cnt >= 2:
+            b = f"首选{b} · {cnt}项短板"
+        return {"primary": p, "keys": bundle["shortcoming_keys"], "count": cnt, "badge": b}
+
+    return {
+        "coach_status": reg["primary_status"],
+        "regular": _pack(reg),
+        "elite": _pack(eli),
+    }
+
+
+def coach_status(diag: dict[str, Any], plan: dict[str, Any] | None = None) -> str:
+    return coach_squad_tags(diag)["coach_status"]
+
+
+def coach_brief(diag: dict[str, Any], plan: dict[str, Any] | None = None, history: Any = ()) -> dict[str, Any]:
+    d = diag["derived"]
+    if not diag["dirty_data_gate"]["passed"]:
+        return {
+            "valid": False,
+            "status": "hold",
+            "default_tier": "regular",
+            "headline": "测试数值或单位有冲突，请先核对重测",
+            "action": "本次录入的数值超出了正常人体动作范围（例如停稳跳比下蹲跳还高、或落地未站稳），系统已暂停生成训练建议，请回看测试动作后重新录入。",
+            "facts": [["当前体重", f"{d['bw_kg']:g} 公斤"]],
+            "tiers": {},
+        }
+
+    has_any = any(d.get(k) is not None for k in (
+        "cmj_h_cm", "rsi_mod", "cmj_pf_bw", "sj_h_cm", "sq_rel", "dl_rel", "pc_rel", "imtp_rel",
+        "sdi_10_pct", "dj30_rsi_ft", "dj45_rsi_ft", "ila_rsi_pct", "tts_30_ms", "cmj_asym_ecc", "hop10_asym_pct"
+    ))
+    if not has_any:
+        return {
+            "valid": False,
+            "status": "hold",
+            "default_tier": "regular",
+            "headline": "测试记录不足，请先补测力量或跳跃项目",
+            "action": "目前只录入了体重，还没有可用于分析短板的力量、单脚跳或双脚跳成绩。请至少补充一项实测结果后再生成训练安排。",
+            "facts": [["当前体重", f"{d['bw_kg']:g} 公斤"]],
+            "tiers": {},
+        }
+
+    reg_bundle = _evaluate_tier_bundle(diag, "regular")
+    eli_bundle = _evaluate_tier_bundle(diag, "elite")
+
+    # Plain-language quick overview facts strip
+    n = diag["normalized_input"]
+    facts: list[list[str]] = [["体重", f"{d['bw_kg']:g} 公斤"]]
+    if d.get("cmj_h_cm") is not None:
+        facts.append(["原地快速下蹲跳", f"{d['cmj_h_cm']:g} 厘米"])
+    if d.get("sj_h_cm") is not None:
+        facts.append(["蹲好停稳起跳", f"{d['sj_h_cm']:g} 厘米"])
+    if n.get("sq_1rm") is not None and d.get("sq_rel") is not None:
+        facts.append(["深蹲最大重量", f"{n['sq_1rm']:g} 公斤（{d['sq_rel']:.2f}倍体重）"])
+    if n.get("pc_1rm") is not None and d.get("pc_rel") is not None:
+        facts.append(["高翻最大重量", f"{n['pc_1rm']:g} 公斤（{d['pc_rel']:.2f}倍体重）"])
+    if not d.get("imtp_is_proxy") and d.get("imtp_rel") is not None:
+        facts.append(["全力上拉峰值", f"{d['imtp_rel']:.2f} 倍体重"])
+    if d.get("ila_rsi_pct") is not None:
+        facts.append(["单脚跳左右差距", f"{d['ila_rsi_pct']:g}%（{reg_bundle['dimensions'][0]['weak_leg']}偏弱）"])
+    elif d.get("cmj_asym_ecc") is not None:
+        side = "右侧出力少" if d["cmj_asym_ecc"] > 0 else ("左侧出力少" if d["cmj_asym_ecc"] < 0 else "两侧相同")
+        facts.append(["下蹲刹住左右差", f"{abs(d['cmj_asym_ecc']):g}% · {side}"])
+    if d.get("dj30_rsi_ft") is not None:
+        ct_part = f"（触地 {d['dj30_ct_ms']/1000:.2f}秒）" if d.get("dj30_ct_ms") else ""
+        facts.append(["30厘米跳下反弹", f"{d['dj30_rsi_ft']:.2f}{ct_part}"])
+
+    return {
+        "valid": True,
+        "status": reg_bundle["primary_status"],
+        "default_tier": "regular",
+        "headline": reg_bundle["headline"],
+        "action": reg_bundle["priority_advice"],
+        "facts": facts,
+        "tiers": {
+            "regular": reg_bundle,
+            "elite": eli_bundle,
+        },
+    }

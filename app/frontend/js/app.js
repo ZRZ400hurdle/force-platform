@@ -15,13 +15,15 @@
 
   const state = {
     role: "coach",
+    coachTier: "regular",
+    coachChoices: {},
     coachFilter: "all",
     loading: 0,
     simulation: 0,
     activeTab: "charts",
     meta: null,
     squad: null,
-    activeAthleteId: "ATH_A",
+    activeAthleteId: "ATH_XIONG",
     normOverride: null,
     analysis: null,       // Full response from /api/v1/athletes/<id>/analysis
     liveDiag: null,       // Current diagnosis (either measured or sandbox-overridden)
@@ -361,6 +363,24 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     $("standards-rows").innerHTML = f.rows.filter(r => !$("only-measured").checked || r.value != null).map(r =>
       `<tr class="${r.value == null ? "missing" : "measured"}"><td>${esc(r.label)} ${esc(r.unit)}</td>
        <td>${fmt(r.value, 4)}</td><td>${esc(r.reference)}</td><td>${esc(r.result)}</td><td>${esc(r.source)}</td></tr>`).join("");
+
+    const tb = f.tier_benchmarks || [];
+    const onlyMeasTiers = $("only-measured-tiers")?.checked;
+    if ($("tier-benchmarks-tbody")) {
+      const pillCls = (g) => g === "elite" ? "is-elite" : g === "regular" ? "is-regular" : g === "severe" ? "is-severe" : g === "unmeasured" ? "" : "is-below";
+      $("tier-benchmarks-tbody").innerHTML = tb
+        .filter((r) => !onlyMeasTiers || r.value != null)
+        .map((r) => `
+          <tr class="${r.value == null ? "missing" : "measured"}">
+            <td><span style="font-size:12px;font-weight:600;color:var(--ink-secondary);">${esc(r.domain_label)}</span></td>
+            <td><b>${esc(r.label)}</b></td>
+            <td style="color:var(--ink-secondary);">${esc(r.plain_label)}</td>
+            <td class="mono">${r.value == null ? "—" : `${fmt(r.value, 2)} ${esc(r.unit)}`}</td>
+            <td class="mono">${esc(r.regular_range)}</td>
+            <td class="mono">${esc(r.elite_range)}</td>
+            <td><span class="tier-pill ${pillCls(r.grade)}">${esc(r.grade_label)}</span></td>
+          </tr>`).join("");
+    }
   }
 
   function renderAllViews() {
@@ -376,6 +396,10 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
 
   function renderVisibleCharts() {
     if (!state.liveDiag || !state.analysis) return;
+    if (state.role === "coach") {
+      drawCoachCanvases();
+      return;
+    }
     if (state.role !== "lab") return;
 
     if (state.activeTab === "charts") {
@@ -419,9 +443,33 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   }
 
   // =========================================================================
-  // Render: Head Coach Brief View (主教练极简作战屏)
+  // Render: Reshaped Three-Shortcoming Visual & Selectable Coach Dashboard
   // =========================================================================
-  const coachLabels = { hold: "暂缓高负荷", review: "调整或复核", usual: "按计划" };
+  function athleteTierInfo(row) {
+    const tags = row.coach_tags;
+    if (tags && tags[state.coachTier]) return tags[state.coachTier];
+    const st = row.coach_status || "balanced";
+    const fallbackMap = {
+      asymmetry: "左右不均衡",
+      strength: "绝对力量弱",
+      elasticity: "弹性利用低",
+      balanced: "全面达标",
+      hold: "待核对",
+    };
+    return {
+      primary: st,
+      keys: st === "balanced" || st === "hold" ? [] : [st],
+      count: st === "balanced" || st === "hold" ? 0 : 1,
+      badge: fallbackMap[st] || "全面达标",
+    };
+  }
+
+  function matchesCoachFilter(row, filterKey) {
+    if (filterKey === "all") return true;
+    const info = athleteTierInfo(row);
+    if (filterKey === "balanced") return info.primary === "balanced";
+    return (info.keys || []).includes(filterKey) || info.primary === filterKey;
+  }
 
   function coachMessage(message) {
     $("coach-detail").classList.toggle("hidden", !!message);
@@ -433,19 +481,34 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     if (!state.squad) return [];
     const all = state.squad.roster;
     const term = $("coach-search").value.trim().toLowerCase();
+
+    document.querySelectorAll(".coach-tier-btn").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.coachTier === state.coachTier));
+    });
+
     document.querySelectorAll(".coach-filters button").forEach((button) => {
       const key = button.dataset.filter;
       button.setAttribute("aria-pressed", String(key === state.coachFilter));
-      $("count-" + key).textContent = key === "all" ? all.length : all.filter(r => r.coach_status === key).length;
+      const cntEl = $("count-" + key);
+      if (cntEl) {
+        cntEl.textContent = key === "all" ? all.length : all.filter((r) => matchesCoachFilter(r, key)).length;
+      }
     });
-    const rows = all.filter(({ athlete: a, coach_status: status }) =>
-      (state.coachFilter === "all" || status === state.coachFilter) &&
-      [a.name, a.jersey, a.id].some(str => String(str || "").toLowerCase().includes(term)));
-    $("coach-roster").innerHTML = rows.map(({ athlete: a, coach_status: status, test_date: date }) =>
-      `<button data-coach-ath="${esc(a.id)}" data-status="${esc(status)}" aria-pressed="${a.id === state.activeAthleteId}">
-         <span><strong>${esc(a.name)}</strong><small>${esc(a.jersey || a.id)} · ${esc(date)}</small></span>
-         <span class="coach-badge">${esc(coachLabels[status])}</span>
-       </button>`).join("");
+
+    const rows = all.filter((row) => {
+      const a = row.athlete;
+      return matchesCoachFilter(row, state.coachFilter) &&
+        [a.name, a.jersey, a.id].some((str) => String(str || "").toLowerCase().includes(term));
+    });
+
+    $("coach-roster").innerHTML = rows.map((row) => {
+      const a = row.athlete;
+      const info = athleteTierInfo(row);
+      return `<button type="button" data-coach-ath="${esc(a.id)}" data-status="${esc(info.primary)}" aria-pressed="${a.id === state.activeAthleteId}">
+        <span><strong>${esc(a.name)}</strong><small>${esc(a.jersey || a.id)} · ${esc(row.test_date)}</small></span>
+        <span class="coach-badge">${esc(info.badge)}</span>
+      </button>`;
+    }).join("");
     return rows;
   }
 
@@ -453,11 +516,55 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     state.coachFilter = key;
     const rows = renderCoachSquad();
     if (!rows.length) {
-      coachMessage("没有匹配的运动员，试试清空搜索或选择全部队员。");
-    } else if (!rows.some(row => row.athlete.id === state.activeAthleteId) || !state.analysis) {
+      coachMessage("当前筛选下没有匹配的运动员，可切换上方其他短板标签或清空搜索。");
+    } else if (!rows.some((row) => row.athlete.id === state.activeAthleteId) || !state.analysis) {
       loadAthlete(rows[0].athlete.id);
     } else {
       renderCoachSelectedDetail();
+    }
+  }
+
+  function activeCoachBundle() {
+    const brief = state.analysis?.coach_brief;
+    if (!brief || !brief.valid || !brief.tiers) return null;
+    return brief.tiers[state.coachTier] || brief.tiers.regular || null;
+  }
+
+  function activeCoachChoice(bundle) {
+    if (!bundle) return null;
+    const memKey = `${state.activeAthleteId}::${state.coachTier}`;
+    const savedId = state.coachChoices[memKey];
+    return bundle.choices.find((c) => c.choice_id === savedId) || bundle.choices[0] || null;
+  }
+
+  function selectCoachChoice(choiceId) {
+    const memKey = `${state.activeAthleteId}::${state.coachTier}`;
+    state.coachChoices[memKey] = choiceId;
+    renderCoachSelectedDetail();
+  }
+
+  function drawCoachCanvases() {
+    if (state.role !== "coach" || $("coach-detail").classList.contains("hidden")) return;
+    const bundle = activeCoachBundle();
+    if (!bundle) return;
+    const byKey = Object.fromEntries(bundle.dimensions.map((d) => [d.key, d]));
+    if (byKey.asymmetry) {
+      Charts.drawCoachAsymmetryChart("chart-coach-asym", {
+        visual: byKey.asymmetry.visual,
+        tierMode: state.coachTier,
+      });
+    }
+    if (byKey.strength) {
+      Charts.drawCoachStrengthChart("chart-coach-str", {
+        visual: byKey.strength.visual,
+        tierMode: state.coachTier,
+      });
+    }
+    if (byKey.elasticity) {
+      Charts.drawCoachElasticityChart("chart-coach-elas", {
+        visual: byKey.elasticity.visual,
+        tierMode: state.coachTier,
+      });
     }
   }
 
@@ -465,37 +572,143 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     if (!state.analysis || state.role !== "coach" || state.normOverride) return;
     const { athlete: a, coach_brief: brief, test_date: date } = state.analysis;
     if (!$("coach-roster").querySelector('[aria-pressed="true"]')) {
-      coachMessage("没有匹配的运动员，试试清空搜索或选择全部队员。");
+      coachMessage("当前筛选下没有匹配的运动员，可点击“全部队员”查看全队。");
       return;
     }
-    if (!brief) return coachMessage("此服务版本过旧，请通过文件夹中的快捷方式重新打开。");
+    if (!brief) {
+      coachMessage("此服务版本过旧，请重启工作台后再试。");
+      return;
+    }
     coachMessage("");
-    $("coach-detail").dataset.status = brief.status;
     $("coach-name").textContent = [a.name, a.jersey].filter(Boolean).join("  ");
     const dt = new Date();
     const today = new Date(dt - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-    $("coach-meta").textContent = [a.team, "测试日期 " + date, date === today ? "今日测试" : "非今日测试，请先核实状态"].filter(Boolean).join("  ·  ");
-    $("coach-headline").textContent = brief.headline;
-    $("coach-action").textContent = brief.action;
-    $("coach-reasons").innerHTML = brief.reasons.slice(0,2).map(text => `<li>${esc(text)}</li>`).join("");
-    const guide = brief.guide || [];
-    $("interpret").hidden = !guide.length;
-    $("guide-text").innerHTML = guide.map(([title, paragraphs]) =>
-      `<section><h3>${esc(title)}</h3>${paragraphs.map(p => `<p>${esc(p)}</p>`).join("")}</section>`).join("");
-    $("week-fold").hidden = !brief.week.length;
-    $("coach-facts").innerHTML = brief.facts.map(([key, text]) =>
+    $("coach-meta").textContent = [
+      a.team,
+      "最近测试 " + date,
+      date === today ? "今日实测" : "历史测试记录，训练前请核对当日身体状态",
+    ].filter(Boolean).join("  ·  ");
+
+    $("coach-facts").innerHTML = (brief.facts || []).map(([key, text]) =>
       `<div><dt>${esc(key)}</dt><dd>${esc(text)}</dd></div>`).join("");
-    $("coach-retest").textContent = brief.retest;
-    $("coach-schedule").innerHTML = brief.week.length ? brief.week.map(({ day, name, cue, held, percentages }) =>
-      `<div class="coach-exercise${held ? " paused" : ""}">
-        <span>${esc(day)}</span><div><strong>${held ? "暂停 · " : ""}${esc(name)}</strong><p>${esc(cue)}</p>
-        ${percentages?.length ? `<details class="coach-convert">
-          <summary>换算成公斤</summary>
-          <label>该动作实测的单次最大重量 <input type="number" min="0" step="any" inputmode="decimal" data-pct="${esc(percentages.join(","))}"> 公斤</label>
-          <output aria-live="polite"></output>
-          <small>只换算上面标注百分比的动作。输入仅用于本次查看，不保存。</small>
-        </details>` : ""}</div>
-      </div>`).join("") : "<p>暂不执行原课表。复核后重新确认本周安排。</p>";
+
+    // Handle invalid / dirty / empty record gracefully
+    if (!brief.valid || !brief.tiers || !brief.tiers[state.coachTier]) {
+      $("coach-detail").dataset.status = "hold";
+      $("coach-tier-tag").textContent = "数据复核提醒";
+      $("coach-headline").textContent = brief.headline || "请先核对或补充测试数据";
+      $("coach-action").textContent = brief.action || "";
+      $("coach-dim-cards").innerHTML = "";
+      $("coach-choice-wrap").hidden = true;
+      $("coach-vis-section").hidden = true;
+      $("coach-guidance-grid").hidden = true;
+      $("coach-plan-panel").hidden = true;
+      return;
+    }
+
+    $("coach-choice-wrap").hidden = false;
+    $("coach-vis-section").hidden = false;
+    $("coach-guidance-grid").hidden = false;
+    $("coach-plan-panel").hidden = false;
+
+    const bundle = activeCoachBundle();
+    const choice = activeCoachChoice(bundle);
+    const focusStatus = choice.choice_id === "combo" ? bundle.primary_status : choice.choice_id;
+    $("coach-detail").dataset.status = focusStatus;
+
+    $("coach-tier-tag").textContent = `当前评判档位：${bundle.tier_label}（与专业分析双档关键指标严格同步）`;
+    $("coach-headline").textContent = bundle.headline;
+    $("coach-action").textContent = bundle.priority_advice;
+
+    // 1. Render 3 Core Capability Cards side-by-side
+    const rankPillClass = (dim) => dim.level === "severe" ? "is-severe" : (dim.is_shortcoming ? "is-moderate" : "is-ok");
+    const meterColor = (dim) => dim.level === "severe" ? "var(--crimson)" : (dim.is_shortcoming ? "var(--amber)" : "var(--teal)");
+    $("coach-dim-cards").innerHTML = bundle.dimensions.map((dim, i) => {
+      const canSelect = bundle.choices.some((c) => c.choice_id === dim.key);
+      const isSelected = choice.choice_id === dim.key || (choice.choice_id === "combo" && dim.priority_rank && dim.priority_rank <= 2);
+      const rankBadge = dim.priority_rank
+        ? `第 ${dim.priority_rank} 优先 · ${dim.level_label.split(" · ")[0]}`
+        : dim.level_label;
+      const fillPct = dim.measurable
+        ? (dim.is_shortcoming ? Math.max(35, dim.severity_score) : 100)
+        : 15;
+      return `
+        <div class="coach-dim-card ${canSelect ? "is-clickable" : ""} ${isSelected ? "is-selected" : ""}"
+             ${canSelect ? `data-pick-choice="${esc(dim.key)}" role="button" tabindex="0"` : ""}>
+          <div class="coach-dim-top">
+            <span class="coach-dim-title">${i + 1}. ${esc(dim.title)}</span>
+            <span class="coach-rank-pill ${rankPillClass(dim)}">${esc(rankBadge)}</span>
+          </div>
+          <div class="coach-meter-track">
+            <div class="coach-meter-fill" style="width:${fillPct}%; background:${meterColor(dim)};"></div>
+          </div>
+          <p class="coach-dim-summary">${esc(dim.summary)}</p>
+        </div>`;
+    }).join("");
+
+    $("coach-dim-cards").querySelectorAll("[data-pick-choice]").forEach((card) => {
+      card.addEventListener("click", () => selectCoachChoice(card.dataset.pickChoice));
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          selectCoachChoice(card.dataset.pickChoice);
+        }
+      });
+    });
+
+    // 2. Render Explicit Coach Focus Choice Buttons
+    $("coach-active-choice-badge").textContent = `当前已选：${choice.button_label}（${choice.badge}）`;
+    $("coach-choice-buttons").innerHTML = bundle.choices.map((c) => `
+      <button type="button" class="coach-choice-btn" data-choice-id="${esc(c.choice_id)}" aria-pressed="${c.choice_id === choice.choice_id}">
+        <span>${esc(c.button_label)}</span>
+        <small>（${esc(c.badge)}）</small>
+      </button>`).join("");
+
+    $("coach-choice-buttons").querySelectorAll("[data-choice-id]").forEach((btn) => {
+      btn.addEventListener("click", () => selectCoachChoice(btn.dataset.choiceId));
+    });
+
+    // 3. Update Visual Card Badges & Highlight Active Visual Card
+    bundle.dimensions.forEach((dim) => {
+      const badgeEl = $("vis-badge-" + dim.key);
+      const cardEl = $("coach-vis-card-" + dim.key);
+      if (badgeEl) {
+        badgeEl.className = "coach-rank-pill " + rankPillClass(dim);
+        badgeEl.textContent = dim.priority_rank ? `短板顺位 #${dim.priority_rank} · ${dim.level_label}` : dim.level_label;
+      }
+      if (cardEl) {
+        const isFocus = choice.choice_id === dim.key || (choice.choice_id === "combo" && dim.priority_rank && dim.priority_rank <= 2);
+        cardEl.classList.toggle("is-focus-chart", Boolean(isFocus));
+      }
+    });
+
+    // 4. Plain-Language Why & On-Floor Coaching Tips for Selected Shortcoming
+    $("coach-why-title").textContent = `为什么这样安排（针对：${choice.title}）`;
+    $("coach-why-list").innerHTML = (choice.why_lines || []).map((line) => `<li>${esc(line)}</li>`).join("");
+    $("coach-tips-list").innerHTML = (choice.coaching_tips || []).map((line) => `<li>${esc(line)}</li>`).join("");
+    $("coach-quote-box").innerHTML = `<strong>可以直接这样跟队员沟通：</strong>“${esc(choice.plan.coach_quote)}”`;
+
+    // 5. Render Actionable Weekly Training Plan for Selected Choice
+    $("coach-plan-title").textContent = choice.plan.focus_title;
+    $("coach-retest").textContent = choice.plan.retest_goal;
+    $("coach-schedule").innerHTML = (choice.plan.days || []).map((dItem) => `
+      <div class="coach-exercise">
+        <span class="coach-day-tag">${esc(dItem.day)}</span>
+        <div>
+          <strong>${esc(dItem.name)}</strong>
+          <div class="coach-ex-purpose">训练目的：${esc(dItem.purpose)}</div>
+          <p class="coach-ex-cue">${esc(dItem.cue)}</p>
+          ${dItem.auto_kg ? `<div class="coach-ex-autokg">${esc(dItem.auto_kg)}</div>` : ""}
+          ${dItem.percentages?.length ? `<details class="coach-convert">
+            <summary>手动换算其他最大重量公斤数</summary>
+            <label>输入该动作实测的单次最大重量 <input type="number" min="0" step="any" inputmode="decimal" data-pct="${esc(dItem.percentages.join(","))}"> 公斤</label>
+            <output aria-live="polite"></output>
+            <small>按本动作要求的 ${esc(dItem.percentages.join("%–"))}% 自动折算挂片重量，仅供现场查看。</small>
+          </details>` : ""}
+        </div>
+      </div>`).join("");
+
+    requestAnimationFrame(() => drawCoachCanvases());
   }
 
   function prepareEntry() {
@@ -929,6 +1142,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   function bindEvents() {
     $("show-standards").addEventListener("click", () => document.querySelector('[data-tab="norms"]').click());
     $("only-measured").addEventListener("change", renderStandards);
+    if ($("only-measured-tiers")) $("only-measured-tiers").addEventListener("change", renderStandards);
     // Role Switcher (Head Coach vs S&C Lab)
     $("btn-role-coach").addEventListener("click", () => setRole("coach"));
     $("btn-role-lab").addEventListener("click", () => setRole("lab"));
@@ -936,10 +1150,22 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       setRole("lab");
       $("show-standards").click();
     });
+    document.querySelectorAll(".coach-tier-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextTier = btn.dataset.coachTier;
+        if (nextTier === state.coachTier) return;
+        state.coachTier = nextTier;
+        const rows = renderCoachSquad();
+        if (!rows.length) {
+          state.coachFilter = "all";
+          renderCoachSquad();
+        }
+        renderCoachSelectedDetail();
+        showToast(`已切换评判标准：${nextTier === "elite" ? "精英高水平组" : "普通训练组（宽区间）"}`);
+      });
+    });
     $("btn-coach-print").addEventListener("click", () => {
-      const fold = $("interpret"), wasOpen = fold.open;
-      fold.open = true;
-      window.addEventListener("afterprint", () => { fold.open = wasOpen; }, {once:true});
+      drawCoachCanvases();
       window.print();
     });
     $("coach-schedule").addEventListener("input", ({ target }) => {
@@ -1031,8 +1257,14 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
         const res = await API.syncPlan({
           athlete_id: athlete.id, session_id, synced_by: syncedBy,
           summary: {
-            test_date, coach_brief, final_weekly_plan: prescription.final_weekly_plan,
-            archetype: diagnosis.archetype.code, redlines: diagnosis.readiness.coach_redlines,
+            test_date,
+            coach_tier: state.coachTier,
+            selected_focus: activeCoachChoice(activeCoachBundle())?.choice_id || coach_brief?.status,
+            selected_plan: activeCoachChoice(activeCoachBundle())?.plan || null,
+            coach_brief,
+            final_weekly_plan: prescription.final_weekly_plan,
+            archetype: diagnosis.archetype.code,
+            redlines: diagnosis.readiness.coach_redlines,
             ratios: prescription.adjusted_ratios,
           },
         });

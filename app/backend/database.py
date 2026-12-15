@@ -31,6 +31,7 @@ class WorkbenchDB:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
         self._seed_if_empty()
+        self._seed_xiong_if_missing()
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -287,9 +288,71 @@ class WorkbenchDB:
     # -----------------------------------------------------------------------
     # Queries & Mutations
     # -----------------------------------------------------------------------
+    def _seed_xiong_if_missing(self) -> None:
+        """Idempotently seeds 熊教练 (2026-12-15 跃力维度双板测力台实测) so existing & fresh DBs both have it."""
+        with self._conn() as conn:
+            exists = conn.execute("SELECT id FROM athletes WHERE id = ?", ("ATH_XIONG",)).fetchone()
+            if exists:
+                return
+            now = datetime.now().isoformat(timespec="seconds")
+            conn.execute(
+                "INSERT INTO athletes (id, name, jersey, team, sport_position, profile_tag, notes, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    "ATH_XIONG",
+                    "熊教练",
+                    "#01",
+                    "跃力维度实测",
+                    "basketball_forward",
+                    "叉腰纵跳52.9cm · 起跳1426ms · 30cm反跳触地348ms · 单双腿比38.9% (85kg)",
+                    "2026-12-15 跃力维度双板测力台实测（7类测试43次试跳，27次有效）；摆臂CMJA最高62.0cm不混入叉腰基线；杠铃深蹲/高翻/硬拉与IMTP本次未测。",
+                    now,
+                ),
+            )
+            xiong_payload = {
+                "vendor": "domestic_dual_plate",
+                "test_date": "2026-12-15",
+                "sport_position": "basketball_forward",
+                "cmj_protocol": "akimbo",
+                "bw_kg": 85.0,
+                "cmj_h_cm": 52.9,
+                "cmj_h_imp_cm": 52.9,
+                "cmj_h_ft_cm": 56.5,
+                "cmj_ttt_ms": 1426,
+                "reported_rsi_mod": 0.40,
+                "cmj_pf_bw": 2.76,
+                "cmj_peak_power_w_kg": 68.8,
+                "cmj_con_impulse_ns": 273.6,
+                "cmj_edrfd_n_s_kg": 136.3,
+                "cmj_landing_peak_n_kg": 89.5,
+                "cmj_asym_ecc": -10.1,
+                "cmj_asym_con": -13.4,
+                "sj_h_cm": 44.1,
+                "sj_pf_n": 2332,
+                "sj_rfd": 5464,
+                "sj_pre_dip_pct": 0.5,
+                "sl_cmj_l_h_cm": 21.4,
+                "sl_cmj_r_h_cm": 20.6,
+                "straight10_rsi_ft": 2.77,
+                "tts_30_ms": 1144,
+                "land_pf_bw": 4.18,
+                "tts_asym": 16.2,
+                "tts_stable_end": True,
+                "dj30_ct_ms": 348.0,
+                "dj30_ft_ms": 672.0,
+                "dj30_rsi_ft": 1.93,
+                "dj30_rsi_jh": 1.59,
+                "dj30_asym_pct": 11.6,
+            }
+            conn.execute(
+                "INSERT INTO test_sessions (athlete_id, test_date, channel, tier, payload_json, created_at) VALUES (?,?,?,?,?,?)",
+                ("ATH_XIONG", "2026-12-15", "A", "L2", json.dumps(xiong_payload, ensure_ascii=False), now),
+            )
+
     def list_athletes(self) -> list[dict[str, Any]]:
         with self._conn() as conn:
-            rows = conn.execute("SELECT * FROM athletes ORDER BY id ASC").fetchall()
+            rows = conn.execute(
+                "SELECT * FROM athletes ORDER BY CASE WHEN id = 'ATH_XIONG' THEN 0 ELSE 1 END, id ASC"
+            ).fetchall()
             return [dict(r) for r in rows]
 
     def get_athlete(self, athlete_id: str) -> dict[str, Any] | None:

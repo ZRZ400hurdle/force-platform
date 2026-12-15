@@ -187,7 +187,7 @@ class TestBiomechanicsWorkbench(unittest.TestCase):
                     self.assertEqual(r.status, 200)
                 with urllib.request.urlopen(f"{base}/api/v1/squad") as r:
                     squad = json.loads(r.read().decode("utf-8"))
-                    self.assertEqual(squad["counts"]["total"], 6)
+                    self.assertEqual(squad["counts"]["total"], 7)
                     self.assertIsNotNone(squad["squad_confidence_ellipse"])
 
                 # 2. Hidden Mahalanobis Case ATH_E (each single metric < redline, yet D_M^2 > 13.28 triggers veto!)

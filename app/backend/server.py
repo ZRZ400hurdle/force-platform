@@ -42,7 +42,7 @@ from datetime import date
 from . import APP_VERSION, standards
 from .gateway import Gateway
 from .license_store import GateError
-from .coach import coach_brief, coach_status
+from .coach import coach_brief, coach_squad_tags, coach_status
 from .biomechanics_engine import (normalize_vendor_payload, run_full_diagnosis, validate_dirty_data,
                                    derive_metrics, determine_fallback_tier)
 from .constants import ARCHETYPE_CATALOG, NORM_LIBRARIES, SUBTYPE_CATALOG
@@ -209,7 +209,8 @@ class WorkbenchService:
             d = diag["derived"]
             plan = generate_prescription_diff(diag, coach_decisions=self.db.get_coach_decisions(ath["id"], latest["id"]))
             roster.append({
-                "coach_status": coach_status(diag, plan),
+                "coach_status": coach_squad_tags(diag)["coach_status"],
+                "coach_tags": coach_squad_tags(diag),
                 "athlete": ath,
                 "session_id": latest["id"],
                 "test_date": latest["test_date"],
