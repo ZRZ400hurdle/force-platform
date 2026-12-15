@@ -28,6 +28,8 @@ class Gateway:
         self.origin = os.getenv("FP_ORIGIN", "").rstrip("/")
 
     def check_origin(self, handler):
+        if self.origin == "*":  # public cloud demo behind a platform proxy (e.g. ModelScope Studio)
+            return
         origin = handler.headers.get("Origin")
         host = handler.headers.get("Host", "")
         port = handler.server.server_port

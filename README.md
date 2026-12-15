@@ -1,4 +1,13 @@
+---
+title: 力台数据解读工作台
+sdk: docker
+app_port: 7860
+license: other
+---
+
 # 力台神经肌肉数据解读工作台 · Force Plate Biomechanics Workbench
+
+> 🌐 国内在线访问部署说明见 [DEPLOY.md](DEPLOY.md)（魔搭 ModelScope 创空间，无需翻墙）。
 
 面向体能教练和研究人员的本地工作台。支持汇总特征、双侧力台波形、训练分组、同协议复测、课表调整与报告导出。
 

@@ -753,5 +753,7 @@ def run_server(host: str = "127.0.0.1", port: int = 18765, db_path: Path = DB_PA
 
 
 if __name__ == "__main__":
-    p = next((int(arg) for arg in sys.argv[1:] if arg.isdigit()), 18765)
-    run_server(port=p, research="--research" in sys.argv)
+    import os
+    p = next((int(arg) for arg in sys.argv[1:] if arg.isdigit()), int(os.getenv("FP_PORT", "18765")))
+    run_server(host=os.getenv("FP_HOST", "127.0.0.1"), port=p,
+               research="--research" in sys.argv or os.getenv("FP_RESEARCH") == "1")
