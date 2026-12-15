@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-VERSION = "2026.12.16-v3.2"
+VERSION = "2026.12.16-v3.3"
 POSITIONS = {
     "basketball_guard": (0.60, 0.69, 0.80, 30, 35),
     "basketball_center": (0.55, 0.65, 0.75, 38, 40),
@@ -62,10 +62,10 @@ TIER_SPECS: list[dict[str, Any]] = [
         "plain_label": "单脚跳左右反弹差距",
         "unit": "%",
         "polarity": "lower",
-        "regular": (0.0, 12.0),
+        "regular": (0.0, 10.0),
         "elite": (0.0, 8.0),
         "danger": 15.0,
-        "source": "单腿跌落跳对称常模",
+        "source": "Bishop et al. 2018 双侧差综述；LSI ≥90%（左右差 ≤10%）为常用合格线，>15% 需复核",
     },
     {
         "key": "ila_h_pct",
@@ -75,10 +75,10 @@ TIER_SPECS: list[dict[str, Any]] = [
         "plain_label": "单脚跳左右高度差距",
         "unit": "%",
         "polarity": "lower",
-        "regular": (0.0, 12.0),
+        "regular": (0.0, 10.0),
         "elite": (0.0, 8.0),
         "danger": 15.0,
-        "source": "单腿跌落跳对称常模",
+        "source": "Bishop et al. 2018 双侧差综述；LSI ≥90%（左右差 ≤10%）为常用合格线，>15% 需复核",
     },
     {
         "key": "sl_ct_diff_ms",
@@ -101,10 +101,10 @@ TIER_SPECS: list[dict[str, Any]] = [
         "plain_label": "连续快跳左右腿出力差",
         "unit": "%",
         "polarity": "lower",
-        "regular": (0.0, 12.0),
+        "regular": (0.0, 10.0),
         "elite": (0.0, 8.0),
         "danger": 15.0,
-        "source": "连续反弹双板对称常模",
+        "source": "Bishop et al. 2018 双侧差综述；LSI ≥90%（左右差 ≤10%）为常用合格线，>15% 需复核",
     },
     {
         "key": "cmj_asym_ecc_abs",
@@ -114,10 +114,10 @@ TIER_SPECS: list[dict[str, Any]] = [
         "plain_label": "双脚下蹲刹住时左右出力差",
         "unit": "%",
         "polarity": "lower",
-        "regular": (0.0, 12.0),
+        "regular": (0.0, 10.0),
         "elite": (0.0, 8.0),
         "danger": 15.0,
-        "source": "双板力台制动筛查标准",
+        "source": "Bishop et al. 2018 双侧差综述；LSI ≥90%（左右差 ≤10%）为常用合格线，>15% 需复核",
     },
     {
         "key": "cmj_asym_con_abs",
@@ -130,7 +130,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "regular": (0.0, 10.0),
         "elite": (0.0, 6.0),
         "danger": 14.0,
-        "source": "双板力台推进筛查标准",
+        "source": "Bishop et al. 2018 双侧差综述；LSI ≥90%（左右差 ≤10%）为常用合格线，>15% 需复核",
     },
     {
         "key": "tts_asym_abs",
@@ -153,10 +153,10 @@ TIER_SPECS: list[dict[str, Any]] = [
         "plain_label": "单脚原地跳左右高度差距",
         "unit": "%",
         "polarity": "lower",
-        "regular": (0.0, 12.0),
+        "regular": (0.0, 10.0),
         "elite": (0.0, 8.0),
         "danger": 15.0,
-        "source": "单腿纵跳对称常模 (LSI ≥88% / ≥92%)",
+        "source": "单腿纵跳 LSI ≥90%（普通）/ ≥92%（精英）；Bishop et al. 2018",
     },
     {
         "key": "sl_dl_ratio",
@@ -178,10 +178,10 @@ TIER_SPECS: list[dict[str, Any]] = [
         "plain_label": "落台反跳左右腿受力差",
         "unit": "%",
         "polarity": "lower",
-        "regular": (0.0, 12.0),
+        "regular": (0.0, 10.0),
         "elite": (0.0, 8.0),
         "danger": 15.0,
-        "source": "落台反跳双板对称常模",
+        "source": "Bishop et al. 2018 双侧差综述；LSI ≥90%（左右差 ≤10%）为常用合格线，>15% 需复核",
     },
     {
         "key": "usr",
@@ -220,7 +220,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "higher",
         "regular": (1.40, 1.95),
         "elite": (1.95, 2.55),
-        "source": "高校/校队 vs 高水平力量分级 (Suchomel / CADC)",
+        "source": "Suchomel, Nimphius & Stone 2016 (Sports Med)：≥2.0 倍体重进入力量储备期；Suchomel 2018",
     },
     {
         "key": "pc_rel",
@@ -268,7 +268,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "higher",
         "regular": (3.60, 4.60),
         "elite": (4.60, 6.00),
-        "source": "Sports 2021 高校队 (3.6–4.5) vs CADC 精英 (4.6–6.0)",
+        "source": "Comfort / Suchomel IMTP 研究：高校队 3.6–4.5 倍体重，精英 4.6 倍以上",
     },
     {
         "key": "cmj_h_cm",
@@ -280,7 +280,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "higher",
         "regular": (36.0, 47.0),
         "elite": (47.0, 62.0),
-        "source": "高校/校队 (36–47cm) vs 精英运动队 (47cm+)",
+        "source": "叉腰冲量法：职业篮球中位约 42–46 cm（VALD NBA 数据）；深蹲 ≥2 倍体重者本队要求 ≥60 cm",
     },
     {
         "key": "sj_h_cm",
@@ -292,7 +292,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "higher",
         "regular": (32.0, 42.0),
         "elite": (42.0, 56.0),
-        "source": "高校/校队 (32–42cm) vs 精英运动队 (42cm+)",
+        "source": "叉腰静蹲跳：EUR≈1.1 推算为 CMJ 的 85%–92%（McGuigan et al. 2006）",
     },
 
     # === 三、弹性利用率、快速发力与增强式反应 (Elasticity, RFD/RFDI, RSI, MCP) ===
@@ -306,7 +306,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "window",
         "regular": (1.08, 1.28),
         "elite": (1.10, 1.24),
-        "source": "慢速拉长-缩短弹性借力常模",
+        "source": "McGuigan et al. 2006 (JSCR)：团队项目 EUR 多在 1.10–1.20",
     },
     {
         "key": "dsi_measured",
@@ -316,9 +316,9 @@ TIER_SPECS: list[dict[str, Any]] = [
         "plain_label": "起跳动用最大力量的比例",
         "unit": "",
         "polarity": "window",
-        "regular": (0.58, 0.82),
+        "regular": (0.60, 0.80),
         "elite": (0.60, 0.80),
-        "source": "Comfort & McMahon 力-速动用常模",
+        "source": "Sheppard & Chapman 2011；Comfort et al. 2018：<0.60 练快速爆发，>0.80 练最大力量",
     },
     {
         "key": "rfdi_pct",
@@ -378,7 +378,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "higher",
         "regular": (0.45, 0.68),
         "elite": (0.68, 0.92),
-        "source": "高校/校队 (0.45–0.68) vs 精英金组 (0.68+)",
+        "source": "Sole et al. 2018 / VALD NBA P25–P75 0.52–0.69；普通 0.45 起，精英 0.68 起",
     },
     {
         "key": "dj30_rsi_ft",
@@ -390,7 +390,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "higher",
         "regular": (1.50, 2.35),
         "elite": (2.35, 3.30),
-        "source": "Flanagan & Comyns 受训组 (1.5–2.35) vs 精英组 (2.35+)",
+        "source": "Flanagan & Comyns 2008 (SCJ)：<1.5 偏低，1.5–2.0 一般，2.0–2.5 良好，≥2.5–3.0 精英",
     },
     {
         "key": "dj30_ct_ms",
@@ -400,10 +400,10 @@ TIER_SPECS: list[dict[str, Any]] = [
         "plain_label": "30厘米落下脚粘地停留时间",
         "unit": "ms",
         "polarity": "lower",
-        "regular": (130.0, 230.0),
-        "elite": (130.0, 185.0),
-        "danger": 250.0,
-        "source": "快速拉长-缩短循环 <230ms / 精英 <185ms",
+        "regular": (130.0, 250.0),
+        "elite": (130.0, 200.0),
+        "danger": 300.0,
+        "source": "Flanagan & Comyns 2008：快速拉长-缩短循环触地 <250 ms；精英 <200 ms",
     },
     {
         "key": "gamma_dj",

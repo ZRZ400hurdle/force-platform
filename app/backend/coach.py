@@ -75,12 +75,52 @@ def _level_from_severity(score: int, measurable: bool, reached_elite: bool) -> t
     return "good", "达到普通组标准"
 
 
+# Strength-to-jump conversion rule (力量转化 / 弹性一般).
+# Suchomel, Nimphius & Stone 2016 (Sports Med 46:1419) and Suchomel et al. 2018: a back squat
+# of >= 2.0x body mass marks the "strength reserve" phase, after which further jump gains come
+# mainly from ballistic / plyometric work rather than more maximal strength.
+# Team rule (coach-defined): with that strength base the countermovement jump should reach 60 cm.
+# Below the elite jump line (47 cm) despite elite strength, conversion is rated poor.
+STRONG_SQUAT_BW = 2.0
+CONVERSION_JUMP_CM = 60.0
+CONVERSION_POOR_CM = 47.0
+
+
+def conversion_check(sq_rel: float | None, cmj_h: float | None, sj_h: float | None = None) -> dict[str, Any] | None:
+    if sq_rel is None or cmj_h is None or sq_rel < STRONG_SQUAT_BW or cmj_h >= CONVERSION_JUMP_CM:
+        return None
+    poor = cmj_h < CONVERSION_POOR_CM
+    gap = round(CONVERSION_JUMP_CM - cmj_h, 1)
+    penalty = (70.0 + min(20.0, (CONVERSION_POOR_CM - cmj_h) * 1.5)) if poor else (40.0 + min(28.0, gap * 1.6))
+    sj_txt = f"，停稳起跳 {sj_h:g} 厘米" if sj_h is not None else ""
+    grade = "力量转化差" if poor else "力量转化一般"
+    note = (
+        f"深蹲已达 {sq_rel:.2f} 倍体重（2 倍以上属于力量储备充足），但原地快速下蹲跳只有 {cmj_h:g} 厘米{sj_txt}，"
+        f"距 60 厘米还差 {gap:g} 厘米——{grade}，腿上的大力气没有变成弹跳"
+    )
+    sc = _ruler_higher(cmj_h, CONVERSION_POOR_CM, CONVERSION_JUMP_CM, 70.0)
+    return {
+        "grade": grade,
+        "penalty": penalty,
+        "note": note,
+        "meter": {
+            "label": "深蹲力量兑现成弹跳",
+            "current": f"深蹲 {sq_rel:.2f} 倍体重 · 原地跳 {cmj_h:g} 厘米",
+            "score": sc,
+            "zone": _zone_tag(sc),
+            "regular_ref": "合格线 47厘米",
+            "elite_ref": "力量匹配线 60厘米",
+            "note": f"{grade}：力量够但跳不够高",
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # 1. Dimension A: Bilateral Asymmetry (双侧不对称性 / 左右腿均衡度)
 # ---------------------------------------------------------------------------
 def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict[str, Any]:
     is_elite_mode = tier_mode == "elite"
-    limit_pct = 8.0 if is_elite_mode else 12.0
+    limit_pct = 8.0 if is_elite_mode else 10.0  # LSI >= 90% (Bishop et al. 2018 review)
     danger_pct = 15.0
     con_limit = 6.0 if is_elite_mode else 10.0
     tts_asym_limit = 10.0 if is_elite_mode else 15.0
@@ -433,7 +473,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "weak_leg": weak_leg,
             "strong_leg": strong_leg,
             "active_limit_pct": limit_pct,
-            "regular_limit_pct": 12.0,
+            "regular_limit_pct": 10.0,
             "elite_limit_pct": 8.0,
             "danger_limit_pct": danger_pct,
             "tts_seconds": round(tts_ms / 1000.0, 2) if tts_ms else None,
@@ -672,7 +712,7 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
         penalties.append(gap_boost)
         evidence_notes.insert(0, mismatch_banner)
 
-    dsi_ceil = 0.80 if is_elite_mode else 0.82
+    dsi_ceil = 0.80  # Sheppard & Chapman 2011: DSI > 0.80 -> maximal-strength deficit
     if dsi is not None and dsi > dsi_ceil and ((imtp_rel or 9) < 4.60 or (sq_rel or 9) < 1.90):
         penalties.append(62.0 + min(26.0, (dsi - 0.80) * 180.0))
         evidence_notes.append(
@@ -704,7 +744,11 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
             parts.append(f"高翻 {pc_rel:.2f}倍体重")
         if imtp_rel is not None:
             parts.append(f"最大拉力 {imtp_rel:.2f}倍体重")
-        summary = f"下肢底盘力量扎实（{' · '.join(parts)}），与当前弹跳表现匹配良好。"
+        conv = conversion_check(sq_rel, cmj_h, sj_h)
+        if conv:
+            summary = f"下肢底盘力量扎实（{' · '.join(parts)}），力量本身不是短板；但弹跳没有跟上力量（{conv['grade']}），重点看“力量转化与弹性”。"
+        else:
+            summary = f"下肢底盘力量扎实（{' · '.join(parts)}），与当前弹跳表现匹配良好。"
 
     why_lines = evidence_notes[:3] if evidence_notes else [summary]
     if is_shortcoming:
@@ -818,11 +862,13 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
     )
 
     eur_min = 1.10 if is_elite_mode else 1.08
-    dsi_min = 0.60 if is_elite_mode else 0.58
+    # Sheppard & Chapman 2011 / Comfort 2018: DSI < 0.60 -> ballistic emphasis, > 0.80 -> max strength emphasis
+    dsi_min = 0.60
     rfdi_min = 80.0 if is_elite_mode else 70.0
     rfd_min = 15.5 if is_elite_mode else 10.0
     dj_rsi_min = 2.35 if is_elite_mode else 1.50
-    dj_ct_max = 185.0 if is_elite_mode else 230.0
+    # Flanagan & Comyns 2008: fast stretch-shortening cycle requires ground contact < 250 ms
+    dj_ct_max = 200.0 if is_elite_mode else 250.0
     mrsi_min = 0.68 if is_elite_mode else 0.45
     bcr_min = 0.65 if is_elite_mode else 0.56
     mcp_min = 62.0 if is_elite_mode else 46.0
@@ -832,6 +878,16 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
     penalties: list[float] = []
     evidence_notes: list[str] = []
     meters: list[dict[str, Any]] = []
+
+    # 0) Strength-to-jump conversion (力量转化): squat >= 2x body weight is a "strength reserve"
+    #    (Suchomel et al. 2016/2018). Such athletes are expected to jump >= 60 cm; below that the
+    #    strength is not being converted into elastic/explosive output (team rule, coach-defined).
+    conv = conversion_check(sq_rel, cmj_h, sj_h)
+    if conv:
+        meters.append(conv["meter"])
+        penalties.append(conv["penalty"])
+        evidence_notes.append(conv["note"])
+        measurable = True
 
     # 1) Squat-down elastic gain (CMJ vs SJ)
     jump_compare = None
@@ -870,14 +926,14 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
             if dsi is not None:
                 cur_txt += f"（起跳动用 {round(dsi*100)}%）"
         else:
-            sc_fast = _ruler_higher(dsi * 100.0, 58.0, 65.0, 78.0)
+            sc_fast = _ruler_higher(dsi * 100.0, 60.0, 68.0, 80.0)
             cur_txt = f"起跳动用 {round(dsi*100)}% 最大底盘力"
         meters.append({
             "label": "瞬间点火发力速度",
             "current": cur_txt,
             "score": sc_fast,
             "zone": _zone_tag(sc_fast),
-            "regular_ref": "普通线 70% / 动用58%",
+            "regular_ref": "普通线 70% / 动用60%",
             "elite_ref": "精英线 80% / 动用60%+",
             "note": "发力启动偏慢，劲使不出来" if (
                 (rfdi_pct is not None and rfdi_pct < rfdi_min) or (dsi is not None and dsi < dsi_min)
@@ -902,7 +958,7 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
         if dj30_rsi is not None:
             sc_reb = _ruler_higher(dj30_rsi, 1.50, 2.35, 3.10)
             if dj30_ct is not None:
-                sc_ct = _ruler_lower(dj30_ct, 185.0, 230.0, 380.0)
+                sc_ct = _ruler_lower(dj30_ct, 200.0, 250.0, 380.0)
                 sc_reb = min(sc_reb, sc_ct)
             ct_str = f" · 脚触地 {dj30_ct/1000:.2f}秒" if dj30_ct else ""
             meters.append({
@@ -910,8 +966,8 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
                 "current": f"反弹活力 {dj30_rsi:.2f}{ct_str}",
                 "score": sc_reb,
                 "zone": _zone_tag(sc_reb),
-                "regular_ref": "普通线 1.50（触地≤0.23秒）",
-                "elite_ref": "精英线 2.35（触地≤0.18秒）",
+                "regular_ref": "普通线 1.50（触地≤0.25秒）",
+                "elite_ref": "精英线 2.35（触地≤0.20秒）",
                 "note": "落地粘地偏慢" if (dj30_rsi < dj_rsi_min or (dj30_ct or 0) > dj_ct_max) else "触地反弹干脆",
             })
             if dj30_rsi < dj_rsi_min:
@@ -1098,7 +1154,7 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
 
     return {
         "key": "elasticity",
-        "title": "弹性与快速反弹",
+        "title": "力量转化与弹性",
         "short_action": "补快速反弹与借力弹性",
         "measurable": measurable,
         "is_shortcoming": is_shortcoming,
@@ -1327,7 +1383,7 @@ def coach_squad_tags(diag: dict[str, Any]) -> dict[str, Any]:
     badge_map = {
         "asymmetry": "左右不均衡",
         "strength": "绝对力量弱",
-        "elasticity": "弹性利用低",
+        "elasticity": "力量转化与弹性弱",
         "balanced": "全面达标",
     }
     reg = _evaluate_tier_bundle(diag, "regular")

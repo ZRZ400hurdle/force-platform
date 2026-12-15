@@ -64,6 +64,23 @@ DSI 使用同口径的 CMJ 向心峰值总力 / IMTP 峰值总力。低于 0.60 
 
 ## 公开资料与项目约定
 
+### v3.3 修订：力量转化规则与阈值来源
+
+| 项目 | 普通组 | 精英组 | 依据 |
+| --- | --- | --- | --- |
+| **力量转化**（新增） | 深蹲 ≥2.0 倍体重时 CMJ 应 ≥60 cm；47–60 cm 为「力量转化一般」，<47 cm 为「力量转化差」 | 同左 | ≥2.0 倍体重为力量储备期（[Suchomel, Nimphius & Stone 2016](https://pubmed.ncbi.nlm.nih.gov/26838985/)；Suchomel et al. 2018）。60 cm 为本队教练约定，47 cm 为本表 CMJ 精英线 |
+| 左右差（单腿跳、制动、连续跳、落台） | ≤10%（原 12%） | ≤8% | LSI ≥90% 常用合格线；>15% 复核（Bishop, Turner & Read 2018, J Sports Sci） |
+| DSI | 0.60–0.80（原 0.58–0.82） | 0.60–0.80 | <0.60 侧重快速爆发，>0.80 侧重最大力量（Sheppard & Chapman 2011；Comfort et al. 2018） |
+| 30 cm 跌落跳触地 | <250 ms（原 230） | <200 ms（原 185） | 快速拉长-缩短循环触地 <250 ms（Flanagan & Comyns 2008, SCJ 30:32） |
+| 30 cm 跌落跳 RSI | 1.50–2.35 | ≥2.35 | Flanagan & Comyns 2008 分级 |
+| EUR（CMJ / SJ） | 1.08–1.28 | 1.10–1.24 | 团队项目多在 1.10–1.20（[McGuigan et al. 2006](https://pubmed.ncbi.nlm.nih.gov/17194252/)） |
+| mRSI | ≥0.45 | ≥0.68 | VALD NBA P25–P75 为 0.52–0.69 |
+
+> [!WARNING]
+> 60 cm 规则针对**深蹲已达 2 倍体重**的队员，表示“力量够、弹跳没兑现”，并不代表普通队员必须跳到 60 cm。叉腰冲量法下职业篮球 CMJ 中位约 42–46 cm，按这条线大多数强壮队员都会被标为「力量转化一般」。60 cm 是本队约定，赛季前请按本队设备（冲量法或腾空法）和样本校准；改值只需修改 `app/backend/coach.py` 中的 `CONVERSION_JUMP_CM`。
+
+### 其他资料
+
 1. [VALD ForceDecks Technical Glossary v2.0](https://support.vald.com/hc/article_attachments/31552911571353) 和 [默认指标定义](https://support.vald.com/hc/en-au/articles/59342932219289-Default-result-metrics-in-ForceDecks-iOS) 用于核对净冲量、分段、峰功率、mRSI、减速 RFD 和相对力。工作台按各板自身静立均值扣除基线。减速从最大下行速度到最低点，EDRFD 为该段端点力差 / 时长 / 质量。CMJ 刚度以离心期力极差 / 深度估算。与厂商滤波、动作起点和采样点处理可能有差异。
 2. [Sports 2021，9(1), 4，表 3–4](https://www.mdpi.com/2075-4663/9/1/4) 的 112 名高校混合项目运动员第一次测试均值和标准差用于 IMTP 时点力、峰值力及 RFD 背景对照。0–100 ms RFD 优先采用设备报告，否则由 (F100 − F起点) / 0.1 得到。没有起点时用 BW 近似并记录。峰值 RFD 与时间窗 RFD 分列。净力模式为 `imtp_is_net_force=true`，对整组 IMTP 力值统一加回体重。
 3. [10/5 RJT 方法研究](https://www.mdpi.com/2673-7078/1/1/1)、[跳跃垂直刚度模型，式 2](https://pmc.ncbi.nlm.nih.gov/articles/PMC7271062/) 与 [职业篮球跌落跳研究](https://pubmed.ncbi.nlm.nih.gov/25394213/) 支持区分启动跳、反跳、触地时间和不同测试协议。

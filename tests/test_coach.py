@@ -74,10 +74,26 @@ class CoachCases(unittest.TestCase):
         self.assertEqual(reg_f["shortcoming_count"], 0)
         self.assertGreaterEqual(eli_f["shortcoming_count"], 2)
 
-        # ATH_D meets both Regular and Elite tiers
+        # ATH_D squats >= 2x body weight but jumps < 60 cm -> strength-to-jump conversion is only average
         rec_d = self.service.get_athlete_analysis("ATH_D")
-        self.assertEqual(rec_d["coach_brief"]["tiers"]["regular"]["primary_status"], "balanced")
-        self.assertEqual(rec_d["coach_brief"]["tiers"]["elite"]["primary_status"], "balanced")
+        for tier in ("regular", "elite"):
+            t = rec_d["coach_brief"]["tiers"][tier]
+            self.assertEqual(t["primary_status"], "elasticity")
+            el = next(d for d in t["dimensions"] if d["key"] == "elasticity")
+            self.assertIn("力量转化一般", el["summary"])
+
+    def test_strength_to_jump_conversion_rule(self):
+        from backend.coach import conversion_check
+        self.assertIsNone(conversion_check(1.95, 45.0, 40.0))   # squat below 2x body weight
+        self.assertIsNone(conversion_check(2.10, 60.0, 52.0))   # jump reaches 60 cm
+        self.assertIsNone(conversion_check(None, 45.0))
+        avg = conversion_check(2.05, 55.0, 49.0)
+        self.assertEqual(avg["grade"], "力量转化一般")
+        self.assertTrue(38.0 <= avg["penalty"] < 70.0)
+        poor = conversion_check(2.20, 44.0, 40.0)
+        self.assertEqual(poor["grade"], "力量转化差")
+        self.assertGreaterEqual(poor["penalty"], 70.0)
+        self.assertGreater(poor["penalty"], avg["penalty"])
 
     def test_shortcoming_1_bilateral_asymmetry_single_leg_and_continuous_hop(self):
         # Single-leg drop jump + braking asymmetry on ATH_A
