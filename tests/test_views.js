@@ -51,6 +51,9 @@ test("coach, visualization and lab use one session and separate outputs", async 
   await ready();
   assert.equal(get("coach-name").textContent.includes("模拟队员 D"),true);
   assert.equal(get("conversion-grade").textContent,"力量转化一般");
+  assert.match(get("coach-guidance-grid").innerHTML, /为什么这么判/);
+  assert.match(get("coach-guidance-grid").innerHTML, /今天怎么安排/);
+  assert.match(get("coach-guidance-grid").innerHTML, /下次复测/);
   assert.equal(draws.length,0);
   get("btn-coach-image").click();
   get("coach-search").value="模拟队员 D";

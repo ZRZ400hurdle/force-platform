@@ -2189,7 +2189,6 @@ window.WorkbenchCharts = (function () {
     if (view === "coach") {
       paragraph(choice.recommended || bundle.review === "stop" ? bundle.headline : "本阶段选择 · " + choice.title, 24, accent, true);
       paragraph(choice.action || bundle.priority_advice, 17);
-      paragraph(bundle.supplement, 15, gray);
       if (bundle.conversion) {
         paragraph("力量转化 · " + bundle.conversion.grade, 16, accent, true);
         paragraph(bundle.conversion.note, 15);
@@ -2197,11 +2196,15 @@ window.WorkbenchCharts = (function () {
       for (const dim of bundle.dimensions) {
         if (dim.measurable) paragraph(dim.title + " · " + dim.summary, 15);
       }
-      if (choice.choice_id !== "partial") {
-        paragraph("现场观察", 16, accent, true);
-        for (const tip of choice.coaching_tips) paragraph(tip, 15);
+      const sections = choice.decision || [
+        { title: "为什么这么判", lines: choice.why_lines || [] },
+        { title: "现场观察", lines: choice.coaching_tips || [] },
+        { title: "下次复测", lines: [choice.plan.retest_goal] },
+      ];
+      for (const {title, lines} of sections) {
+        paragraph(title, 16, accent, true);
+        for (const line of lines) paragraph(line, 15);
       }
-      if (choice.plan.retest_goal !== bundle.supplement) paragraph("复测看什么    " + choice.plan.retest_goal, 16, accent, true);
     } else {
       paragraph("数据可视化", 24, "#125b90", true);
       const cmp = record.coach_brief.comparison;

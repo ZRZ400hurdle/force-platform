@@ -575,6 +575,16 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     }
   }
 
+
+  function renderDecision(sections) {
+    const guide = $("coach-guidance-grid");
+    guide.hidden = !sections.length;
+    guide.innerHTML = sections.map(({title, lines}) =>
+      `<div class="coach-guide-box"><h3>${esc(title)}</h3>
+        <ul class="coach-guide-list">${lines.map(line => `<li>${esc(line)}</li>`).join("")}</ul></div>`
+    ).join("");
+  }
+
   function renderCoachSelectedDetail() {
     if (!state.analysis || state.role === "lab" || state.normOverride) return;
     const { athlete: a, coach_brief: brief, test_date: date } = state.analysis;
@@ -616,14 +626,13 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       $("coach-dim-cards").innerHTML = "";
       $("coach-choice-wrap").hidden = true;
       $("coach-vis-section").hidden = true;
-      $("coach-guidance-grid").hidden = true;
+      renderDecision(brief.decision || []);
       $("coach-plan-panel").hidden = true;
       return;
     }
 
     $("coach-choice-wrap").hidden = false;
     $("coach-vis-section").hidden = false;
-    $("coach-guidance-grid").hidden = false;
     $("coach-plan-panel").hidden = false;
 
     const bundle = activeCoachBundle();
@@ -653,10 +662,14 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
         comparison.pairs.map(p => `<span>${esc(p.label)}　${esc(p.before)} → <b>${esc(p.now)}</b>（${esc(p.change)}）</span>`).join("");
     }
     $("coach-choice-wrap").hidden = stop || bundle.choices.length < 2;
-    $("coach-guidance-grid").hidden = choice.choice_id === "partial";
-    $("coach-plan-panel").hidden = !stop && choice.choice_id === "partial";
+    renderDecision(choice.decision || [
+      { title: "为什么这么判", lines: choice.why_lines || [] },
+      { title: "现场观察", lines: choice.coaching_tips || [] },
+      { title: "下次复测", lines: [choice.plan.retest_goal] },
+    ]);
+    $("coach-plan-panel").hidden = !choice.plan.days?.length;
+    $("coach-retest-preview").hidden = Boolean(choice.decision);
     $("coach-program").hidden = !choice.plan.days?.length;
-    $("coach-quote-box").hidden = !choice.plan.days?.length;
     $("coach-vis-section").hidden = !bundle.dimensions.some(d => Object.values(d.visual).some(v => Array.isArray(v) && v.length));
 
     $("visual-empty").hidden = !$("coach-vis-section").hidden;
@@ -716,12 +729,6 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
         cardEl.classList.toggle("is-focus-chart", Boolean(isFocus));
       }
     });
-
-    // 4. Plain-Language Why & On-Floor Coaching Tips for Selected Shortcoming
-    $("coach-why-title").textContent = "为什么先看" + choice.title;
-    $("coach-why-list").innerHTML = (choice.why_lines || []).map((line) => `<li>${esc(line)}</li>`).join("");
-    $("coach-tips-list").innerHTML = (choice.coaching_tips || []).map((line) => `<li>${esc(line)}</li>`).join("");
-    $("coach-quote-box").innerHTML = `<strong>可以直接这样跟队员沟通：</strong>“${esc(choice.plan.coach_quote)}”`;
 
     // 5. Render Actionable Weekly Training Plan for Selected Choice
     $("coach-plan-title").textContent = choice.plan.days?.length ? choice.plan.focus_title : "复测安排";

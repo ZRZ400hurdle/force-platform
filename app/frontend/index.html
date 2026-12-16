@@ -22,7 +22,7 @@
         </svg>
       </span>
         <span class="brand-title">力台数据解读工作台</span>
-        <span class="brand-sub" id="build-label">v3.5</span>
+        <span class="brand-sub" id="build-label">v3.6</span>
     </div>
 
     <!-- Three views share the selected session. -->
@@ -119,18 +119,7 @@
               </div>
             </section>
 
-            <!-- Plain-Language Breakdown & On-Floor Coaching Cues -->
-            <section class="coach-guidance-grid" id="coach-guidance-grid">
-              <div class="coach-guide-box">
-                <h3 id="coach-why-title">为什么建议补这一项（大白话看本质）</h3>
-                <ul class="coach-guide-list" id="coach-why-list"></ul>
-              </div>
-              <div class="coach-guide-box">
-                <h3>现场观察</h3>
-                <ul class="coach-guide-list" id="coach-tips-list"></ul>
-                <div class="coach-quote-banner" id="coach-quote-box"></div>
-              </div>
-            </section>
+            <section class="coach-guidance-grid" id="coach-guidance-grid" aria-label="训练决策说明"></section>
 
             <!-- Actionable Training Schedule Tied Directly to Chosen Shortcoming -->
             <section class="coach-plan-panel" id="coach-plan-panel">
@@ -139,7 +128,7 @@
                   <h3 id="coach-plan-title">本周针对性补强训练课表</h3>
                 </div>
               </div>
-              <div class="coach-retest-bar"><b>下次复测看什么　</b><span id="coach-retest"></span></div>
+              <div id="coach-retest-preview" class="coach-retest-bar"><b>下次复测看什么　</b><span id="coach-retest"></span></div>
               <details id="coach-program"><summary>展开参考练习，训练量由教练结合当日状态确认</summary>
                 <div id="coach-schedule"></div>
               </details>

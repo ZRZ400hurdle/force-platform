@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .coach_guidance import comparisons, guide
+from .coach_guidance import comparisons, decision_sections, guide
 
 
 def _has_results(d, n):
@@ -214,7 +214,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "diff_pct": gap,
             "weaker_side": "两侧相同" if gap == 0 else "右腿偏弱" if signed >= 0 else "左腿偏弱",
             "detail": f"{l_txt} vs {r_txt}，相差 {gap:g}%",
-            "status": st,
+            "status": st, "limit_pct": limit_pct,
         })
         if gap > danger_pct:
             penalties.append(74.0 + min(24.0, (gap - danger_pct) * 2.4))
@@ -236,7 +236,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "diff_pct": gap,
             "weaker_side": "两侧相同" if gap == 0 else "右腿偏低" if signed >= 0 else "左腿偏低",
             "detail": f"左腿 {sl_l_h:g}厘米 vs 右腿 {sl_r_h:g}厘米，相差 {gap:g}%",
-            "status": st,
+            "status": st, "limit_pct": limit_pct,
         })
         if gap > danger_pct:
             penalties.append(72.0 + min(24.0, (gap - danger_pct) * 2.2))
@@ -256,7 +256,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "diff_pct": gap,
             "weaker_side": "两侧相同" if gap == 0 else "右腿偏低" if signed >= 0 else "左腿偏低",
             "detail": f"左腿 {sl_cmj_l:g}厘米 vs 右腿 {sl_cmj_r:g}厘米，相差 {gap:g}%",
-            "status": st,
+            "status": st, "limit_pct": limit_pct,
         })
         if gap > danger_pct:
             penalties.append(72.0 + min(24.0, (gap - danger_pct) * 2.2))
@@ -276,7 +276,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "diff_pct": gap,
             "weaker_side": "两侧相同" if gap == 0 else "右腿出力少" if dj30_asym >= 0 else "左腿出力少",
             "detail": f"30厘米落台反跳触地阶段左右受力差 {gap:g}%",
-            "status": st,
+            "status": st, "limit_pct": limit_pct,
         })
         if gap > danger_pct:
             penalties.append(72.0 + min(22.0, (gap - danger_pct) * 2.2))
@@ -303,11 +303,11 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "diff_pct": gap,
             "weaker_side": "两侧相同" if gap == 0 else "右腿出力少" if hop_asym >= 0 else "左腿出力少",
             "detail": f"连续弹跳过程中左右腿受力相差 {gap:g}%",
-            "status": st,
+            "status": st, "limit_pct": limit_pct,
         })
         if gap > danger_pct:
             penalties.append(73.0 + min(23.0, (gap - danger_pct) * 2.3))
-            evidence_notes.append(f"连续快速弹跳时，左右腿出力差距达 {gap:g}%（{strong_leg}一直在替{weak_leg}硬扛）")
+            evidence_notes.append(f"连续快速弹跳时，左右腿出力差距达 {gap:g}%，{bars[-1]['weaker_side']}")
         elif gap > limit_pct:
             penalties.append(43.0 + (gap - limit_pct) * 6.0)
             evidence_notes.append(f"连续快速弹跳左右差 {gap:g}%（超出 {limit_pct:g}% 标准线）")
@@ -323,7 +323,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "diff_pct": gap,
             "weaker_side": "右腿出力少" if ecc_asym > 0 else ("左腿出力少" if ecc_asym < 0 else "两侧均衡"),
             "detail": f"下蹲刹住身体时左腿占 {l_share:g}%、右腿占 {r_share:g}%（差 {gap:g}%）",
-            "status": st,
+            "status": st, "limit_pct": limit_pct,
         })
         if gap > danger_pct:
             penalties.append(74.0 + min(24.0, (gap - danger_pct) * 2.3))
@@ -345,7 +345,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "diff_pct": gap,
             "weaker_side": "右腿偏弱" if con_asym > 0 else ("左腿偏弱" if con_asym < 0 else "两侧均衡"),
             "detail": f"向上发力起跳时左腿占 {l_share:g}%、右腿占 {r_share:g}%（差 {gap:g}%）",
-            "status": st,
+            "status": st, "limit_pct": con_limit,
         })
         if gap > 14.0:
             penalties.append(70.0 + min(22.0, (gap - 14.0) * 2.2))
@@ -366,18 +366,18 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "diff_pct": gap,
             "weaker_side": "左腿受力较多" if tts_asym > 0 else ("右腿受力较多" if tts_asym < 0 else "两侧均匀"),
             "detail": f"30厘米跳下落地左右腿承受冲击差 {gap:g}%{tts_tail}",
-            "status": st,
+            "status": st, "limit_pct": tts_asym_limit,
         })
         if gap > 20.0:
             penalties.append(74.0 + min(22.0, (gap - 20.0) * 2.0))
-            evidence_notes.append(f"从 30 厘米跳下落地时左右冲击相差 {gap:g}%，重心明显偏向{strong_leg}")
+            evidence_notes.append(f"从 30 厘米跳下落地时左右冲击相差 {gap:g}%，{bars[-1]['weaker_side']}")
         elif gap > tts_asym_limit:
             penalties.append(44.0 + (gap - tts_asym_limit) * 4.5)
             evidence_notes.append(f"落地缓冲左右腿承受冲击差 {gap:g}%（高于 {tts_asym_limit:g}% 标准）")
 
     if sl_ct_diff is not None and sl_ct_diff > ct_diff_limit:
         penalties.append(42.0 + min(26.0, (sl_ct_diff - ct_diff_limit) * 1.1))
-        evidence_notes.append(f"左右单脚触地停留时间相差 {sl_ct_diff:g} 毫秒（{weak_leg}落地明显粘地拖沓）")
+        evidence_notes.append(f"左右单脚触地时间相差 {sl_ct_diff:g} 毫秒，超过本档 {ct_diff_limit:g} 毫秒参考线")
 
     if usr is not None and usr < usr_min:
         penalties.append(44.0 + min(30.0, (usr_min - usr) * 220.0))
@@ -403,16 +403,17 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
     if not measurable:
         summary = "本次尚未录入左右单脚跳或双板左右腿受力差，补测后即可评估左右腿均衡度。"
     elif is_shortcoming:
-        main_bar = max(bars, key=lambda x: x["diff_pct"]) if bars else None
+        flagged = [bar for bar in bars if bar["status"] != "ok"]
+        main_bar = max(flagged, key=lambda x: x["diff_pct"] - x["limit_pct"], default=None)
         if main_bar and main_bar["status"] != "ok":
             summary = f"{main_bar['label']}时相差 {main_bar['diff_pct']:g}%，{main_bar['weaker_side']}。先核对动作和左右板位置。"
         else:
             summary = evidence_notes[0] + "。左右差距和单脚支撑能力要分开看。"
     else:
         max_gap = max((b["diff_pct"] for b in bars), default=0.0)
-        summary = f"左右腿发力与单脚支撑均衡（各项左右差均在 {max_gap:g}% 以内，符合{'精英组' if is_elite_mode else '普通组'}对称要求）。"
+        summary = f"已测项目的最大左右差为 {max_gap:g}%，本档未将左右均衡列为优先短板。"
 
-    why_lines = evidence_notes[:3] or [summary]
+    why_lines = list(dict.fromkeys([summary, *evidence_notes]))[:4]
     coaching_tips = [
         "从正面观察下蹲与落地，看看身体有没有向一边偏。",
         "先用熟悉的动作比较左右两边，观察动作幅度和稳定程度。",
@@ -472,6 +473,9 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
         "level_label": level_label,
         "weak_leg": weak_leg,
         "strong_leg": strong_leg,
+        "contact_gap_limit": ct_diff_limit,
+        "support_ratio_limit": sl_dl_min,
+        "rebound_ratio_limit": usr_min,
         "summary": summary,
         "why_lines": why_lines,
         "coaching_tips": coaching_tips,
@@ -651,6 +655,18 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
     dl_target = 2.20 if is_elite_mode else 1.70
     imtp_target = 4.60 if is_elite_mode else 3.60
 
+    tests = [
+        dict(label=label, value=value, reference=reference, kg=kg)
+        for label, value, reference, kg in (
+            ("深蹲", sq_rel, sq_target, sq_kg),
+            ("硬拉", dl_rel, dl_target, dl_kg),
+            ("膝上高翻", pc_rel, pc_target, pc_kg),
+            ("地面高翻", fc_rel if pc_rel is None else None, fc_target, fc_kg),
+            ("固定杠铃全力上拉", imtp_rel, imtp_target, None),
+        )
+        if value is not None
+    ]
+
     if sq_rel is not None and sq_rel < sq_target:
         deficit_ratio = (sq_target - sq_rel) / sq_target
         penalties.append(45.0 + min(48.0, deficit_ratio * 155.0))
@@ -757,7 +773,7 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
             parts.append(f"地面高翻 {fc_rel:.2f}倍体重")
         conv = conversion_check(sq_rel, cmj_h, sj_h)
         if conv:
-            summary = f"下肢底盘力量扎实（{' · '.join(parts)}），力量本身不是短板；但弹跳没有跟上力量（{conv['grade']}），重点看“力量转化与弹性”。"
+            summary = f"已测力量达到本档参考线（{' · '.join(parts)}）。双脚跳高触发「{conv['grade']}」提示，重点看起跳速度和跳高。"
         else:
             summary = f"已测力量达到本档参考线（{' · '.join(parts)}）。"
 
@@ -819,6 +835,7 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
         "level_label": level_label,
         "mismatch_flag": mismatch_flag,
         "summary": summary,
+        "strength_tests": tests,
         "why_lines": why_lines,
         "coaching_tips": coaching_tips,
         "visual": {
@@ -883,6 +900,7 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
 
     penalties: list[float] = []
     evidence_notes: list[str] = []
+    triggers: dict[str, float] = {}
     meters: list[dict[str, Any]] = []
 
     # 0) Strength-to-jump conversion (力量转化): squat >= 2x body weight is a "strength reserve"
@@ -892,6 +910,7 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
     if conv:
         meters.append(conv["meter"])
         penalties.append(conv["penalty"])
+        triggers["conversion"] = penalties[-1]
         evidence_notes.append(conv["note"])
         measurable = True
 
@@ -920,6 +939,7 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
         if eur < eur_min:
             base_p = 50.0 + min(38.0, (eur_min - eur) * 420.0)
             penalties.append(base_p)
+            triggers["jump_pair"] = penalties[-1]
             evidence_notes.append(
                 f"停稳跳 {sj_h:g} 厘米，快速下蹲跳 {cmj_h:g} 厘米。相差 {gain_pct:g}%，低于本档 {round((eur_min - 1)*100)}% 的参考提升幅度。"
             )
@@ -947,11 +967,13 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
         })
         if dsi is not None and dsi < dsi_min:
             penalties.append(54.0 + min(36.0, (dsi_min - dsi) * 260.0))
+            triggers["peak_force_ratio"] = penalties[-1]
             evidence_notes.append(
                 f"起跳峰值力相当于最大拉力的 {round(dsi*100)}%，低于本档 {round(dsi_min*100)}% 的参考线。结合起跳用时复核快速发力。"
             )
         if rfdi_pct is not None and rfdi_pct < rfdi_min:
             penalties.append(48.0 + min(36.0, (rfdi_min - rfdi_pct) * 2.2))
+            triggers["early_force"] = penalties[-1]
             evidence_notes.append(
                 f"开始发力后的前 0.25 秒仅使出最大力气的 {rfdi_pct:g}%（目标至少 {rfdi_min:g}%），场上短暂触地时间内来不及把力气放出来"
             )
@@ -962,6 +984,7 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
                            note="发力偏慢" if rfd_bw_s < rfd_min else "发力速度达到参考线"))
         if rfd_bw_s < rfd_min:
             penalties.append(42.0 + min(30.0, (rfd_min - rfd_bw_s) * 4.5))
+            triggers["force_rise"] = penalties[-1]
             evidence_notes.append(f"力量上升偏慢，每秒增加 {rfd_bw_s:g} 倍体重，低于 {rfd_min:g} 倍参考线")
 
     # 3) Fast ground rebound & contact crispness (DJ30 RSI / CT / mRSI)
@@ -983,16 +1006,19 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
             })
             if dj30_rsi < dj_rsi_min:
                 penalties.append(48.0 + min(40.0, (dj_rsi_min - dj30_rsi) * 45.0))
+                triggers["rebound"] = penalties[-1]
                 evidence_notes.append(
                     f"30 厘米跳下快速反弹表现偏低（{dj30_rsi:.2f}，低于 {dj_rsi_min:.2f} 标准线），落地后回弹不够清脆"
                 )
             elif has_strong_base and dj30_rsi < 1.95:
                 penalties.append(44.0)
+                triggers["rebound"] = penalties[-1]
                 evidence_notes.append(f"深蹲与底盘力量不错，但 30 厘米跳下反弹（{dj30_rsi:.2f}）没有跟上力量水平")
             if dj30_ct is not None and dj30_ct > dj_ct_max:
                 penalties.append(46.0 + min(36.0, (dj30_ct - dj_ct_max) * 0.55))
+                triggers["contact"] = penalties[-1]
                 evidence_notes.append(
-                    f"从 30 厘米落下脚在地上停留了 {dj30_ct/1000:.2f} 秒（超过 {dj_ct_max/1000:.2f} 秒上限），脚粘在地上把弹性卸掉了"
+                    f"30 厘米反弹跳的触地用时为 {dj30_ct:g} 毫秒，超过本档 {dj_ct_max:g} 毫秒上限。复测时同时记录跳高。"
                 )
         if rsi_mod is not None:
             sc_mrsi = _ruler_higher(rsi_mod, 0.45, 0.68, 0.90)
@@ -1011,9 +1037,11 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
             })
             if rsi_mod < mrsi_min:
                 penalties.append(48.0 + min(38.0, (mrsi_min - rsi_mod) * 150.0))
+                triggers["takeoff"] = penalties[-1]
                 evidence_notes.append(f"原地起跳节奏偏慢（起跳效率 {rsi_mod:.2f}{ttt_str}，低于 {mrsi_min:.2f} 标准线），下蹲到底后转换不够果断")
             elif ttt_ms is not None and ttt_ms > (750 if is_elite_mode else 850):
                 penalties.append(43.0)
+                triggers["takeoff"] = penalties[-1]
                 evidence_notes.append(f"原地从下蹲到离地耗时 {ttt_ms/1000:.2f} 秒偏长，蹲到底转蹬地不够快")
 
     # 4) Barbell speed conversion (BCR), Takeoff Power (MCP), High-box hold (Gamma) & 10-Hop Endurance (SDI)
@@ -1032,6 +1060,7 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
             })
             if bcr < bcr_min:
                 penalties.append(43.0 + min(32.0, (bcr_min - bcr) * 240.0))
+                triggers["clean"] = penalties[-1]
                 evidence_notes.append(
                     f"高翻重量只占深蹲的 {round(bcr*100)}%（理想应达 {round(bcr_min*100)}% 以上），说明腿部慢力气没能顺畅转化成快速爆发"
                 )
@@ -1048,10 +1077,12 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
             })
             if mcp < mcp_min and has_strong_base:
                 penalties.append(45.0 + min(30.0, (mcp_min - mcp) * 1.8))
+                triggers["power"] = penalties[-1]
                 evidence_notes.append(f"虽然力量底子够，但起跳瞬间爆发功率偏低（{mcp:g}，低于 {mcp_min:g} 标准线）")
 
     if gamma is not None and gamma < gamma_min:
         penalties.append(44.0 + min(30.0, (gamma_min - gamma) * 210.0))
+        triggers["box_height"] = penalties[-1]
         evidence_notes.append(
             f"跳箱从 30 厘米升到 45 厘米后，反弹表现掉到了原来的 {round(gamma*100)}%（低于 {round(gamma_min*100)}% 保持线），遇到高冲击容易软腿卸力"
         )
@@ -1069,6 +1100,7 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
         })
         if sdi > sdi_max:
             penalties.append(42.0 + min(36.0, (sdi - sdi_max) * 2.2))
+            triggers["repeat"] = penalties[-1]
             evidence_notes.append(
                 f"叉腰连续快跳 10 次时，最后三跳比前几跳弹性衰减了 {sdi:g}%（超过 {sdi_max:g}% 上限），连续起跳后劲不足"
             )
@@ -1164,6 +1196,11 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
         "level": level,
         "level_label": level_label,
         "has_strong_base": has_strong_base, "conversion_gap": bool(conv),
+        "triggers": triggers,
+        "contact_reference_ms": dj_ct_max,
+        "rebound_reference": dj_rsi_min,
+        "decay_reference_pct": sdi_max,
+        "early_force_reference": rfdi_min,
         "long_contact": dj30_ct is not None and dj30_ct > dj_ct_max,
         "decay": sdi is not None and sdi > sdi_max,
         "summary": summary,
@@ -1428,6 +1465,12 @@ def coach_brief(diag: dict[str, Any], plan: dict[str, Any] | None = None, histor
             "headline": "测试数值或单位有冲突，请先核对重测",
             "action": "本次录入的数值超出了正常人体动作范围（例如停稳跳比下蹲跳还高、或落地未站稳），系统已暂停生成训练建议，请回看测试动作后重新录入。",
             "facts": [["当前体重", f"{d['bw_kg']:g} 公斤"]],
+            "decision": decision_sections(
+                ["本次测试未通过校验，暂无法根据这些数值判断短板。"],
+                ["先检查原始测试记录，确认每个数值对应的动作。"],
+                ["核对左右标签、重量和时间单位，以及站位和仪器零点。"],
+                ["更正录入或用同一设备重测异常项目，然后重新生成分析。"],
+            ),
             "tiers": {},
         }
 
@@ -1440,6 +1483,12 @@ def coach_brief(diag: dict[str, Any], plan: dict[str, Any] | None = None, histor
             "headline": "测试记录不足，请先补测力量或跳跃项目",
             "action": "请补充实测的跳高、左右出力、反弹或力量成绩。未测项目请留空。",
             "facts": [["当前体重", f"{d['bw_kg']:g} 公斤"]],
+            "decision": decision_sections(
+                [f"本次只有体重 {d['bw_kg']:g} 公斤，缺少可用于训练判断的成绩。"],
+                ["先选一个方便重复的动作收集基线，如双脚叉腰下蹲跳。"],
+                ["记录跳高和从下蹲到离地的用时，保持手臂姿势一致。"],
+                ["下一次沿用同一测法。想判断力量转化时，再补录同动作标准的深蹲重量。"],
+            ),
             "tiers": {},
         }
 

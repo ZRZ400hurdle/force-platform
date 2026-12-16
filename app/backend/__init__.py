@@ -1,3 +1,3 @@
 """Force Plate Biomechanics Workbench Backend Package."""
 
-APP_VERSION = "3.5.0"
+APP_VERSION = "3.6.0"

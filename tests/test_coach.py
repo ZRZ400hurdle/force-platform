@@ -82,6 +82,38 @@ class CoachCases(unittest.TestCase):
             el = next(d for d in t["dimensions"] if d["key"] == "elasticity")
             self.assertIn("力量转化一般", el["summary"])
 
+    def test_decision_uses_matching_training_and_retest_across_input_sets(self):
+        from backend.report_exporter import coach_lines
+
+        cases = (
+            ({"cmj_h_cm": 49}, "已记录双脚下蹲跳 49 厘米", "补记同一次下蹲跳"),
+            ({"sq_1rm": 88}, "88 公斤", "约为 112 公斤"),
+            ({"sq_1rm": 165, "cmj_h_cm": 52, "cmj_ttt_ms": 720, "sj_h_cm": 45}, "距队内 60 厘米目标", "720 毫秒"),
+            ({"dj30_rsi_ft": 1.40, "dj30_ct_ms": 295}, "295 毫秒", "250 毫秒以内"),
+            ({"sdi_10_pct": 25}, "25%", "18% 以内"),
+            ({"sl_cmj_l_h_cm": 31, "sl_cmj_r_h_cm": 35}, "单脚原地跳高度左右相差", "10% 以内"),
+            ({"tts_30_ms": 1520, "sq_1rm": 160, "cmj_h_cm": 46}, "1520 毫秒", "1300 毫秒以内"),
+        )
+        for data, evidence, target in cases:
+            result = self.service.run_stateless_diagnose(dict(bw_kg=80, **data))
+            brief = result["coach_brief"]
+            regular = brief["tiers"]["regular"]
+            for bundle in brief["tiers"].values():
+                for choice in bundle["choices"]:
+                    sections = choice["decision"]
+                    self.assertEqual([s["title"] for s in sections],
+                                     ["为什么这么判", "今天怎么安排", "现场观察", "下次复测"])
+                    self.assertTrue(all(s["lines"] and all(s["lines"]) for s in sections))
+            sections = regular["choices"][0]["decision"]
+            self.assertIn(evidence, " ".join(sections[0]["lines"]))
+            self.assertIn(target, " ".join(sections[-1]["lines"]))
+            report = "\n".join(coach_lines(result["diagnosis"], result["prescription"], brief))
+            self.assertIn(evidence, report)
+            self.assertIn(target, report)
+            if regular["review"] == "stop":
+                self.assertIn("暂停高冲击", regular["choices"][0]["action"])
+                self.assertFalse(regular["choices"][0]["plan"]["days"])
+
     def test_conversion_is_a_detail_not_an_extra_penalty(self):
         for height, grade in [(46.9, "力量转化差"), (47, "力量转化一般"),
                               (59.9, "力量转化一般"), (60, "达到转化目标")]:

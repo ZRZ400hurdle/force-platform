@@ -36,21 +36,28 @@ def coach_lines(diagnosis, prescription, brief=None, tier="regular", focus=""):
     if not bundle:
         yield brief["headline"]
         yield brief["action"]
+        for section in brief.get("decision", []):
+            for line in section["lines"]:
+                yield section["title"] + " · " + line
         return
     selected = next((c for c in bundle["choices"] if c["choice_id"] == focus), bundle["choices"][0])
     title = bundle["headline"] if selected["recommended"] or bundle["review"] == "stop" else "本阶段选择 · " + selected["title"]
     yield f"{bundle['tier_label']} · {title}"
     yield "本次安排 · " + selected["action"]
     for item in bundle["dimensions"]:
-        if item["measurable"]:
-            yield item["title"] + " · " + item["summary"]
+        yield item["title"] + " · " + item["summary"]
+    conversion = bundle.get("conversion")
+    if conversion:
+        yield "力量转化 · " + conversion["note"]
+    for section in selected.get("decision", []):
+        for line in section["lines"]:
+            yield section["title"] + " · " + line
     comparison = brief.get("comparison") or {}
     if comparison.get("pairs"):
         yield "与 " + comparison["date"] + " 相比 · " + "，".join(
             f"{p['label']} {p['before']} → {p['now']}（{p['change']}）" for p in comparison["pairs"])
-    yield "复测看什么 · " + selected["plan"]["retest_goal"]
-    if bundle["supplement"] and bundle["supplement"] != selected["plan"]["retest_goal"]:
-        yield "优先补测 · " + bundle["supplement"]
+    if not selected.get("decision"):
+        yield "复测看什么 · " + selected["plan"]["retest_goal"]
 
 
 def standard_lines(diagnosis):
