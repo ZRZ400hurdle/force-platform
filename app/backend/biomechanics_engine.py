@@ -34,7 +34,7 @@ def _safe_float(val: Any, default: float | None = None) -> float | None:
     try:
         f = float(val)
         return f if math.isfinite(f) else default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -64,11 +64,24 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
     log: list[str] = []
     vendor = str(raw.get("vendor", "canonical")).lower()
 
-    # Support VALD / Hawkin alias mapping
+    def number(data, key):
+        raw_value = data.get(key)
+        if raw_value is None or (isinstance(raw_value, str) and not raw_value.strip()):
+            return None
+        value = _safe_float(raw_value)
+        if isinstance(raw_value, bool) or value is None or abs(value) > 1e9:
+            raise ValueError(f"{key} 请输入有限数字，按字段单位填写。没有测量请留空。")
+        return value
+
+    def repetitions(key):
+        reps = pick(key, default=1.0)
+        if reps < 1 or not reps.is_integer():
+            raise ValueError(f"{key} 需要大于零的整数。")
+        return int(reps)
     def pick(*keys: str, default: float | None = None) -> float | None:
         for k in keys:
             if k in raw and raw[k] is not None and raw[k] != "":
-                v = _safe_float(raw[k])
+                v = number(raw, k)
                 if v is not None:
                     return v
         return default
@@ -87,21 +100,21 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
 
     # Barbell 1RM / 3-5RM Epley normalization
     sq_w = pick("sq_1rm", "SQ_1RM", "squat_kg", "squat")
-    sq_reps = int(pick("sq_reps", default=1) or 1)
+    sq_reps = repetitions("sq_reps")
     if sq_w is not None and sq_reps > 1:
         est = _epley_1rm(sq_w, sq_reps)
         log.append(f"深蹲 {sq_w:.1f}kg×{sq_reps}RM 经 Epley 公式换算为 1RM={est:.1f}kg")
         sq_w = est
 
     dl_w = pick("dl_1rm", "DL_1RM", "deadlift_kg", "deadlift")
-    dl_reps = int(pick("dl_reps", default=1) or 1)
+    dl_reps = repetitions("dl_reps")
     if dl_w is not None and dl_reps > 1:
         est = _epley_1rm(dl_w, dl_reps)
         log.append(f"硬拉 {dl_w:.1f}kg×{dl_reps}RM 经 Epley 公式换算为 1RM={est:.1f}kg")
         dl_w = est
 
     pc_w = pick("pc_1rm", "PC_1RM", "hang_clean_kg", "hangClean", "hc_1rm")
-    pc_reps = int(pick("pc_reps", default=1) or 1)
+    pc_reps = repetitions("pc_reps")
     if pc_w is not None and pc_reps > 1:
         est = _epley_1rm(pc_w, pc_reps)
         log.append(f"悬挂高翻 {pc_w:.1f}kg×{pc_reps}RM 经 Epley 公式换算为 1RM={est:.1f}kg")
@@ -151,7 +164,7 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
     # allow the original unit inference.
     def physical(data, keys, small_unit, si_unit, factor, limit):
         for key in keys:
-            x = _safe_float(data.get(key))
+            x = number(data, key)
             if x is None:
                 continue
             if key.endswith(small_unit) or key == "jumpHeightCm":
@@ -169,9 +182,18 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
 
     cmj_h_m = height("cmj_h_cm", "cmj_h_m", "CMJ_H", "cmjHeight", "jumpHeightCm")
     if extra["cmj_h_ft_cm"] is not None:
-        extra["cmj_height_method"] = "ft"
-        if cmj_h_m is None:
+        if extra["cmj_height_method"] == "impulse" and extra["cmj_h_imp_cm"] is not None:
+            cmj_h_m = extra["cmj_h_imp_cm"] / 100
+        elif cmj_h_m is None or extra["cmj_height_method"] == "ft":
             cmj_h_m = extra["cmj_h_ft_cm"] / 100
+            extra["cmj_height_method"] = "ft"
+        elif extra["cmj_height_method"] == "unspecified":
+            # Some vendors report a primary height and a different flight-time value.
+            # Never label the primary value as FT solely because both fields exist.
+            if math.isclose(cmj_h_m * 100, extra["cmj_h_ft_cm"], abs_tol=.01):
+                extra["cmj_height_method"] = "ft"
+            elif extra["cmj_h_imp_cm"] is not None and math.isclose(cmj_h_m * 100, extra["cmj_h_imp_cm"], abs_tol=.01):
+                extra["cmj_height_method"] = "impulse"
     elif extra["cmj_height_method"] == "ft" and cmj_h_m is not None:
         extra["cmj_h_ft_cm"] = cmj_h_m * 100
     elif extra["cmj_h_imp_cm"] is not None and cmj_h_m is None:
@@ -292,10 +314,16 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
     if isinstance(tts_stable_end, str):
         tts_stable_end = tts_stable_end.lower() not in ("false", "0", "no")
 
+    try:
+        test_date = date.fromisoformat(str(raw.get("test_date") or date.today()).strip().replace("/", "-"))
+    except ValueError as exc:
+        raise ValueError("测试日期无效，请使用年-月-日，例如 2026-12-16。") from exc
+    if not isinstance(raw.get("sport_position") or "general", str):
+        raise ValueError("专项位置应为文本。")
     normalized = {
         "vendor": vendor,
         **extra,
-        "test_date": raw.get("test_date") or date.today().isoformat(),
+        "test_date": test_date.isoformat(),
         "sport_position": raw.get("sport_position") or "general",
         "dj30_rsi_ft": dj30_rsi_ft_in, "dj30_rsi_jh": dj30_rsi_jh_in,
         "dj45_rsi_ft": dj45_rsi_ft_in, "dj45_rsi_jh": dj45_jh,
@@ -377,7 +405,7 @@ def validate_dirty_data(norm: dict[str, Any]) -> dict[str, Any]:
     # Rule 1: SJ height > CMJ height + 1.5 cm tolerance -> Pre-dip cheat
     cmj_h = norm.get("cmj_h_m")
     sj_h = norm.get("sj_h_m")
-    if cmj_h is not None and sj_h is not None:
+    if norm["cmj_protocol"] != "single" and cmj_h is not None and sj_h is not None:
         diff_cm = (sj_h - cmj_h) * 100.0
         if diff_cm > 1.5:
             errors.append({
@@ -580,7 +608,7 @@ def derive_metrics(norm, tier_info, alignment_log):
     ssi = (sj_h_cm / (sq_rel * 20.0)) if (sj_h_cm is not None and sq_rel and sq_rel > 0) else None
 
     # --- Derived Group 4: Slow SSC (EUR, RSI_mod) ---
-    eur = (norm["cmj_h_m"] / norm["sj_h_m"]) if (norm["cmj_h_m"] and norm["sj_h_m"] and norm["sj_h_m"] > 0) else None
+    eur = (norm["cmj_h_m"] / norm["sj_h_m"]) if (norm["cmj_protocol"] != "single" and norm["cmj_h_m"] and norm["sj_h_m"] and norm["sj_h_m"] > 0) else None
     cmj_ttt_s = norm["cmj_ttt_s"]
     rsi_mod = standards.mrsi(norm)
 
@@ -1739,7 +1767,7 @@ def _fit_banister_ode_tapering(
                 for od, oy in zip(obs_days, obs_y)
             ],
         },
-        "summary": ("历史数据不足，显示模拟曲线，不作个人赛前减量预测。"
+        "summary": ("同测法历史数据不足，暂不作个人赛前减量预测。"
                     if n_obs < 3 or d.get("rsi_mod") is None else
                     f"按周间隔和预设负荷拟合，仅供探索。模型峰值在第 +{best_offset} 天，"
                     f"相对模型当前值变化 {gain_pct:+.1f}%。"),

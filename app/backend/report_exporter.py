@@ -24,9 +24,33 @@ def _tex_escape(text: Any) -> str:
         ("~", r"\textasciitilde{}"),
         ("^", r"\textasciicircum{}"),
     ]
-    for old, new in replacements:
-        s = s.replace(old, new)
-    return s
+    mapping = dict(replacements)
+    return "".join(mapping.get(ch, ch) for ch in s)
+
+
+def coach_lines(diagnosis, prescription, brief=None, tier="regular", focus=""):
+    if brief is None:
+        from .coach import coach_brief
+        brief = coach_brief(diagnosis, prescription)
+    bundle = brief.get("tiers", {}).get(tier) or brief.get("tiers", {}).get("regular")
+    if not bundle:
+        yield brief["headline"]
+        yield brief["action"]
+        return
+    selected = next((c for c in bundle["choices"] if c["choice_id"] == focus), bundle["choices"][0])
+    title = bundle["headline"] if selected["recommended"] or bundle["review"] == "stop" else "本阶段选择 · " + selected["title"]
+    yield f"{bundle['tier_label']} · {title}"
+    yield "本次安排 · " + selected["action"]
+    for item in bundle["dimensions"]:
+        if item["measurable"]:
+            yield item["title"] + " · " + item["summary"]
+    comparison = brief.get("comparison") or {}
+    if comparison.get("pairs"):
+        yield "与 " + comparison["date"] + " 相比 · " + "，".join(
+            f"{p['label']} {p['before']} → {p['now']}（{p['change']}）" for p in comparison["pairs"])
+    yield "复测看什么 · " + selected["plan"]["retest_goal"]
+    if bundle["supplement"] and bundle["supplement"] != selected["plan"]["retest_goal"]:
+        yield "优先补测 · " + bundle["supplement"]
 
 
 def standard_lines(diagnosis):
@@ -46,7 +70,7 @@ def standard_lines(diagnosis):
         if r["value"] is not None:
             yield f"{r['label']} {r['value']:.5g} {r['unit']} · {r['result']} · {r['reference']}（{r['source']}）"
     if not diagnosis["waveform_attached"]:
-        yield "本次未导入波形，MBDI 模拟数据仅用于演示。"
+        yield "本次只有汇总成绩，没有原始双板曲线，不作波形或 MBDI 判读。"
 
 
 def generate_latex_report(
@@ -54,6 +78,7 @@ def generate_latex_report(
     diagnosis: dict[str, Any],
     prescription: dict[str, Any],
     mf_data: dict[str, Any] | None = None,
+    *, brief=None, tier="regular", focus="",
 ) -> str:
     """Generates a XeLaTeX-ready bilingual (Chinese/English) biomechanics report."""
     d = {k: "-" if v is None else round(v, 4) if isinstance(v, float) else v
@@ -61,6 +86,7 @@ def generate_latex_report(
     gate_a = {k: "-" if v is None else v for k, v in diagnosis["gates"]["safety_mahalanobis"].items()}
     gate_b = diagnosis["gates"]["bayesian_fatigue"]
     arch = diagnosis["archetype"]
+    guidance = "\n".join(_tex_escape(line) + r"\par" for line in coach_lines(diagnosis, prescription, brief, tier, focus))
     tier = diagnosis["tier"]
     ode = diagnosis["ode_tapering"]
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -107,7 +133,7 @@ def generate_latex_report(
 \\definecolor{{tealok}}{{HTML}}{{0F766E}}
 
 \\title{{\\textbf{{力台神经肌肉生物力学诊断与确定性处方报告}} \\\\ \\large Force Plate Neuromuscular Diagnostics \\& Deterministic Prescription Report}}
-\\author{{力台数据解读工作台 · 确定性算法内核 v2.1}}
+\\author{{力台数据解读工作台 · 确定性算法内核}}
 \\date{{{now_str}}}
 
 \\begin{{document}}
@@ -124,6 +150,8 @@ def generate_latex_report(
 \\hrule
 \\vspace{{0.6em}}
 
+\\section*{{教练速读}}
+{guidance}
 \\section*{{数据标准与当日调整}}
 {standards_text}
 \\section*{{一、顶层双门控与耦合定型 / Top-Level Dual Gates \\& Primary Archetype}}
@@ -173,7 +201,7 @@ $\\text{{ILA}}_{{\\text{{RSI}}}}$ & {d['ila_rsi_pct']}\\% & USR & {d['usr']} & $
 \\end{{longtable}}
 
 \\subsection*{{当日调整后的训练计划}}
-{plan_text}
+{plan_text or "当前信息不足，先补测，再确定训练负荷。"}
 {mf_section}
 
 \\section*{{六、力台 × VBT 跨周期减量窗口预测 / Banister ODE Tapering Forecast}}
@@ -188,6 +216,7 @@ def generate_printable_html_report(
     diagnosis: dict[str, Any],
     prescription: dict[str, Any],
     mf_data: dict[str, Any] | None = None,
+    *, brief=None, tier="regular", focus="",
 ) -> str:
     """Generates a self-contained print/PDF-ready bilingual clinical HTML report."""
     esc = lambda v: html.escape(str("-" if v is None else v))
@@ -236,6 +265,11 @@ def generate_printable_html_report(
   th, td {{ border:1px solid #cbd5e1; padding:6px 8px; text-align:left; vertical-align:top; }}
   th {{ background:#f1f5f9; font-weight:600; }}
   code {{ font-family:Consolas,monospace; font-size:11.5px; }}
+    tr, .coach {{ break-inside: avoid; }}
+    .coach {{ border-left:4px solid #0f766e; background:#f0fdfa; padding:10px 14px; }}
+    .coach p {{ margin:4px 0; }}
+    .coach p:first-child {{ font-size:17px; font-weight:700; }}
+    body {{ overflow-wrap:anywhere; }}
   .no-print {{ margin-bottom:14px; }}
   @media print {{ .no-print {{ display:none; }} body {{ margin:0; }} }}
 </style>
@@ -245,6 +279,7 @@ def generate_printable_html_report(
 <h1>力台神经肌肉生物力学诊断与确定性处方报告 <span style="font-size:12px;font-weight:400;color:#475569;">Force Plate Clinical Diagnostic Report</span></h1>
 <div class="meta">
   <div><b>运动员:</b> {esc(athlete['name'])} {esc(athlete.get('jersey',''))}</div>
+  <div><b>测试日期</b> {esc(diagnosis['normalized_input']['test_date'])}</div>
   <div><b>队伍:</b> {esc(athlete.get('team',''))}</div>
   <div><b>常模库:</b> {esc(diagnosis['norm_library']['label'])}</div>
   <div><b>分级:</b> {esc(diagnosis['tier']['label'])}</div>
@@ -252,6 +287,7 @@ def generate_printable_html_report(
   <div><b>生成时间:</b> <code>{now_str}</code></div>
 </div>
 
+<section class="coach">{''.join('<p>' + esc(line) + '</p>' for line in coach_lines(diagnosis, prescription, brief, tier, focus))}</section>
 <h2>数据标准与当日调整</h2>
 <ul>{''.join('<li>' + esc(line) + '</li>' for line in standard_lines(diagnosis))}</ul>
 <h2>1. 顶层双门控与主耦合画像 (Top-Level Dual Gates &amp; Archetype)</h2>
@@ -287,7 +323,7 @@ def generate_printable_html_report(
 
 <h3>当日调整后的训练计划</h3>
 <table><tr><th>日程</th><th>模块</th><th>动作</th><th>执行说明</th></tr>
-{''.join('<tr>' + ''.join('<td>' + esc(slot[k]) + '</td>' for k in ('day','slot','exercise','prescription')) + '</tr>' for slot in prescription["final_weekly_plan"])}
+{''.join('<tr>' + ''.join('<td>' + esc(slot[k]) + '</td>' for k in ('day','slot','exercise','prescription')) + '</tr>' for slot in prescription["final_weekly_plan"]) or '<tr><td colspan="4">当前信息不足，先补测，再确定训练负荷。</td></tr>'}
 </table>
 {mf_html}
 

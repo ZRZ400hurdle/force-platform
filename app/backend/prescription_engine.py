@@ -104,7 +104,7 @@ def generate_prescription_diff(
     monitor = f["monitoring"]
     rd = diagnosis["readiness"]
     has_base = monitor["baseline"] is not None
-    protected = gate_a["veto"] or f["today"] == "WHITE"
+    protected = rd["light"] == "RED" or gate_a["veto"] or f["today"] == "WHITE"
     if not diagnosis["dirty_data_gate"]["passed"]:
         add_card("P0_INVALID", "P0", "请核对数据后复测", "INVALID", "输入校验",
                  " / ".join(e["message"] for e in diagnosis["dirty_data_gate"]["errors"]),
@@ -156,6 +156,16 @@ def generate_prescription_diff(
             if use_cmj and f["phase"]["quadrant"] and f["today"] in ("PURPLE", "GOLD"):
                 slot = plan_slots["S1_MAIN_STR"]
                 slot["prescription"] += f" · 分段重点（{f['phase']['quadrant']}）{f['actions'][-1]}"
+        # Do not turn an isolated result into a full default lifting week.
+        # The existing monitored-baseline protocol keeps its own scaling rules.
+        strength = any(d.get(k) is not None for k in ("sq_rel", "dl_rel", "pc_rel", "floor_clean_rel", "imtp_rel"))
+        jump = any(d.get(k) is not None for k in ("rsi_mod", "dj30_rsi_ft", "eur", "sdi_10_pct", "cmj_h_cm"))
+        if not protected and not has_base and not (strength and jump):
+            plan_slots.clear()
+            for card in diff_cards:
+                card["trace"]["override_action"] = "只记录已测表现，补齐力量和跳跃测试后再排课。"
+                card["trace"]["params_badge"] = "待补测"
+                card["status_tag"] = "HOLD"
         return _finalize_prescription(ratios, plan_slots, diff_cards, tier, rd)
 
     if tier == "L3":

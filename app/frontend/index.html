@@ -22,12 +22,13 @@
         </svg>
       </span>
         <span class="brand-title">力台数据解读工作台</span>
-        <span class="brand-sub" id="build-label">v3.2 · 本机</span>
+        <span class="brand-sub" id="build-label">v3.5</span>
     </div>
 
-    <!-- One Core, Dual Role Views -->
+    <!-- Three views share the selected session. -->
     <div class="role-switch" role="tablist" aria-label="视图模式切换">
         <button type="button" class="role-btn" id="btn-role-coach" role="tab" aria-selected="true" aria-controls="view-coach">教练看板</button>
+        <button type="button" class="role-btn" id="btn-role-visual" role="tab" aria-selected="false" aria-controls="view-visual">数据可视化</button>
         <button type="button" class="role-btn" id="btn-role-lab" role="tab" aria-selected="false" aria-controls="view-lab">专业分析</button>
     </div>
 
@@ -50,15 +51,15 @@
   </header>
     <div class="snapshot-info" hidden id="snapshot-info"><strong>离线副本</strong><span id="snapshot-stamp"></span><span>仅供查看与打印，复测或改课请回到本机工作台。</span></div>
 
-    <main id="view-coach" class="coach-view" aria-label="教练看板">
+    <main id="team-workspace" class="coach-view" aria-label="队员测试">
       <div class="coach-top-bar">
         <div class="coach-heading">
-          <h1>全队三大能力短板与训练看板</h1>
-          <span>直连专业分析关键指标，按队员实测自动识别短板、排定优先级并生成补强方案。</span>
+          <h1 id="team-title">教练决策</h1>
+          <span id="team-subtitle">先看今天能练什么，再选训练重点和复测目标。</span>
         </div>
         <div class="coach-tier-box" role="group" aria-label="选择评判参考档位">
-          <span>参考标准档位：</span>
-          <button type="button" class="coach-tier-btn" data-coach-tier="regular" aria-pressed="true" title="宽区间达标线，适合高中校队、青训与高校普通受训运动员">普通训练组（默认）</button>
+          <span>参考标准</span>
+          <button type="button" class="coach-tier-btn" data-coach-tier="regular" aria-pressed="true" title="宽区间达标线，适合高中校队、青训与高校普通受训运动员">普通训练组</button>
           <button type="button" class="coach-tier-btn" data-coach-tier="elite" aria-pressed="false" title="高水平拔高线，适合省市专业队、高水平主力队员">精英高水平组</button>
         </div>
       </div>
@@ -67,8 +68,9 @@
         <button type="button" data-filter="all" aria-pressed="true">全部队员 <b id="count-all">—</b></button>
         <button type="button" data-filter="asymmetry" aria-pressed="false">左右腿不均衡 <b id="count-asymmetry">—</b></button>
         <button type="button" data-filter="strength" aria-pressed="false">绝对力量偏弱 <b id="count-strength">—</b></button>
-        <button type="button" data-filter="elasticity" aria-pressed="false">弹性利用偏低 <b id="count-elasticity">—</b></button>
-        <button type="button" data-filter="balanced" aria-pressed="false">全面达标 <b id="count-balanced">—</b></button>
+        <button type="button" data-filter="elasticity" aria-pressed="false">转化与弹性偏弱 <b id="count-elasticity">—</b></button>
+        <button type="button" data-filter="balanced" aria-pressed="false">三项达标 <b id="count-balanced">—</b></button>
+        <button type="button" data-filter="partial" aria-pressed="false">待补测 <b id="count-partial">—</b></button>
       </nav>
 
       <div class="coach-layout">
@@ -87,104 +89,126 @@
             </div>
             <div class="coach-tools">
               <button type="button" class="btn" id="btn-coach-retest">录入复测</button>
-              <button type="button" class="btn" id="btn-coach-to-lab">查看专业分析双档标准 →</button>
+              <button type="button" class="btn" id="btn-sibling">查看数据图表 →</button>
+              <button type="button" class="btn" id="btn-coach-to-lab">专业依据</button>
             </div>
           </header>
 
-          <dl id="coach-facts" aria-label="本次实测速览"></dl>
 
-          <section class="coach-priority-box" aria-live="polite">
-            <span class="coach-priority-tag" id="coach-tier-tag">当前对照：普通训练组标准</span>
-            <h2 id="coach-headline"></h2>
-            <p id="coach-action"></p>
-          </section>
-
-          <!-- 3 Core Capability Cards + Coach Choice Selector -->
-          <section aria-label="三大核心能力诊断与优先级选择" style="display:flex; flex-direction:column; gap:12px;">
-            <div class="coach-dim-grid" id="coach-dim-cards"></div>
-            <div class="coach-choice-wrap" id="coach-choice-wrap">
-              <div class="coach-choice-head">
-                <span>选择本阶段要主攻的训练方案（系统已按薄弱严重度排好优先级，教练可自由点选切换）：</span>
-                <span id="coach-active-choice-badge" style="color:var(--cobalt);"></span>
-              </div>
-              <div class="coach-choice-buttons" id="coach-choice-buttons"></div>
-            </div>
-          </section>
-
-          <!-- 3 Plain-Language Visual Charts -->
-          <section class="coach-vis-section" id="coach-vis-section" aria-label="三大能力直观数据图">
-            <div class="coach-vis-head">
-              <h3>三大能力直观数据图（鼠标移入可看具体数字）</h3>
-              <span>零公式直观标尺 · 蓝边框为当前所选主攻方向</span>
-            </div>
-            <div class="coach-vis-grid">
-              <div class="coach-vis-card" id="coach-vis-card-asymmetry">
-                <div class="coach-vis-card-top">
-                  <div>
-                    <h4>1. 左右腿均衡度天平图（单脚跳、连续跳、下蹲与落地分担）</h4>
-                    <span class="coach-vis-sub">中线代表左右各出一半力；圆点落在中间绿色带内说明两条腿均衡，越往外偏说明单腿硬扛越明显</span>
-                  </div>
-                  <span class="coach-rank-pill" id="vis-badge-asymmetry"></span>
+          <section id="view-coach" class="team-pane" role="tabpanel" aria-labelledby="btn-role-coach">
+            <section class="coach-priority-box" aria-live="polite">
+              <span class="coach-priority-tag" id="coach-tier-tag">当前对照：普通训练组标准</span>
+              <h2 id="coach-headline"></h2>
+              <p id="coach-action"></p>
+              <p id="coach-next" hidden></p>
+            </section>
+            <section class="conversion-row" id="coach-conversion" hidden>
+              <h3>深蹲力量能否转成跳高</h3>
+              <strong id="conversion-grade"></strong>
+              <p id="conversion-note"></p>
+            </section>
+            <!-- 3 Core Capability Cards + Coach Choice Selector -->
+            <section aria-label="三大核心能力诊断与优先级选择" style="display:flex; flex-direction:column; gap:12px;">
+              <div class="coach-dim-grid" id="coach-dim-cards"></div>
+              <div class="coach-choice-wrap" id="coach-choice-wrap">
+                <div class="coach-choice-head">
+                <span>选择本阶段的训练重点</span>
+                  <span id="coach-active-choice-badge" style="color:var(--cobalt);"></span>
                 </div>
-                <div class="coach-canvas-box"><canvas id="chart-coach-asym"></canvas></div>
+                <div class="coach-choice-buttons" id="coach-choice-buttons"></div>
               </div>
+            </section>
 
-              <div class="coach-vis-card" id="coach-vis-card-strength">
-                <div class="coach-vis-card-top">
-                  <div>
-                    <h4>2. 空身弹跳 vs 杠铃底盘力量尺码对比图</h4>
-                    <span class="coach-vis-sub">上半部分是能跳多高，下半部分是腿上杠铃力量有多大；若弹跳冲到右边精英区、力量却留在左边，说明“弹跳好但底盘虚”</span>
-                  </div>
-                  <span class="coach-rank-pill" id="vis-badge-strength"></span>
+            <!-- Plain-Language Breakdown & On-Floor Coaching Cues -->
+            <section class="coach-guidance-grid" id="coach-guidance-grid">
+              <div class="coach-guide-box">
+                <h3 id="coach-why-title">为什么建议补这一项（大白话看本质）</h3>
+                <ul class="coach-guide-list" id="coach-why-list"></ul>
+              </div>
+              <div class="coach-guide-box">
+                <h3>现场观察</h3>
+                <ul class="coach-guide-list" id="coach-tips-list"></ul>
+                <div class="coach-quote-banner" id="coach-quote-box"></div>
+              </div>
+            </section>
+
+            <!-- Actionable Training Schedule Tied Directly to Chosen Shortcoming -->
+            <section class="coach-plan-panel" id="coach-plan-panel">
+              <div class="coach-plan-top">
+                <div>
+                  <h3 id="coach-plan-title">本周针对性补强训练课表</h3>
                 </div>
-                <div class="coach-canvas-box"><canvas id="chart-coach-str"></canvas></div>
               </div>
+              <div class="coach-retest-bar"><b>下次复测看什么　</b><span id="coach-retest"></span></div>
+              <details id="coach-program"><summary>展开参考练习，训练量由教练结合当日状态确认</summary>
+                <div id="coach-schedule"></div>
+              </details>
+            </section>
 
-              <div class="coach-vis-card" id="coach-vis-card-elasticity">
-                <div class="coach-vis-card-top">
-                  <div>
-                    <h4>3. 下蹲借力与快速反弹效率图</h4>
-                    <span class="coach-vis-sub">看快速下蹲能不能比死起跳多跳一截、0.25秒一眨眼能不能把劲使出来、落地能不能像踩弹簧立刻弹起</span>
+            <footer class="coach-footer">
+              <div>训练建议供现场复核，不能替代伤病诊断。<div id="coach-sync-receipt" role="status"></div></div>
+              <div class="coach-tools">
+                <button type="button" class="btn" id="btn-coach-image">保存决策图</button>
+                <button type="button" class="btn" id="btn-coach-print">打印决策 / 存为 PDF</button>
+                <button type="button" class="btn btn-primary" id="btn-coach-sync">保存所选训练安排</button>
+              </div>
+            </footer>
+          </section>
+          <section id="view-visual" class="team-pane" role="tabpanel" aria-labelledby="btn-role-visual" hidden>
+            <h3 id="visual-tier">本次成绩</h3>
+            <div id="coach-comparison" hidden></div>
+            <dl id="coach-facts" aria-label="本次实测速览"></dl>
+
+            <p id="visual-empty" class="decision-caption" hidden>本次没有可绘制的成绩。补测跳高、负重或左右出力后，可在这里查看对比。</p>
+            <!-- 3 Plain-Language Visual Charts -->
+            <section class="coach-vis-section" id="coach-vis-section" aria-label="三大能力直观数据图">
+              <div class="coach-vis-head">
+                <h3>本次测试对比</h3><span>指向图表可查看具体成绩</span>
+              </div>
+              <div class="coach-vis-grid">
+                <div class="coach-vis-card" id="coach-vis-card-asymmetry">
+                  <div class="coach-vis-card-top">
+                    <div>
+                      <h4>左右腿出力与落地分担</h4>
+                    <span class="coach-vis-sub">圆点偏向数值较大的一侧。比较时要分清是跳得更高，还是落地受力更多。</span>
+                    </div>
+                    <span class="coach-rank-pill" id="vis-badge-asymmetry"></span>
                   </div>
-                  <span class="coach-rank-pill" id="vis-badge-elasticity"></span>
+                  <div class="coach-canvas-box"><canvas id="chart-coach-asym"></canvas></div>
                 </div>
-                <div class="coach-canvas-box"><canvas id="chart-coach-elas"></canvas></div>
+
+                <div class="coach-vis-card" id="coach-vis-card-strength">
+                  <div class="coach-vis-card-top">
+                    <div>
+                      <h4>弹跳高度与下肢力量</h4>
+                    <span class="coach-vis-sub">跳高和负重分开看。只测了跳高时，还不能判断腿部力量。</span>
+                    </div>
+                    <span class="coach-rank-pill" id="vis-badge-strength"></span>
+                  </div>
+                  <div class="coach-canvas-box"><canvas id="chart-coach-str"></canvas></div>
+                </div>
+
+                <div class="coach-vis-card" id="coach-vis-card-elasticity">
+                  <div class="coach-vis-card-top">
+                    <div>
+                      <h4>下蹲借力与快速反弹</h4>
+                    <span class="coach-vis-sub">同时看起跳高度和用时。只追求动作快，可能会跳得更低。</span>
+                    </div>
+                    <span class="coach-rank-pill" id="vis-badge-elasticity"></span>
+                  </div>
+                  <div class="coach-canvas-box"><canvas id="chart-coach-elas"></canvas></div>
+                </div>
               </div>
-            </div>
-          </section>
+            </section>
 
-          <!-- Plain-Language Breakdown & On-Floor Coaching Cues -->
-          <section class="coach-guidance-grid" id="coach-guidance-grid">
-            <div class="coach-guide-box">
-              <h3 id="coach-why-title">为什么建议补这一项（大白话看本质）</h3>
-              <ul class="coach-guide-list" id="coach-why-list"></ul>
-            </div>
-            <div class="coach-guide-box">
-              <h3>训练场上怎么盯动作（带队三大抓手）</h3>
-              <ul class="coach-guide-list" id="coach-tips-list"></ul>
-              <div class="coach-quote-banner" id="coach-quote-box"></div>
-            </div>
-          </section>
-
-          <!-- Actionable Training Schedule Tied Directly to Chosen Shortcoming -->
-          <section class="coach-plan-panel" id="coach-plan-panel">
-            <div class="coach-plan-top">
-              <div>
-                <h3 id="coach-plan-title">本周针对性补强训练课表</h3>
-                <span style="font-size:13px; color:var(--ink-muted);">以下动作与上方所选短板一一对应；已录入最大重量的动作自动算好建议挂片公斤数。</span>
+            <footer class="coach-footer">
+              <span>只显示本次可绘制的项目。空缺成绩不计为零。</span>
+              <div class="coach-tools">
+                <button type="button" class="btn" id="btn-visual-print">打印图表 / 存为 PDF</button>
+                <button type="button" class="btn btn-primary" id="btn-visual-image">保存图表长图</button>
               </div>
-            </div>
-            <div class="coach-retest-bar"><b>下次复测过关目标：</b><span id="coach-retest"></span></div>
-            <div id="coach-schedule"></div>
+            </footer>
           </section>
-
-          <footer class="coach-footer">
-            <div>基于专业数据分析普通组 / 精英组双档核心指标自动生成，最终执行以教练临场复核为准。<div id="coach-sync-receipt" role="status"></div></div>
-            <div class="coach-tools">
-              <button type="button" class="btn" id="btn-coach-print">打印当前方案 / 存为 PDF</button>
-              <button type="button" class="btn btn-primary" id="btn-coach-sync">保存所选训练安排</button>
-            </div>
-          </footer>
         </article>
       </div>
     </main>
@@ -192,7 +216,7 @@
   <!-- ====================================================================
        VIEW 2: S&C COACH / RESEARCH DEEP WORKBENCH (体能师与科研深度工作台)
        ==================================================================== -->
-  <div id="view-lab" class="lab-shell hidden">
+  <div id="view-lab" class="lab-shell hidden" role="tabpanel" aria-labelledby="btn-role-lab">
     <!-- Left Roster Sidebar -->
     <aside class="roster-rail" aria-label="运动员队列">
       <div class="rail-head">
@@ -322,7 +346,7 @@
             <div class="panel-head">
               <div>
                 <h3 class="panel-title">3. 时相对齐双波形叠加图 (Phase-Aligned F-t &amp; v-t)</h3>
-                  <span class="panel-subtitle">实线为当前波形或模拟示例，虚线为模型对照。查看下方数据来源。</span>
+                  <span class="panel-subtitle">实线为本次实测，虚线为本人相同测试方式下此前跳得最高的一次。</span>
               </div>
               <button type="button" class="btn btn-sm" data-export-canvas="chart-waveform">导出 PNG</button>
             </div>
@@ -755,7 +779,7 @@
 
     <!-- Manual 11-metric Form -->
     <form id="form-manual-ingest">
-      <p class="entry-help">请填本次实测值，没测的项目留空。同一次测试有多次试跳时，填 2 至 3 次有效试跳的平均值。</p>
+      <p class="entry-help">新队员用新编号，复测沿用原编号和姓名。只填本次实测值，没测的项目留空。</p>
           <div class="form-grid">
         <div class="field"><label>运动员编号（必填）</label><input name="athlete_id" placeholder="运动员唯一编号" required></div>
         <div class="field"><label>姓名（必填）</label><input name="athlete_name" placeholder="运动员姓名" required></div>

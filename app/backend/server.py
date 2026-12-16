@@ -34,7 +34,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, unquote, quote
 
 import numpy as np
 
@@ -62,11 +62,26 @@ class WorkbenchService:
     def __init__(self, db_path: Path = DB_PATH) -> None:
         self.db = WorkbenchDB(db_path)
 
-    def _collect_team_healthy_matrix(self) -> list[list[float]]:
+    def _usable_sessions(self, athlete_id, *, with_waveforms=False):
+        # Keep malformed legacy rows out of cohort calculations without deleting them.
+        valid, skipped = [], 0
+        for session in self.db.get_sessions(athlete_id, with_waveforms=with_waveforms):
+            try:
+                n, _ = normalize_vendor_payload(session["payload"])
+                if validate_dirty_data(n)["passed"]:
+                    valid.append(session)
+                    continue
+            except (ValueError, TypeError, OverflowError):
+                pass
+            skipped += 1
+        return valid, skipped
+
+    def _collect_team_healthy_matrix(self, groups=None) -> list[list[float]]:
         """Builds empirical healthy baseline vectors from latest sessions of low-risk squad members."""
         mat: list[list[float]] = []
-        for ath in self.db.list_athletes():
-            sessions = self.db.get_sessions(ath["id"])
+        if groups is None:
+            groups = (self._usable_sessions(ath["id"])[0] for ath in self.db.list_athletes())
+        for sessions in groups:
             if not sessions:
                 continue
             latest = sessions[-1]["payload"]
@@ -111,93 +126,42 @@ class WorkbenchService:
         all_sessions: list[dict[str, Any]],
         diagnosis: dict[str, Any],
     ) -> dict[str, Any]:
-        """
-        Returns Phase-Aligned Current vs PB waveform comparison (F-t & v-t)
-        plus Lab Pro dual-plate 1000Hz RB-YMFDXA / MBDI analysis.
-        Uses uploaded Channel B waveform if stored on latest session; otherwise generates
-        exact impulse-conserving dual-plate calibration waveform from the athlete's parameters
-        (transparently tagged as 'channel_b_raw' vs 'impulse_model').
-        """
-        d = diagnosis["derived"]
-        if latest_session.get("waveform") and latest_session["waveform"].get("series"):
-            cur_wf = latest_session["waveform"]
-            cur_source = "channel_b_raw"
-        else:
-            # Determine micro-phase lag from hidden/overt asymmetry so MF-DXA reflects biomechanical risk faithfully
-            ecc_asym = d.get("cmj_asym_ecc") or 3.5
-            con_asym = d.get("cmj_asym_con") or 2.5
-            ila = d.get("ila_rsi_pct") or 5.0
-            # Hidden compensation or high asymmetry exhibits measurable cross-scale micro-lag (6-14ms)
-            lag_ms = 0.0
-            if diagnosis["gates"]["safety_mahalanobis"]["veto"] or ila > 12.0:
-                lag_ms = min(16.0, 4.0 + 0.55 * ila)
-            elif abs(ecc_asym) > 8.0:
-                lag_ms = 5.5
-            syn = generate_synthetic_cmj_waveform(
-                bw_kg=d["bw_kg"],
-                cmj_h_cm=d["cmj_h_cm"] or 48.0,
-                cmj_pf_bw=d["cmj_pf_bw"] or 3.1,
-                cmj_ttt_ms=d["cmj_ttt_ms"] or 760.0,
-                asym_ecc_pct=ecc_asym,
-                asym_con_pct=con_asym,
-                tts_ms=d["tts_30_ms"] or 980.0,
-                land_pf_bw=d["land_pf_bw"] or 3.7,
-                micro_phase_lag_ms=lag_ms,
-                seed=abs(hash(latest_session["athlete_id"])) % 10000,
-            )
-            cur_wf = analyze_cmj_waveform(syn["fz_l"], syn["fz_r"], fs=syn["fs"], test_type="CMJ")
-            cur_source = "impulse_reconstructed"
-
-        # Personal Best (PB) baseline waveform: best RSImod among athlete's history (or +7% sharper fresh baseline)
-        pb_h = (d["cmj_h_cm"] or 48.0) * 1.04
-        pb_pf = (d["cmj_pf_bw"] or 3.1) * 1.07
-        pb_ttt = max(620.0, (d["cmj_ttt_ms"] or 760.0) * 0.88)
-        for s in all_sessions:
-            n_s, _ = normalize_vendor_payload(s["payload"])
-            if n_s["cmj_h_m"] and n_s["cmj_ttt_s"]:
-                h_c = n_s["cmj_h_m"] * 100.0
-                if h_c > pb_h:
-                    pb_h = h_c
-                    pb_ttt = n_s["cmj_ttt_s"] * 1000.0
-                    pb_pf = n_s["cmj_pf_bw"] or pb_pf
-
-        pb_syn = generate_synthetic_cmj_waveform(
-            bw_kg=d["bw_kg"],
-            cmj_h_cm=pb_h,
-            cmj_pf_bw=pb_pf,
-            cmj_ttt_ms=pb_ttt,
-            asym_ecc_pct=2.2,
-            asym_con_pct=1.8,
-            tts_ms=860.0,
-            land_pf_bw=3.3,
-            micro_phase_lag_ms=0.0,
-            seed=999,
-        )
-        pb_wf = analyze_cmj_waveform(pb_syn["fz_l"], pb_syn["fz_r"], fs=pb_syn["fs"], test_type="CMJ")
-
-        return {
-            "source": cur_source,
-            "current": cur_wf,
-            "pb_baseline": {
-                "phases_ms": pb_wf["phases_ms"],
-                "extracted_metrics": pb_wf["extracted_metrics"],
-                "series": pb_wf["series"],
-            },
-            "braking_impulse_delta_ns": round(
-                cur_wf["extracted_metrics"]["braking_impulse_ns"] - pb_wf["extracted_metrics"]["braking_impulse_ns"], 1
-            ),
-            "ttt_delta_ms": round(
-                cur_wf["extracted_metrics"]["cmj_ttt_ms"] - pb_wf["extracted_metrics"]["cmj_ttt_ms"], 1
-            ),
-        }
+        """Only measured, protocol-matched records can supply waveform comparisons."""
+        current = latest_session.get("waveform")
+        result = {"source": "summary_only", "current": None, "pb_baseline": None,
+                  "braking_impulse_delta_ns": None, "ttt_delta_ms": None, "pb_date": None}
+        if not current or not current.get("series"):
+            return result
+        result.update(source="channel_b_raw", current=current)
+        n = diagnosis["normalized_input"]
+        prior = []
+        for session in all_sessions[:-1]:
+            wf = session.get("waveform")
+            if not wf or not wf.get("series"):
+                continue
+            old, _ = normalize_vendor_payload(session["payload"])
+            if (old["cmj_protocol"], old["cmj_height_method"]) != (n["cmj_protocol"], n["cmj_height_method"]):
+                continue
+            if old["cmj_h_m"] is not None:
+                prior.append((old["cmj_h_m"], session))
+        if prior:
+            best = max(prior, key=lambda pair: pair[0])[1]
+            pb = best["waveform"]
+            result.update(pb_baseline=pb, pb_date=best["test_date"])
+            for label, key in (("braking_impulse_delta_ns", "braking_impulse_ns"), ("ttt_delta_ms", "cmj_ttt_ms")):
+                new, old = (wf["extracted_metrics"].get(key) for wf in (current, pb))
+                if new is not None and old is not None:
+                    result[label] = round(new - old, 1)
+        return result
 
     def get_squad_overview(self) -> dict[str, Any]:
-        team_mat = self._collect_team_healthy_matrix()
         athletes = self.db.list_athletes()
+        sessions_by_id = {ath["id"]: self._usable_sessions(ath["id"]) for ath in athletes}
+        team_mat = self._collect_team_healthy_matrix(rows for rows, _ in sessions_by_id.values())
         roster = []
         dsi_points = []
         for ath in athletes:
-            sessions = self.db.get_sessions(ath["id"])
+            sessions, skipped = sessions_by_id[ath["id"]]
             if not sessions:
                 continue
             latest = sessions[-1]
@@ -207,10 +171,9 @@ class WorkbenchService:
             payload["test_date"] = latest["test_date"]
             diag = run_full_diagnosis(payload, history_sessions=hist_metrics, team_healthy_matrix=team_mat)
             d = diag["derived"]
-            plan = generate_prescription_diff(diag, coach_decisions=self.db.get_coach_decisions(ath["id"], latest["id"]))
+            tags = coach_squad_tags(diag)
             roster.append({
-                "coach_status": coach_squad_tags(diag)["coach_status"],
-                "coach_tags": coach_squad_tags(diag),
+                "coach_status": tags["coach_status"], "coach_tags": tags, "skipped_sessions": skipped,
                 "athlete": ath,
                 "session_id": latest["id"],
                 "test_date": latest["test_date"],
@@ -295,14 +258,14 @@ class WorkbenchService:
         ath = self.db.get_athlete(athlete_id)
         if not ath:
             raise KeyError(f"未找到运动员 ID: {athlete_id}")
-        sessions = self.db.get_sessions(athlete_id)
+        sessions, skipped = self._usable_sessions(athlete_id, with_waveforms=True)
         if not sessions:
             raise KeyError(f"运动员 {athlete_id} 尚无测试记录")
 
         team_mat = self._collect_team_healthy_matrix()
         latest = sessions[-1]
         hist_metrics = self._extract_history_metrics(sessions[:-1])
-        all_hist = self._extract_history_metrics(sessions)
+        all_hist = hist_metrics + self._extract_history_metrics([latest])
 
         # Find last L1/L2 macro archetype in case latest is L3
         last_macro = None
@@ -332,12 +295,15 @@ class WorkbenchService:
         # 3-session trajectory in (IMTP_rel, CMJ_PF_BW) plane
         trajectory = [
             {"date": h["test_date"], "x": h["imtp_rel"], "y": h["cmj_pf_bw"], "rsi_mod": h["rsi_mod"]}
-            for h in all_hist[-3:]
+            for h in all_hist
             if h["imtp_rel"] is not None and h["cmj_pf_bw"] is not None
-        ]
+            and h["imtp_is_proxy"] == diag["derived"]["imtp_is_proxy"]
+            and h["cmj_protocol"] == diag["normalized_input"]["cmj_protocol"]
+            and h["cmj_height_method"] == diag["normalized_input"]["cmj_height_method"]
+        ][-3:]
 
         return {
-            "athlete": ath,
+            "athlete": ath, "skipped_sessions": skipped,
             "session_id": latest["id"],
             "test_date": latest["test_date"],
             "history": all_hist,
@@ -356,7 +322,7 @@ class WorkbenchService:
         hist_metrics: list[dict[str, Any]] = []
         decisions: dict[str, dict[str, Any]] = {}
         if athlete_id and self.db.get_athlete(athlete_id):
-            sessions = self.db.get_sessions(athlete_id)
+            sessions, _ = self._usable_sessions(athlete_id)
             body = dict(body)
             body.setdefault("sport_position", self.db.get_athlete(athlete_id)["sport_position"])
             if body.get("test_date"):
@@ -371,7 +337,7 @@ class WorkbenchService:
         return {
             "api_version": "v1.0-blackbox",
             "compute_ms": elapsed_ms,
-            "coach_brief": coach_brief(diag, prescription),
+            "coach_brief": coach_brief(diag, prescription, hist_metrics),
             "diagnosis": diag,
             "prescription": prescription,
         }
@@ -379,11 +345,12 @@ class WorkbenchService:
     def ingest_summary(self, body: dict[str, Any]) -> dict[str, Any]:
         """Channel A single-record ingestion with Dirty Data Gate enforcement."""
         athlete_id = str(body.get("athlete_id") or "").strip()
-        if not athlete_id:
-            raise ValueError("缺少 athlete_id 字段。")
-        if not body.get("sport_position"):
-            athlete = self.db.get_athlete(athlete_id)
-            body = {**body, "sport_position": (athlete or {}).get("sport_position", "general")}
+        if not athlete_id or athlete_id in (".", "..") or any(ord(ch) < 32 for ch in athlete_id):
+            raise ValueError("请填写可识别的唯一运动员编号 athlete_id。")
+        athlete = self.db.get_athlete(athlete_id)
+        body = {**body, "athlete_id": athlete_id, "athlete_name": str(body.get("athlete_name") or "").strip(),
+                "sport_position": body.get("sport_position") or (athlete or {}).get("sport_position") or "general"}
+        json.dumps(body, allow_nan=False)
         norm, align_log = normalize_vendor_payload(body)
         dirty = validate_dirty_data(norm)
         if not dirty["passed"]:
@@ -394,19 +361,16 @@ class WorkbenchService:
                 "alignment_log": align_log,
             }
 
-        if not self.db.get_athlete(athlete_id):
-            self.db.upsert_athlete({
-                "id": athlete_id, "name": body.get("athlete_name", athlete_id),
-                "jersey": body.get("jersey", ""), "team": body.get("team", "测试接入队列"),
-                "sport_position": norm["sport_position"],
-            })
-        diag = run_full_diagnosis(body, team_healthy_matrix=self._collect_team_healthy_matrix())
+        body["test_date"] = norm["test_date"]
+        # Validate the same derived data and coach cards before committing either table.
+        diag = run_full_diagnosis(body)
+        coach_brief(diag)
         sid = self.db.add_session(
             athlete_id=athlete_id,
             test_date=norm["test_date"],
             channel="A",
             tier=diag["tier"]["tier"],
-            payload=body,
+            payload=body, profile=body,
         )
         return {
             "accepted": True,
@@ -420,16 +384,20 @@ class WorkbenchService:
     def ingest_csv_batch(self, csv_text: str) -> dict[str, Any]:
         """Channel A batch CSV import with row-by-row Dirty Data Gate enforcement."""
         reader = csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff").strip()))
+        headers = [col.strip() for col in (reader.fieldnames or [])]
+        if "athlete_id" not in headers or len(set(headers)) != len(headers):
+            raise ValueError("请保留唯一的 athlete_id 编号列，检查重复表头，使用英文逗号分隔。")
         results = []
         imported = 0
         blocked = 0
         for row_idx, row in enumerate(reader, start=2):
             clean_row = {k.strip(): (v.strip() if isinstance(v, str) else v) for k, v in row.items() if k}
-            aid = clean_row.get("athlete_id") or f"CSV_{row_idx:02d}"
-            clean_row["athlete_id"] = aid
+            aid = clean_row.get("athlete_id", "")
             try:
+                if None in row or None in row.values():
+                    raise ValueError("列数和表头不一致，请检查逗号和空列。")
                 res = self.ingest_summary(clean_row)
-            except ValueError as exc:
+            except (ValueError, TypeError, OverflowError) as exc:
                 res = {"accepted": False, "dirty_data_gate": {"errors": [{"message": str(exc)}]}}
             if res["accepted"]:
                 imported += 1
@@ -517,7 +485,7 @@ class WorkbenchService:
             payload.update(bw_kg=wf_analysis["calibration"]["bw_kg"],
                            test_date=body.get("test_date") or date.today().isoformat(),
                            sport_position=body.get("sport_position") or (athlete or {}).get("sport_position", "general"))
-            histories = self.db.get_sessions(athlete_id) if athlete else []
+            histories = self._usable_sessions(athlete_id)[0] if athlete else []
             prior = [s for s in histories if s["test_date"] <= payload["test_date"]]
             diag = run_full_diagnosis(payload, self._extract_history_metrics(prior), waveform_data=wf_analysis)
             decision = diag["standards"]
@@ -564,7 +532,8 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                 self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
             self.send_header("Content-Length", str(len(data)))
             if filename:
-                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+                self.send_header("Content-Disposition", "attachment; filename=\"forceplate_report.tex\"; "
+                                 "filename*=UTF-8''" + quote(filename, safe=""))
             self.end_headers()
             self.wfile.write(data)
 
@@ -631,7 +600,7 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
 
                 if path.startswith("/api/v1/athletes/") and path.endswith("/analysis"):
                     parts = path.strip("/").split("/")
-                    athlete_id = parts[3]
+                    athlete_id = unquote(parts[3])
                     norm_ov = qs.get("norm", [None])[0]
                     return self._send_json(service.get_athlete_analysis(athlete_id, norm_override=norm_ov))
 
@@ -639,12 +608,17 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                     return self._send_json({"items": service.db.list_override_audit(40)})
 
                 if path == "/api/v1/export/latex":
-                    aid = qs.get("athlete_id", ["ATH_A"])[0]
+                    aid = qs.get("athlete_id", [""])[0]
+                    if not aid:
+                        raise ValueError("导出前请指定运动员编号。")
                     norm_ov = qs.get("norm", [None])[0]
                     res = service.get_athlete_analysis(aid, norm_override=norm_ov)
+                    if "session" in qs and str(res["session_id"]) != qs["session"][0]:
+                        return self._send_json({"error": "该队员已有更新记录，请刷新后再导出。"}, status=409)
                     tex = generate_latex_report(
                         res["athlete"], res["diagnosis"], res["prescription"],
-                        res["waveforms"]["current"].get("multifractal"),
+                        (res["waveforms"]["current"] or {}).get("multifractal"), brief=res["coach_brief"],
+                        tier=qs.get("tier", ["regular"])[0], focus=qs.get("focus", [""])[0],
                     )
                     return self._send_bytes(
                         tex.encode("utf-8"),
@@ -653,12 +627,17 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                     )
 
                 if path == "/api/v1/export/html":
-                    aid = qs.get("athlete_id", ["ATH_A"])[0]
+                    aid = qs.get("athlete_id", [""])[0]
+                    if not aid:
+                        raise ValueError("导出前请指定运动员编号。")
                     norm_ov = qs.get("norm", [None])[0]
                     res = service.get_athlete_analysis(aid, norm_override=norm_ov)
+                    if "session" in qs and str(res["session_id"]) != qs["session"][0]:
+                        return self._send_json({"error": "该队员已有更新记录，请刷新后再导出。"}, status=409)
                     doc = generate_printable_html_report(
                         res["athlete"], res["diagnosis"], res["prescription"],
-                        res["waveforms"]["current"].get("multifractal"),
+                        (res["waveforms"]["current"] or {}).get("multifractal"), brief=res["coach_brief"],
+                        tier=qs.get("tier", ["regular"])[0], focus=qs.get("focus", [""])[0],
                     )
                     return self._send_bytes(doc.encode("utf-8"), "text/html; charset=utf-8")
 

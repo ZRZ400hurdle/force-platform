@@ -489,12 +489,39 @@ def validate(norm):
     errors = []
     for k in ("baseline_rsi_mod", "reported_rsi_mod", "cmj_h_m", "cmj_h_ft_cm", "cmj_ttt_s",
               "cmj_epf_bw", "cmj_peak_power_w_kg", "dj45_ct_s", "sj_h_m", "imtp_pf_n",
-              "straight10_rsi_ft", "straight10_stiffness_n_m", "dj45_rsi_jh", "dj45_rsi_ft", "dj30_rsi_ft"):
+              "straight10_rsi_ft", "straight10_stiffness_n_m", "dj45_rsi_jh", "dj45_rsi_ft", "dj30_rsi_ft",
+              "sq_1rm", "dl_1rm", "pc_1rm", "floor_clean_kg", "cmj_h_imp_cm", "sl_cmj_l_h_cm", "sl_cmj_r_h_cm",
+              "sldj_l_h_m", "sldj_r_h_m", "sldj_l_ct_s", "sldj_r_ct_s", "sldj_l_ft_s", "sldj_r_ft_s",
+              "tts_30_s", "land_pf_bw", "dj30_h_m", "dj45_h_m", "dj30_ft_s", "dj45_ft_s", "dj30_rsi_jh",
+              "dj20_ct_s", "dj60_ct_s", "dj20_rsi_ft", "dj60_rsi_ft"):
         if norm.get(k) is not None and norm[k] <= 0:
             errors.append({"code": "GATE_NONPOSITIVE", "field": k, "message": f"{k} 必须为正数"})
-    for k in ("cmj_asym_ecc", "cmj_asym_con", "baseline_asym_pct", "hop10_asym_pct", "dj30_asym_pct"):
+    # Input unit guardrails only. These limits never assign a performance grade.
+    for keys, limit, unit in (
+        (("cmj_h_m", "sj_h_m", "sldj_l_h_m", "sldj_r_h_m", "dj30_h_m", "dj45_h_m"), 2.5, "米"),
+        (("cmj_h_ft_cm", "cmj_h_imp_cm", "sl_cmj_l_h_cm", "sl_cmj_r_h_cm"), 250, "厘米"),
+        (("cmj_ttt_s", "sldj_l_ct_s", "sldj_r_ct_s", "dj45_ct_s", "dj20_ct_s", "dj60_ct_s"), 5, "秒"),
+        (("sq_1rm", "dl_1rm", "pc_1rm", "floor_clean_kg"), 1000, "公斤"),
+    ):
+        for key in keys:
+            value = norm.get(key)
+            if value is not None and value > limit:
+                errors.append({"code": "GATE_UNIT", "field": key,
+                               "message": f"{key} 换算后为 {value:g} {unit}，请核对单位和小数点。"})
+    for k in ("cmj_asym_ecc", "cmj_asym_con", "baseline_asym_pct", "hop10_asym_pct", "dj30_asym_pct",
+              "tts_asym", "sl_asym_override"):
         if norm.get(k) is not None and abs(norm[k]) > 100:
             errors.append({"code": "GATE_ASYM", "field": k, "message": "侧差请按百分数输入，幅值不超过 100。"})
+    for key in ("cmj_ttt_s", "dj45_ct_s", "sldj_l_ct_s", "sldj_r_ct_s", "tts_30_s"):
+        value = norm.get(key)
+        if value is not None and 0 < value < .01:
+            errors.append({"code": "GATE_TIME_UNIT", "field": key,
+                           "message": f"{key} 小于 10 毫秒，请检查是否把秒数填入了毫秒栏。"})
+    if (norm.get("imtp_pf_bw") or 0) > 20:
+        errors.append({"code": "GATE_FORCE_UNIT", "field": "imtp_pf_bw",
+                       "message": "峰值拉力超过 20 倍体重，请检查是否将牛顿数填入了体重倍数栏。"})
+    if norm.get("cmj_protocol") not in ("akimbo", "arms", "single"):
+        errors.append({"code": "GATE_PROTOCOL", "field": "cmj_protocol", "message": "请核对叉腰、摆臂或单脚跳测试方式。"})
     if norm.get("cmj_height_method") not in ("ft", "impulse", "unspecified"):
         errors.append({"code": "GATE_METHOD", "field": "cmj_height_method", "message": "请选择 ft、impulse 或 unspecified。"})
     for key in ("dj30", "dj45"):
@@ -575,8 +602,6 @@ def extend_metrics(d, n):
     rfdi_pct = None
     if d.get("eta_250") is not None and not d.get("imtp_is_proxy"):
         rfdi_pct = round(float(d["eta_250"]), 1)
-    elif rfd_bw_s is not None:
-        rfdi_pct = round(min(98.0, rfd_bw_s * 5.2), 1)
     d["rfdi_pct"] = rfdi_pct
 
     mcp_w_kg = d.get("cmj_peak_power_w_kg")
@@ -593,7 +618,7 @@ def extend_metrics(d, n):
     if sl_l and sl_r and max(sl_l, sl_r) > 0:
         d["sl_cmj_asym_pct"] = round(abs(sl_l - sl_r) / max(sl_l, sl_r) * 100.0, 2)
         d["sl_cmj_signed_pct"] = round((sl_l - sl_r) / max(sl_l, sl_r) * 100.0, 2)
-        if d.get("cmj_h_cm") and d["cmj_h_cm"] > 0:
+        if n["cmj_protocol"] != "single" and d.get("cmj_h_cm") and d["cmj_h_cm"] > 0:
             d["sl_dl_ratio"] = round(min(sl_l, sl_r) / d["cmj_h_cm"], 3)
             d["sl_l_dl_ratio"] = round(sl_l / d["cmj_h_cm"], 3)
             d["sl_r_dl_ratio"] = round(sl_r / d["cmj_h_cm"], 3)

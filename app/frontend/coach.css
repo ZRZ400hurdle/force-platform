@@ -16,14 +16,14 @@
   #btn-sync-from-lab,[data-diff-accept],[data-diff-reject],.audit-log,.wave-controls,.online-help) { display:none !important; }
 [data-offline] .plan-grid { grid-template-columns:minmax(0,1fr); }
 
-[data-view="coach"] :is(#norm-select,#btn-export-html,#btn-export-latex,.entry-examples) { display:none !important; }
-[data-view="coach"] .topbar { height:64px; padding-inline:max(20px, (100% - 1340px)/2); }
-[data-view="coach"] .role-btn { padding:7px 20px; font-size:14px; }
-[data-view="coach"] .role-switch { border-radius:9px; }
-[data-view="coach"] :is(.btn,.role-btn) { border-radius:6px; }
-[data-view="coach"] .btn { font-size:14px; height:36px; }
-[data-view="coach"] .brand-title { font-size:17px; }
-[data-view="coach"] .brand-sub { font-size:12px; }
+:is([data-view="coach"], [data-view="visual"]) :is(#norm-select,#btn-export-html,#btn-export-latex,.entry-examples) { display:none !important; }
+:is([data-view="coach"], [data-view="visual"]) .topbar { height:64px; padding-inline:max(20px, (100% - 1340px)/2); }
+:is([data-view="coach"], [data-view="visual"]) .role-btn { padding:7px 20px; font-size:14px; }
+:is([data-view="coach"], [data-view="visual"]) .role-switch { border-radius:9px; }
+:is([data-view="coach"], [data-view="visual"]) :is(.btn,.role-btn) { border-radius:6px; }
+:is([data-view="coach"], [data-view="visual"]) .btn { font-size:14px; height:36px; }
+:is([data-view="coach"], [data-view="visual"]) .brand-title { font-size:17px; }
+:is([data-view="coach"], [data-view="visual"]) .brand-sub { font-size:12px; }
 
 .coach-view {
   width:min(1340px, 100% - 36px);
@@ -67,9 +67,9 @@
   background:var(--cobalt); color:#ffffff; border-color:var(--cobalt);
 }
 
-/* 5-Category Shortcoming Filter Strip */
+/* 6-Category Shortcoming Filter Strip */
 .coach-filters {
-  display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:10px; margin-bottom:16px;
+  display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:10px; margin-bottom:16px;
 }
 :is([data-filter="asymmetry"],[data-status="asymmetry"]) { --accent:var(--crimson); --tint:var(--crimson-soft); }
 :is([data-filter="strength"],[data-status="strength"]) { --accent:var(--amber); --tint:var(--amber-soft); }
@@ -169,10 +169,6 @@
 .coach-rank-pill.is-moderate { background:var(--amber-soft); color:var(--amber); border:1px solid var(--amber-border); }
 .coach-rank-pill.is-ok { background:var(--teal-soft); color:var(--teal); border:1px solid var(--teal-border); }
 
-.coach-meter-track {
-  height:7px; border-radius:999px; background:var(--bg-elevated); overflow:hidden;
-}
-.coach-meter-fill { height:100%; border-radius:999px; }
 .coach-dim-summary { font-size:13px; color:var(--ink-secondary); line-height:1.55; }
 
 /* Selectable Focus Action Buttons */
@@ -292,13 +288,13 @@
 .entry-help { margin:12px 0; }
 #form-manual-ingest h3 { margin:18px 0 8px; }
 #form-manual-ingest .field :is(input,select) { width:100%; min-width:0; }
-[data-view="coach"] #form-manual-ingest .field { font-size:14px; }
-[data-view="coach"] #form-manual-ingest .field :is(label,span) { font-size:13px; }
-[data-view="coach"] #form-manual-ingest .form-grid { grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr)); }
+:is([data-view="coach"], [data-view="visual"]) #form-manual-ingest .field { font-size:14px; }
+:is([data-view="coach"], [data-view="visual"]) #form-manual-ingest .field :is(label,span) { font-size:13px; }
+:is([data-view="coach"], [data-view="visual"]) #form-manual-ingest .form-grid { grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr)); }
 
 @media(max-width:1080px) {
   .brand-sub { display:none; }
-  .topbar, [data-view="coach"] .topbar { height:auto; min-height:58px; flex-wrap:wrap; padding:10px 16px; }
+  .topbar, :is([data-view="coach"], [data-view="visual"]) .topbar { height:auto; min-height:58px; flex-wrap:wrap; padding:10px 16px; }
   .coach-dim-grid, .coach-guidance-grid { grid-template-columns:minmax(0, 1fr); }
   .coach-filters { grid-template-columns:repeat(3, minmax(0, 1fr)); }
 }
@@ -312,10 +308,67 @@
 @media print {
   .coach-convert, .coach-choice-wrap, .coach-tier-box { display:none !important; }
   @page { margin:12mm; }
-  [data-view="coach"] :is(.topbar,.coach-top-bar,.coach-list,.coach-tools,.coach-filters,#coach-sync-receipt,#toast) { display:none !important; }
-  [data-view="coach"], [data-view="coach"] body { color-scheme:light; background:white; }
+  :is([data-view="coach"], [data-view="visual"]) :is(.topbar,.coach-top-bar,.coach-list,.coach-tools,.coach-filters,#coach-sync-receipt,#toast) { display:none !important; }
+  :is([data-view="coach"], [data-view="visual"]), :is([data-view="coach"], [data-view="visual"]) body { color-scheme:light; background:white; }
   .coach-view { width:100%; margin:0; font-size:10pt; line-height:1.42; }
   .coach-layout { display:block; }
   #coach-detail { padding:0; border:none; box-shadow:none; }
   .coach-vis-card, .coach-guide-box, .coach-plan-panel, .coach-dim-card { break-inside:avoid; box-shadow:none !important; }
+}
+
+#coach-detail [hidden] { display:none !important; }
+#coach-detail, .coach-vis-card, .coach-vis-grid, #coach-roster button > span { min-width:0; overflow-wrap:anywhere; }
+#coach-detail[data-review="stop"] .coach-priority-box {
+  border-color:var(--crimson); background:color-mix(in srgb, var(--crimson) 8%, transparent);
+}
+#coach-detail[data-review="stop"] .coach-priority-tag { color:var(--crimson); }
+#coach-next { margin-top:6px; font-weight:600; }
+#coach-comparison { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:13px; color:var(--ink-secondary); }
+#coach-comparison span { padding:6px 10px; background:var(--bg-subtle); border-radius:6px; }
+#coach-comparison b { color:var(--ink-primary); }
+.coach-rank-pill.is-missing { background:var(--bg-subtle); color:var(--ink-muted); }
+[data-status="partial"] { --accent:var(--cobalt); --tint:var(--cobalt-soft); }
+#coach-program summary { cursor:pointer; color:var(--cobalt); font-weight:650; padding:10px 0; }
+#coach-program:not([open]) { break-inside:avoid; }
+#view-lab[data-wait] .main-workspace > * { display:none !important; }
+#view-lab[data-wait] .main-workspace::before { content:attr(data-wait); display:block; padding:32px; }
+@media print {
+  #coach-detail { gap:10px; }
+  .coach-priority-box, #coach-comparison, #coach-facts, .coach-retest-bar { break-inside:avoid; }
+  .coach-plan-panel { break-inside:auto; }
+  .coach-exercise { break-inside:avoid; }
+  #coach-program:not([open]) { display:none; }
+}
+
+.team-pane { display:flex; flex-direction:column; gap:16px; min-width:0; }
+.conversion-row {
+  display:flex; align-items:baseline; flex-wrap:wrap; gap:5px 12px;
+  padding:12px 16px; border:1px solid var(--border-hairline);
+  background:var(--bg-subtle); border-radius:10px; break-inside:avoid;
+}
+.conversion-row strong { color:var(--cobalt); font-size:14px; }
+.conversion-row p { flex-basis:100%; font-size:14px; color:var(--ink-secondary); }
+#visual-tier { color:var(--ink-secondary); font-size:14px; }
+#visual-empty { font-size:14px; padding:16px; }
+#coach-detail .coach-dim-card { gap:9px; }
+.coach-dim-card.is-clickable:focus-visible { outline:2px solid var(--cobalt); }
+.role-btn { white-space:nowrap; }
+@media(max-width:1220px) {
+  .topbar { height:auto; min-height:54px; flex-wrap:wrap; row-gap:8px; padding-block:8px; }
+  .topbar-actions { flex-wrap:wrap; }
+}
+@media(max-width:640px) {
+  .role-switch { order:3; width:100%; }
+  .topbar .role-switch .role-btn { flex:1; padding:8px 3px; }
+  .coach-view .coach-filters button { font-size:12px; padding:8px; gap:4px; }
+  .coach-filters b { font-size:16px; }
+  #coach-detail { padding:14px; }
+  .coach-priority-box h2 { font-size:19px; }
+  .coach-identity .coach-tools { gap:5px; }
+}
+@media print {
+  .team-pane { display:block; }
+  .team-pane > * { margin:0 0 12px; }
+  .coach-canvas-box canvas { max-width:100%; height:auto !important; }
+  .coach-canvas-box { height:auto !important; min-height:0; }
 }

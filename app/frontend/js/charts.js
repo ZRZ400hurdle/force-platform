@@ -45,12 +45,13 @@ window.WorkbenchCharts = (function () {
   }
 
   function setupCanvas(canvasId) {
-    const cv = document.getElementById(canvasId);
+    const cv = typeof canvasId === "string" ? document.getElementById(canvasId) : canvasId;
     if (!cv) return null;
     const parent = cv.parentElement;
-    const w = Math.max(280, parent.clientWidth || 520);
-    const h = Math.max(210, parent.clientHeight || 310);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const exporting = typeof canvasId !== "string";
+    const w = exporting ? 704 : Math.max(280, parent.clientWidth || 520);
+    const h = exporting ? parseFloat(parent.style.height) : Math.max(210, parent.clientHeight || 310);
+    const dpr = exporting ? 2 : Math.min(window.devicePixelRatio || 1, 2);
     cv.width = Math.round(w * dpr);
     cv.height = Math.round(h * dpr);
     cv.style.width = w + "px";
@@ -146,7 +147,7 @@ window.WorkbenchCharts = (function () {
     ctx.font = `12px ${t.sans}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(text, w / 2, h / 2);
+    ctx.fillText(text, w / 2, h / 2, w - 24);
     ctx.restore();
   }
 
@@ -159,24 +160,27 @@ window.WorkbenchCharts = (function () {
     const { ctx, w, h, t, hits } = env;
     const d = diagnosis.derived;
     if (d.imtp_rel == null || d.cmj_pf_bw == null) {
-      drawEmptyNotice(ctx, w, h, t, "L3 监控模式未录入 IMTP/深蹲，已冻结力-速象限图");
+      drawEmptyNotice(ctx, w, h, t, "待补上拉峰值力和下蹲跳峰值力");
       return;
     }
 
     const pad = { l: 52, r: 20, t: 24, b: 42 };
     const pw = w - pad.l - pad.r;
     const ph = h - pad.t - pad.b;
-    const xMin = 3.0, xMax = 6.5;
-    const yMin = 1.8, yMax = 4.6;
+    const xMin = Math.min(3, Math.floor((d.imtp_rel - .4) * 2) / 2);
+    const xMax = Math.max(6.5, Math.ceil((d.imtp_rel + .4) * 2) / 2);
+    const yMin = Math.min(1.8, d.cmj_pf_bw - .4), yMax = Math.max(4.6, d.cmj_pf_bw + .4);
+    const xStep = Math.max(.5, Math.ceil((xMax - xMin) / 4) / 2);
+    const yStep = Math.max(.5, Math.ceil((yMax - yMin) / 3) / 2);
     const sx = (v) => pad.l + ((v - xMin) / (xMax - xMin)) * pw;
     const sy = (v) => pad.t + ph - ((v - yMin) / (yMax - yMin)) * ph;
 
     ctx.strokeStyle = t.grid;
     ctx.lineWidth = 1;
-    for (let xv = 3.0; xv <= 6.51; xv += 0.5) {
+    for (let xv = xMin; xv <= xMax; xv += xStep) {
       ctx.beginPath(); ctx.moveTo(sx(xv), pad.t); ctx.lineTo(sx(xv), pad.t + ph); ctx.stroke();
     }
-    for (let yv = 2.0; yv <= 4.61; yv += 0.5) {
+    for (let yv = Math.ceil(yMin * 2) / 2; yv <= yMax; yv += yStep) {
       ctx.beginPath(); ctx.moveTo(pad.l, sy(yv)); ctx.lineTo(pad.l + pw, sy(yv)); ctx.stroke();
     }
 
@@ -195,20 +199,19 @@ window.WorkbenchCharts = (function () {
 
     ctx.setLineDash([]);
     ctx.beginPath();
-    ctx.moveTo(sx(3.0), sy(2.40));
-    ctx.lineTo(sx(5.75), sy(4.60));
-    ctx.lineTo(sx(6.5), sy(4.60));
-    ctx.lineTo(sx(6.5), sy(3.90));
-    ctx.lineTo(sx(3.0), sy(1.80));
+    ctx.moveTo(sx(xMin), sy(.8 * xMin));
+    ctx.lineTo(sx(xMax), sy(.8 * xMax));
+    ctx.lineTo(sx(xMax), sy(.6 * xMax));
+    ctx.lineTo(sx(xMin), sy(.6 * xMin));
     ctx.closePath();
     ctx.fillStyle = alpha(t.cobalt, 0.075);
     ctx.fill();
 
     ctx.setLineDash([6, 4]); ctx.lineWidth = 1.6;
     ctx.strokeStyle = t.amber;
-    ctx.beginPath(); ctx.moveTo(sx(3.0), sy(2.40)); ctx.lineTo(sx(5.75), sy(4.60)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sx(xMin), sy(.8 * xMin)); ctx.lineTo(sx(xMax), sy(.8 * xMax)); ctx.stroke();
     ctx.strokeStyle = t.cobalt;
-    ctx.beginPath(); ctx.moveTo(sx(3.0), sy(1.80)); ctx.lineTo(sx(6.5), sy(3.90)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sx(xMin), sy(.6 * xMin)); ctx.lineTo(sx(xMax), sy(.6 * xMax)); ctx.stroke();
     ctx.setLineDash([]);
 
     if (ellipse) {
@@ -276,7 +279,7 @@ window.WorkbenchCharts = (function () {
     const ar = Math.max(9, Math.min(18, 7 + ((d.bcr || 0.62) - 0.45) * 38));
     const etaPass = d.eta_250 == null || d.eta_250 >= 80;
     ctx.beginPath(); ctx.arc(ax, ay, ar + 4, 0, Math.PI * 2);
-    ctx.strokeStyle = etaPass ? t.teal : t.crimson; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.strokeStyle = d.eta_250 == null ? t.slate : etaPass ? t.teal : t.crimson; ctx.lineWidth = 2.5; ctx.stroke();
     ctx.beginPath(); ctx.arc(ax, ay, ar, 0, Math.PI * 2);
     ctx.fillStyle = alpha(t.cobalt, 0.85); ctx.fill();
     ctx.fillStyle = "#ffffff"; ctx.font = `700 10px ${t.mono}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
@@ -293,9 +296,9 @@ window.WorkbenchCharts = (function () {
 
     ctx.fillStyle = t.muted; ctx.font = `11px ${t.mono}`;
     ctx.textAlign = "center"; ctx.textBaseline = "top";
-    for (let xv = 3.0; xv <= 6.51; xv += 0.5) ctx.fillText(xv.toFixed(1), sx(xv), pad.t + ph + 6);
+    for (let xv = xMin; xv <= xMax; xv += xStep) ctx.fillText(xv.toFixed(1), sx(xv), pad.t + ph + 6);
     ctx.textAlign = "right"; ctx.textBaseline = "middle";
-    for (let yv = 2.0; yv <= 4.51; yv += 0.5) ctx.fillText(yv.toFixed(1), pad.l - 7, sy(yv));
+    for (let yv = Math.ceil(yMin * 2) / 2; yv <= yMax; yv += yStep) ctx.fillText(yv.toFixed(1), pad.l - 7, sy(yv));
 
     ctx.fillStyle = t.ink2; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "center";
     ctx.fillText(d.imtp_is_proxy ? "最大产力轴 · IMTP 回归代理 (BW)" : "IMTP 相对峰值力 (BW)", pad.l + pw / 2, h - 10);
@@ -323,7 +326,7 @@ window.WorkbenchCharts = (function () {
     const sy = val => h - 36 - (h - 60) * val / maxY;
     const col = (w - 54) / entries.length;
     ctx.font = "11px " + t.mono;
-    for (let i = 0; i <= maxY; i++) {
+    for (let i = 0; i <= maxY; i += Math.max(1, Math.ceil(maxY / 8))) {
       ctx.strokeStyle = t.grid;
       ctx.beginPath(); ctx.moveTo(44, sy(i)); ctx.lineTo(w - 10, sy(i)); ctx.stroke();
       ctx.fillStyle = t.muted; ctx.textAlign = "right"; ctx.fillText(i + " BW", 38, sy(i) + 4);
@@ -360,7 +363,7 @@ window.WorkbenchCharts = (function () {
     const pw = w - pad.l - pad.r;
     const ph = h - pad.t - pad.b;
 
-    const maxTo = Math.max(cur.phases_ms.takeoff, pb.phases_ms.takeoff) + 120;
+    const maxTo = Math.max(cur.phases_ms.takeoff, pb?.phases_ms?.takeoff || 0) + 120;
     const xMin = -80, xMax = Math.max(900, maxTo);
     const fMin = 0, fMax = 4.2;
     const vMin = -2.2, vMax = 3.8;
@@ -402,8 +405,10 @@ window.WorkbenchCharts = (function () {
       ctx.stroke(); ctx.setLineDash([]);
     };
 
-    plotLine(pb.series.t_ms, pb.series.fz_bw, syF, alpha(t.slate, 0.8), 1.6, [5, 4]);
-    plotLine(pb.series.t_ms, pb.series.vel_ms, syV, alpha(t.teal, 0.55), 1.3, [3, 3]);
+    if (pb) {
+      plotLine(pb.series.t_ms, pb.series.fz_bw, syF, alpha(t.slate, 0.8), 1.6, [5, 4]);
+      plotLine(pb.series.t_ms, pb.series.vel_ms, syV, alpha(t.teal, 0.55), 1.3, [3, 3]);
+    }
     plotLine(cur.series.t_ms, cur.series.fz_bw, syF, t.cobalt, 2.3);
     plotLine(cur.series.t_ms, cur.series.vel_ms, syV, t.teal, 1.8);
 
@@ -439,7 +444,10 @@ window.WorkbenchCharts = (function () {
 
     ctx.font = `10px ${t.sans}`; ctx.textAlign = "right";
     ctx.fillStyle = t.cobalt; ctx.fillText("— 本次 F(t)", pad.l + pw - 8, pad.t + ph - 26);
-    ctx.fillStyle = t.slate; ctx.fillText("-- 模型对照 F(t)", pad.l + pw - 8, pad.t + ph - 14);
+    if (pb) {
+      ctx.fillStyle = t.slate;
+      ctx.fillText("-- 历史实测 F(t)", pad.l + pw - 8, pad.t + ph - 14);
+    }
     ctx.fillStyle = t.teal; ctx.fillText("— 质心速度 v(t)", pad.l + pw - 96, pad.t + ph - 14);
   }
 
@@ -798,7 +806,7 @@ window.WorkbenchCharts = (function () {
 
     // Grid
     ctx.strokeStyle = t.grid; ctx.lineWidth = 1;
-    for (let c = ctMin; c <= ctMax; c += 25) {
+    for (let c = ctMin; c <= ctMax; c += Math.max(25, Math.ceil((ctMax - ctMin) / 8))) {
       ctx.beginPath(); ctx.moveTo(sx(c), pad.t); ctx.lineTo(sx(c), pad.t + ph); ctx.stroke();
     }
     for (let i = 0; i <= 4; i++) {
@@ -847,7 +855,7 @@ window.WorkbenchCharts = (function () {
     ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph); ctx.stroke();
     ctx.fillStyle = t.muted; ctx.font = `10.5px ${t.mono}`; ctx.textAlign = "center"; ctx.textBaseline = "top";
-    for (let c = ctMin; c <= ctMax; c += 25) ctx.fillText(`${c}`, sx(c), pad.t + ph + 6);
+    for (let c = ctMin; c <= ctMax; c += Math.max(25, Math.ceil((ctMax - ctMin) / 8))) ctx.fillText(`${c}`, sx(c), pad.t + ph + 6);
     ctx.textAlign = "right"; ctx.textBaseline = "middle";
     for (let i = 0; i <= 4; i++) {
       const kv = kMin + (i / 4) * (kMax - kMin);
@@ -965,17 +973,19 @@ window.WorkbenchCharts = (function () {
     const pad = { l: 52, r: 22, t: 26, b: 40 };
     const pw = w - pad.l - pad.r;
     const ph = h - pad.t - pad.b;
-    const xMin = 620, xMax = 960;
-    const yMin = 0.98, yMax = 1.38;
+    const xMin = Math.min(620, d.cmj_ttt_ms - 75), xMax = Math.max(960, d.cmj_ttt_ms + 75);
+    const yMin = Math.min(.98, d.eur - .07), yMax = Math.max(1.38, d.eur + .07);
+    const xTicks = Array.from({length: 6}, (_, i) => Math.round(xMin + (xMax - xMin) * i / 5));
+    const yTicks = Array.from({length: 5}, (_, i) => yMin + (yMax - yMin) * i / 4);
     const sx = (ms) => pad.l + ((Math.min(xMax, Math.max(xMin, ms)) - xMin) / (xMax - xMin)) * pw;
     const sy = (eur) => pad.t + ph - ((Math.min(yMax, Math.max(yMin, eur)) - yMin) / (yMax - yMin)) * ph;
 
     // Grid
     ctx.strokeStyle = t.grid; ctx.lineWidth = 1;
-    [650, 700, 750, 800, 850, 900, 950].forEach((v) => {
+    xTicks.forEach((v) => {
       ctx.beginPath(); ctx.moveTo(sx(v), pad.t); ctx.lineTo(sx(v), pad.t + ph); ctx.stroke();
     });
-    [1.05, 1.10, 1.15, 1.20, 1.25, 1.30].forEach((v) => {
+    yTicks.forEach((v) => {
       ctx.beginPath(); ctx.moveTo(pad.l, sy(v)); ctx.lineTo(pad.l + pw, sy(v)); ctx.stroke();
     });
 
@@ -1037,9 +1047,9 @@ window.WorkbenchCharts = (function () {
     ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph); ctx.stroke();
     ctx.fillStyle = t.muted; ctx.font = `10.5px ${t.mono}`; ctx.textAlign = "center"; ctx.textBaseline = "top";
-    [650, 700, 750, 800, 850, 900, 950].forEach((v) => ctx.fillText(`${v}`, sx(v), pad.t + ph + 6));
+    xTicks.forEach((v) => ctx.fillText(`${v}`, sx(v), pad.t + ph + 6));
     ctx.textAlign = "right"; ctx.textBaseline = "middle";
-    [1.00, 1.10, 1.20, 1.30].forEach((v) => ctx.fillText(v.toFixed(2), pad.l - 6, sy(v)));
+    yTicks.forEach((v) => ctx.fillText(v.toFixed(2), pad.l - 6, sy(v)));
 
     ctx.fillStyle = t.ink2; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "center";
     ctx.fillText("CMJ 起跳总耗时 TTT (ms) — 越靠左启动越敏捷", pad.l + pw / 2, h - 10);
@@ -1614,7 +1624,10 @@ window.WorkbenchCharts = (function () {
     const env = setupCanvas(canvasId);
     if (!env) return;
     const { ctx, w, h, t, hits } = env;
-    if (!ode || !ode.series) return;
+    if (!ode?.series || ode.illustrative) {
+      drawEmptyNotice(ctx, w, h, t, "同测法历史记录不足，暂不展示个人预测");
+      return;
+    }
 
     const pad = { l: 52, r: 48, t: 28, b: 38 };
     const pw = w - pad.l - pad.r;
@@ -1705,8 +1718,46 @@ window.WorkbenchCharts = (function () {
   // =========================================================================
   // COACH CHART A: Plain-Language Left vs Right Leg Balance Mirror Chart
   // =========================================================================
+  // Small canvases use one line of text per row and a separate value track.
+  function compactCoachChart(env, rows, tierMode) {
+    if (env.w >= 600) return false;
+    const { ctx, w, h, t, hits } = env;
+    const step = (h - 28) / rows.length;
+    ctx.font = `600 12px ${t.sans}`;
+    ctx.textBaseline = "middle";
+    rows.forEach((row, i) => {
+      const y = 10 + i * step;
+      const bilateral = row.diff_pct != null;
+      const value = bilateral ? `差 ${row.diff_pct}% · ${row.status === "ok" ? "均衡" : row.weaker_side}` : row.current;
+      const ref = tierMode === "elite" ? row.elite_ref : row.regular_ref;
+      const note = bilateral ? row.detail : ref + " · " + row.note;
+      const color = bilateral ? (row.status === "ok" ? t.teal : row.status === "warn" ? t.amber : t.crimson)
+        : row.score >= (tierMode === "elite" ? 72 : 38) ? t.teal : t.amber;
+      ctx.fillStyle = t.ink;
+      ctx.textAlign = "left";
+      ctx.fillText(row.label, 8, y + 5, w * .4);
+      ctx.textAlign = "right";
+      ctx.fillText(value, w - 8, y + 5, w * .53);
+      ctx.fillStyle = alpha(t.slate, .14);
+      ctx.fillRect(8, y + 15, w - 16, 5);
+      ctx.fillStyle = color;
+      if (bilateral) {
+        const side = row.left_share >= row.right_share ? -1 : 1;
+        const offset = side * Math.min(row.diff_pct / 30, 1) * (w / 2 - 14);
+        ctx.fillRect(w / 2 - 1, y + 12, 2, 11);
+        ctx.fillRect(w / 2 + offset - 4, y + 13, 8, 9);
+      } else {
+        ctx.fillRect(8, y + 15, (w - 16) * Math.min(100, Math.max(0, row.score)) / 100, 5);
+      }
+      ctx.textAlign = "left";
+      ctx.fillStyle = t.muted;
+      ctx.fillText(note, 8, y + 31, w - 16);
+      hits.push({type:"rect", x:0, y, w, h:step, html:tooltipText(note)});
+    });
+    return true;
+  }
   function drawCoachAsymmetryChart(canvasId, { visual, tierMode }) {
-    const cv = document.getElementById(canvasId);
+    const cv = typeof canvasId === "string" ? document.getElementById(canvasId) : canvasId;
     if (!cv) return;
     const bars = (visual && visual.bars) || [];
     const desiredH = Math.max(210, 86 + Math.max(1, bars.length) * 48);
@@ -1721,6 +1772,7 @@ window.WorkbenchCharts = (function () {
       return;
     }
 
+    if (bars.length && compactCoachChart(env, bars, tierMode)) return;
     const limitPct = tierMode === "elite" ? (visual.elite_limit_pct || 8) : (visual.regular_limit_pct || 12);
     const pad = { l: 118, r: 122, t: 36, b: 32 };
     const pw = Math.max(120, w - pad.l - pad.r);
@@ -1767,13 +1819,13 @@ window.WorkbenchCharts = (function () {
     ctx.font = `600 11.5px ${t.sans}`;
     ctx.fillStyle = t.cobalt;
     ctx.textAlign = "right";
-    ctx.fillText("← 左腿承担更多", midX - 10, 18);
+    ctx.fillText("← 左侧数值较大", midX - 10, 18);
     ctx.textAlign = "left";
-    ctx.fillText("右腿承担更多 →", midX + 10, 18);
+    ctx.fillText("右侧数值较大 →", midX + 10, 18);
     ctx.font = `11px ${t.sans}`;
     ctx.fillStyle = t.teal;
     ctx.textAlign = "center";
-    ctx.fillText(`绿区：差距 ≤${limitPct}%（${tierMode === "elite" ? "精英标准" : "普通组标准"}）`, midX, pad.t + ph + 20);
+    ctx.fillText("圆点越靠近中线，两边越接近。各项按本档对应标准着色。", midX, pad.t + ph + 20, w - 18);
 
     const rowH = ph / bars.length;
     bars.forEach((b, idx) => {
@@ -1827,8 +1879,8 @@ window.WorkbenchCharts = (function () {
       ctx.font = `600 11.5px ${t.sans}`;
       ctx.fillStyle = color;
       ctx.textAlign = "left";
-      const tag = b.diff_pct <= limitPct ? `差 ${b.diff_pct}% · 均衡` : `差 ${b.diff_pct}% · ${b.weaker_side}`;
-      ctx.fillText(tag, pad.l + pw + 8, cy);
+      const tag = b.status === "ok" ? `差 ${b.diff_pct}% · 均衡` : `差 ${b.diff_pct}% · ${b.weaker_side}`;
+      ctx.fillText(tag, pad.l + pw + 8, cy, pad.r - 14);
 
       hits.push({
         type: "rect",
@@ -1845,7 +1897,7 @@ window.WorkbenchCharts = (function () {
   // COACH CHART B: Plain-Language Jump Grade vs Barbell Strength Ruler Chart
   // =========================================================================
   function drawCoachStrengthChart(canvasId, { visual, tierMode }) {
-    const cv = document.getElementById(canvasId);
+    const cv = typeof canvasId === "string" ? document.getElementById(canvasId) : canvasId;
     if (!cv) return;
     const gauges = (visual && visual.gauges) || [];
     const hasDivider = gauges.some((g) => g.group === "弹跳等级") && gauges.some((g) => g.group === "底盘力量");
@@ -1861,6 +1913,7 @@ window.WorkbenchCharts = (function () {
       return;
     }
 
+    if (gauges.length && compactCoachChart(env, gauges, tierMode)) return;
     const pad = { l: 118, r: 158, t: 38, b: 28 };
     const pw = Math.max(120, w - pad.l - pad.r);
     const ph = h - pad.t - pad.b;
@@ -1945,12 +1998,12 @@ window.WorkbenchCharts = (function () {
       ctx.font = `600 11px ${t.sans}`;
       ctx.fillStyle = t.ink;
       ctx.textAlign = "left";
-      ctx.fillText(g.current, pad.l + 6, cy);
+      ctx.fillText(g.current, pad.l + 6, cy, pw - 12);
 
       // Gap / status note on right margin
       ctx.font = `600 11px ${t.sans}`;
       ctx.fillStyle = isJump ? t.cobalt : barColor;
-      ctx.fillText(g.note, pad.l + pw + 8, cy);
+      ctx.fillText(g.note, pad.l + pw + 8, cy, pad.r - 14);
 
       hits.push({
         type: "rect",
@@ -1965,14 +2018,14 @@ window.WorkbenchCharts = (function () {
     ctx.font = `10.5px ${t.sans}`;
     ctx.fillStyle = t.muted;
     ctx.textAlign = "center";
-    ctx.fillText(`当前按【${tierMode === "elite" ? "精英高水平线" : "普通训练组线"}】评判 · 虚线已换算为该队员体重（${visual.bw_kg || "-"}公斤）对应的实际杠铃公斤数`, pad.l + pw / 2, h - 8);
+    ctx.fillText("蓝线为普通组参考，绿线为精英组参考。负重按本人体重换算。", w / 2, h - 8, w - 20);
   }
 
   // =========================================================================
   // COACH CHART C: Plain-Language Elastic Gain & Fast Rebound Efficiency Chart
   // =========================================================================
   function drawCoachElasticityChart(canvasId, { visual, tierMode }) {
-    const cv = document.getElementById(canvasId);
+    const cv = typeof canvasId === "string" ? document.getElementById(canvasId) : canvasId;
     if (!cv) return;
     const meters = (visual && visual.meters) || [];
     const jc = visual && visual.jump_compare;
@@ -1989,6 +2042,7 @@ window.WorkbenchCharts = (function () {
       return;
     }
 
+    if (meters.length && compactCoachChart(env, meters, tierMode)) return;
     const pad = { l: 126, r: 150, t: 34 + topBandH, b: 26 };
     const pw = Math.max(120, w - pad.l - pad.r);
     const ph = Math.max(60, h - pad.t - pad.b);
@@ -2084,10 +2138,10 @@ window.WorkbenchCharts = (function () {
       ctx.font = `600 11px ${t.sans}`;
       ctx.fillStyle = t.ink;
       ctx.textAlign = "left";
-      ctx.fillText(m.current, pad.l + 6, cy);
+      ctx.fillText(m.current, pad.l + 6, cy, pw - 12);
 
       ctx.fillStyle = col;
-      ctx.fillText(m.note, pad.l + pw + 8, cy);
+      ctx.fillText(m.note, pad.l + pw + 8, cy, pad.r - 14);
 
       hits.push({
         type: "rect",
@@ -2105,11 +2159,98 @@ window.WorkbenchCharts = (function () {
     ctx.fillText(visual.base_tag || "对比停稳起跳、快速下蹲、0.25秒快速发力与落地回弹速度", pad.l + pw / 2, h - 7);
   }
 
+  // Build from the selected session, never from stale or hidden DOM pixels.
+  function exportCoachPng(record, bundle, choice, view = "coach") {
+    const sheet = document.createElement("canvas");
+    const width = 760;
+    const drawings = [];
+    const scratch = sheet.getContext("2d");
+    let y = 28;
+    const ink = "#11263c", gray = "#415469";
+    const accent = bundle.review === "stop" ? "#ae2637" : "#125b90";
+    function paragraph(text, size = 15, color = ink, bold = false) {
+      if (!text) return;
+      const font = (bold ? "700 " : "400 ") + size + 'px "Microsoft YaHei", sans-serif';
+      scratch.font = font;
+      let line = "";
+      const pushLine = () => {
+        drawings.push({line, y, color, font});
+        y += Math.ceil(size * 1.55);
+        line = "";
+      };
+      for (const char of text) {
+        if (scratch.measureText(line + char).width > width - 56) pushLine();
+        line += char;
+      }
+      if (line) pushLine();
+      y += 6;
+    }
+    paragraph([record.athlete.name, record.test_date, bundle.tier_label, "测试 #" + record.session_id].join("    ·    "), 16, gray, true);
+    if (view === "coach") {
+      paragraph(choice.recommended || bundle.review === "stop" ? bundle.headline : "本阶段选择 · " + choice.title, 24, accent, true);
+      paragraph(choice.action || bundle.priority_advice, 17);
+      paragraph(bundle.supplement, 15, gray);
+      if (bundle.conversion) {
+        paragraph("力量转化 · " + bundle.conversion.grade, 16, accent, true);
+        paragraph(bundle.conversion.note, 15);
+      }
+      for (const dim of bundle.dimensions) {
+        if (dim.measurable) paragraph(dim.title + " · " + dim.summary, 15);
+      }
+      if (choice.choice_id !== "partial") {
+        paragraph("现场观察", 16, accent, true);
+        for (const tip of choice.coaching_tips) paragraph(tip, 15);
+      }
+      if (choice.plan.retest_goal !== bundle.supplement) paragraph("复测看什么    " + choice.plan.retest_goal, 16, accent, true);
+    } else {
+      paragraph("数据可视化", 24, "#125b90", true);
+      const cmp = record.coach_brief.comparison;
+      if (cmp?.pairs.length) paragraph("对比 " + cmp.date + "    " + cmp.pairs.map(p =>
+        p.label + " " + p.before + " → " + p.now + "（" + p.change + "）").join("    "), 14, gray);
+      paragraph(record.coach_brief.facts.map(pair => pair.join(" ")).join("    "), 14, gray);
+      const render = { asymmetry: drawCoachAsymmetryChart, strength: drawCoachStrengthChart, elasticity: drawCoachElasticityChart };
+      for (const dim of bundle.dimensions) {
+        if (!Object.values(dim.visual).some(v => Array.isArray(v) && v.length)) continue;
+        y += 12;
+        paragraph(dim.title + "    ·    " + dim.level_label, 17, dim.is_shortcoming ? "#a44b12" : ink, true);
+        const frame = document.createElement("div");
+        const canvas = document.createElement("canvas");
+        frame.appendChild(canvas);
+        render[dim.key](canvas, {visual: dim.visual, tierMode: bundle.tier_mode});
+        drawings.push({canvas, y});
+        y += canvas.height / 2 + 6;
+      }
+    }
+    paragraph("力台数据解读工作台    ·    已测项目用于训练观察，缺测项目未计为达标。", 12, gray);
+    sheet.width = width * 2;
+    sheet.height = Math.ceil(y + 20) * 2;
+    const ctx = sheet.getContext("2d");
+    ctx.scale(2, 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, sheet.height / 2);
+    ctx.fillStyle = accent;
+    ctx.fillRect(0, 0, width, 6);
+    ctx.textBaseline = "top";
+    for (const item of drawings) {
+      if (item.canvas) ctx.drawImage(item.canvas, 28, item.y, width - 56, item.canvas.height / 2);
+      else {
+        ctx.font = item.font;
+        ctx.fillStyle = item.color;
+        ctx.fillText(item.line, 28, item.y);
+      }
+    }
+    const link = document.createElement("a");
+    link.download = [record.athlete.name, record.test_date, record.session_id, bundle.tier_label, view === "visual" ? "数据可视化" : "教练决策"]
+      .join("_").replace(/[\\/:*?"<>|]/g, "_").slice(0, 140) + ".png";
+    link.href = sheet.toDataURL("image/png");
+    if (!link.href.startsWith("data:image/png")) throw new Error("图片未生成");
+    link.click();
+  }
   function exportCanvasPng(canvasId, filenamePrefix = "forceplate_chart") {
     const cv = document.getElementById(canvasId);
     if (!cv) return;
     const link = document.createElement("a");
-    link.download = `${filenamePrefix}_${canvasId}.png`;
+    link.download = `${filenamePrefix}_${canvasId}.png`.replace(/[\\/:*?"<>|]/g, "_");
     link.href = cv.toDataURL("image/png");
     link.click();
   }
@@ -2135,6 +2276,7 @@ window.WorkbenchCharts = (function () {
     drawCoachAsymmetryChart,
     drawCoachStrengthChart,
     drawCoachElasticityChart,
+    exportCoachPng,
     exportCanvasPng,
   };
 })();

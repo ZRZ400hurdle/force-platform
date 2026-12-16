@@ -1,7 +1,7 @@
 /**
  * Force Plate Biomechanics Workbench — Main Application Controller.
  * Orchestrates:
- *   - One Core, Dual Role Views (Head Coach Brief Screen vs S&C / Lab Deep Workbench)
+ *   - Coach decisions, visual comparisons and professional analysis
  *   - Live Interactive Parameter Sandbox hitting Black-Box /api/v1/diagnose
  *   - All 6+ Decision-Grade Charts + Normative Bullet Chart + Lab Pro MF-DXA & ODE Charts
  *   - Channel A Manual 11-Metric Entry, Batch CSV Import, and Dirty Data Gate Alerting
@@ -30,6 +30,7 @@
     livePresc: null,      // Current prescription diff
     sandboxDirty: false,
     sandboxTimer: null,
+    waveRequest: 0,
     activeWf: null,       // Active Lab Pro waveform analysis
     ingestMode: "manual", // 'manual' | 'csv'
     pendingRejectRule: null,
@@ -170,7 +171,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
         athlete: state.analysis?.athlete, teamSize: state.squad?.roster.length,
       }), showToast);
     }
-    if (new URLSearchParams(location.search).get("view") === "lab") setRole("lab");
+    const initialView = new URLSearchParams(location.search).get("view");
+    if (initialView === "lab" || initialView === "visual") setRole(initialView);
     const [metaRes, squadRes] = await Promise.all([API.getMeta(), API.getSquad()]).catch(() => []);
     if (!metaRes || !squadRes?.ok) {
       coachMessage("读取失败，请检查本地工作台是否已启动，然后刷新。");
@@ -201,14 +203,12 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     await loadAthlete(state.activeAthleteId);
     await refreshOverrideAudit();
   }
-
   async function refreshSquad() {
     const res = await API.getSquad();
-    if (res.ok) {
-      state.squad = res.data;
-      renderCoachSquad();
-      renderLabRoster();
-    }
+    if (!res.ok) throw new Error("队伍列表更新失败。");
+    state.squad = res.data;
+    renderCoachSquad();
+    renderLabRoster();
   }
 
   async function loadAthlete(athleteId) {
@@ -217,7 +217,10 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     clearTimeout(state.sandboxTimer);
     if (athleteId !== state.activeAthleteId) state.normOverride = null;
     state.activeAthleteId = athleteId;
-    state.analysis = state.liveDiag = state.livePresc = null;
+    state.analysis = state.liveDiag = state.livePresc = state.activeWf = state.waveDecision = null;
+    $("view-lab").dataset.wait = "正在读取测试…";
+    $("coach-program").open = false;
+    $("btn-export-html").disabled = $("btn-export-latex").disabled = true;
     state.sandboxDirty = false;
     $("coach-sync-receipt").textContent = "";
     coachMessage("正在读取该队员的测试…");
@@ -225,7 +228,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     renderLabRoster();
     const res = await API.getAthleteAnalysis(athleteId, state.normOverride).catch(() => null);
     if (request !== state.loading) return;
-    if (!res?.ok) {
+    if (!res?.ok || res.data?.athlete?.id !== athleteId) {
+      $("view-lab").dataset.wait = "读取失败，重新选择队员后再导出。";
       coachMessage("读取失败，请重新选择队员或刷新页面。");
       showToast("无法读取该队员的测试，请重试。", true);
       return;
@@ -235,6 +239,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       if (row && res.data.coach_brief) row.coach_status = res.data.coach_brief.status;
       renderCoachSquad();
     }
+    delete $("view-lab").dataset.wait;
+    $("btn-export-html").disabled = $("btn-export-latex").disabled = false;
     state.analysis = res.data;
     state.liveDiag = res.data.diagnosis;
     state.livePresc = res.data.prescription;
@@ -255,16 +261,16 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     const sdi = d.sdi_10_pct != null ? d.sdi_10_pct : 13.0;
 
     $("sb-imtp").value = Math.max(3.1, Math.min(6.4, imtp)).toFixed(2);
-    $("sb-imtp-val").textContent = `${imtp.toFixed(2)} BW`;
+    $("sb-imtp-val").textContent = d.imtp_rel == null ? "待测" : `${imtp.toFixed(2)} BW${d.imtp_is_proxy ? "（估算）" : ""}`;
 
     const riskPct = Math.round(Math.max(0, Math.min(100, Math.max((asym / 25) * 100, ((tts - 800) / 1100) * 100))));
     $("sb-risk").value = String(riskPct);
-    $("sb-risk-val").textContent = `${asym.toFixed(1)}% · ${Math.round(tts)}ms`;
+    $("sb-risk-val").textContent = `${fmt(d.ila_rsi_pct,1)}% · ${fmt(d.tts_30_ms,0)}ms`;
 
     $("sb-sdi").value = Math.max(4, Math.min(32, sdi)).toFixed(1);
-    $("sb-sdi-val").textContent = `${sdi.toFixed(1)}%`;
+    $("sb-sdi-val").textContent = d.sdi_10_pct == null ? "待测" : `${sdi.toFixed(1)}%`;
 
-    $("sandbox-status").textContent = state.sandboxDirty ? "沙盘推演中（未改原库）" : "实测基线模式";
+    $("sandbox-status").textContent = state.sandboxDirty ? "沙盘推演中（未改原库）" : "原始记录 · 缺项滑块为试算起点";
     $("sandbox-status").className = "code-chip mono" + (state.sandboxDirty ? " is-amber" : "");
   }
 
@@ -396,7 +402,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
 
   function renderVisibleCharts() {
     if (!state.liveDiag || !state.analysis) return;
-    if (state.role === "coach") {
+    if (state.role === "visual") {
       drawCoachCanvases();
       return;
     }
@@ -467,7 +473,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   function matchesCoachFilter(row, filterKey) {
     if (filterKey === "all") return true;
     const info = athleteTierInfo(row);
-    if (filterKey === "balanced") return info.primary === "balanced";
+    if (filterKey === "partial") return ["hold", "partial"].includes(info.primary);
+    if (filterKey === "balanced") return info.primary === "balanced" && info.review !== "stop";
     return (info.keys || []).includes(filterKey) || info.primary === filterKey;
   }
 
@@ -532,19 +539,19 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
 
   function activeCoachChoice(bundle) {
     if (!bundle) return null;
-    const memKey = `${state.activeAthleteId}::${state.coachTier}`;
+    const memKey = `${state.activeAthleteId}::${state.analysis?.session_id}::${state.coachTier}`;
     const savedId = state.coachChoices[memKey];
     return bundle.choices.find((c) => c.choice_id === savedId) || bundle.choices[0] || null;
   }
 
   function selectCoachChoice(choiceId) {
-    const memKey = `${state.activeAthleteId}::${state.coachTier}`;
+    const memKey = `${state.activeAthleteId}::${state.analysis?.session_id}::${state.coachTier}`;
     state.coachChoices[memKey] = choiceId;
     renderCoachSelectedDetail();
   }
 
   function drawCoachCanvases() {
-    if (state.role !== "coach" || $("coach-detail").classList.contains("hidden")) return;
+    if (state.role !== "visual" || $("coach-detail").classList.contains("hidden")) return;
     const bundle = activeCoachBundle();
     if (!bundle) return;
     const byKey = Object.fromEntries(bundle.dimensions.map((d) => [d.key, d]));
@@ -569,7 +576,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   }
 
   function renderCoachSelectedDetail() {
-    if (!state.analysis || state.role !== "coach" || state.normOverride) return;
+    if (!state.analysis || state.role === "lab" || state.normOverride) return;
     const { athlete: a, coach_brief: brief, test_date: date } = state.analysis;
     if (!$("coach-roster").querySelector('[aria-pressed="true"]')) {
       coachMessage("当前筛选下没有匹配的运动员，可点击“全部队员”查看全队。");
@@ -587,10 +594,18 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       a.team,
       "最近测试 " + date,
       date === today ? "今日实测" : "历史测试记录，训练前请核对当日身体状态",
+      state.analysis.skipped_sessions ? "有 " + state.analysis.skipped_sessions + " 条历史记录未通过校验，已排除" : "",
     ].filter(Boolean).join("  ·  ");
 
-    $("coach-facts").innerHTML = (brief.facts || []).map(([key, text]) =>
-      `<div><dt>${esc(key)}</dt><dd>${esc(text)}</dd></div>`).join("");
+    $("coach-comparison").hidden = $("coach-next").hidden = true;
+    $("coach-detail").dataset.review = "";
+    $("visual-tier").textContent = "本次成绩";
+    $("visual-empty").hidden = false;
+    $("coach-conversion").hidden = true;
+    $("btn-visual-image").disabled = $("btn-coach-image").disabled = $("btn-coach-sync").disabled = !brief.valid;
+    const facts = brief.facts || [];
+    const factHtml = ([key, value]) => `<div><dt>${esc(key)}</dt><dd>${esc(value)}</dd></div>`;
+    $("coach-facts").innerHTML = facts.map(factHtml).join("");
 
     // Handle invalid / dirty / empty record gracefully
     if (!brief.valid || !brief.tiers || !brief.tiers[state.coachTier]) {
@@ -614,33 +629,52 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     const bundle = activeCoachBundle();
     const choice = activeCoachChoice(bundle);
     const focusStatus = choice.choice_id === "combo" ? bundle.primary_status : choice.choice_id;
-    $("coach-detail").dataset.status = focusStatus;
+    $("coach-detail").dataset.status = bundle.review === "stop" ? "hold" : focusStatus;
 
-    $("coach-tier-tag").textContent = `当前评判档位：${bundle.tier_label}（与专业分析双档关键指标严格同步）`;
-    $("coach-headline").textContent = bundle.headline;
-    $("coach-action").textContent = bundle.priority_advice;
+    $("coach-detail").dataset.review = bundle.review;
+    $("visual-tier").textContent = bundle.tier_label + " · 本次实测";
+    if (bundle.conversion) {
+      $("coach-conversion").hidden = false;
+      $("conversion-grade").textContent = bundle.conversion.grade;
+      $("conversion-note").textContent = bundle.conversion.note;
+    }
+    const stop = bundle.review === "stop";
+    const count = bundle.measured_count ?? bundle.dimensions.filter(d => d.measurable).length;
+    $("coach-tier-tag").textContent = [bundle.tier_label, "已评估 " + count + " / 3 项",
+      stop ? "暂停加量" : bundle.review === "check" ? "先复测" : ""].filter(Boolean).join(" · ");
+    $("coach-headline").textContent = choice.recommended || stop ? bundle.headline : "本阶段选择 · " + choice.title;
+    $("coach-action").textContent = choice.action || bundle.priority_advice;
+    $("coach-next").hidden = !bundle.supplement;
+    $("coach-next").textContent = bundle.supplement ? "下一项建议　" + bundle.supplement : "";
+    const comparison = brief.comparison;
+    if (comparison?.pairs?.length) {
+      $("coach-comparison").hidden = false;
+      $("coach-comparison").innerHTML = `同一测法 · 对比 ${esc(comparison.date)}` +
+        comparison.pairs.map(p => `<span>${esc(p.label)}　${esc(p.before)} → <b>${esc(p.now)}</b>（${esc(p.change)}）</span>`).join("");
+    }
+    $("coach-choice-wrap").hidden = stop || bundle.choices.length < 2;
+    $("coach-guidance-grid").hidden = choice.choice_id === "partial";
+    $("coach-plan-panel").hidden = !stop && choice.choice_id === "partial";
+    $("coach-program").hidden = !choice.plan.days?.length;
+    $("coach-quote-box").hidden = !choice.plan.days?.length;
+    $("coach-vis-section").hidden = !bundle.dimensions.some(d => Object.values(d.visual).some(v => Array.isArray(v) && v.length));
 
-    // 1. Render 3 Core Capability Cards side-by-side
-    const rankPillClass = (dim) => dim.level === "severe" ? "is-severe" : (dim.is_shortcoming ? "is-moderate" : "is-ok");
-    const meterColor = (dim) => dim.level === "severe" ? "var(--crimson)" : (dim.is_shortcoming ? "var(--amber)" : "var(--teal)");
+    $("visual-empty").hidden = !$("coach-vis-section").hidden;
+
+    // Keep the decision pane text-only. The chart pane owns all numeric displays.
+    const rankPillClass = (dim) => !dim.measurable ? "is-missing" : dim.level === "severe" ? "is-severe" : (dim.is_shortcoming ? "is-moderate" : "is-ok");
     $("coach-dim-cards").innerHTML = bundle.dimensions.map((dim, i) => {
-      const canSelect = bundle.choices.some((c) => c.choice_id === dim.key);
+      const canSelect = !stop && bundle.choices.some((c) => c.choice_id === dim.key);
       const isSelected = choice.choice_id === dim.key || (choice.choice_id === "combo" && dim.priority_rank && dim.priority_rank <= 2);
       const rankBadge = dim.priority_rank
         ? `第 ${dim.priority_rank} 优先 · ${dim.level_label.split(" · ")[0]}`
         : dim.level_label;
-      const fillPct = dim.measurable
-        ? (dim.is_shortcoming ? Math.max(35, dim.severity_score) : 100)
-        : 15;
       return `
         <div class="coach-dim-card ${canSelect ? "is-clickable" : ""} ${isSelected ? "is-selected" : ""}"
              ${canSelect ? `data-pick-choice="${esc(dim.key)}" role="button" tabindex="0"` : ""}>
           <div class="coach-dim-top">
             <span class="coach-dim-title">${i + 1}. ${esc(dim.title)}</span>
             <span class="coach-rank-pill ${rankPillClass(dim)}">${esc(rankBadge)}</span>
-          </div>
-          <div class="coach-meter-track">
-            <div class="coach-meter-fill" style="width:${fillPct}%; background:${meterColor(dim)};"></div>
           </div>
           <p class="coach-dim-summary">${esc(dim.summary)}</p>
         </div>`;
@@ -657,11 +691,11 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     });
 
     // 2. Render Explicit Coach Focus Choice Buttons
-    $("coach-active-choice-badge").textContent = `当前已选：${choice.button_label}（${choice.badge}）`;
+    $("coach-active-choice-badge").textContent = "已选 · " + choice.title;
     $("coach-choice-buttons").innerHTML = bundle.choices.map((c) => `
       <button type="button" class="coach-choice-btn" data-choice-id="${esc(c.choice_id)}" aria-pressed="${c.choice_id === choice.choice_id}">
-        <span>${esc(c.button_label)}</span>
-        <small>（${esc(c.badge)}）</small>
+        <span>${esc(c.choice_id === "combo" ? "兼顾前两项" : c.title)}</span>
+        ${c.recommended ? "<small>首选</small>" : ""}
       </button>`).join("");
 
     $("coach-choice-buttons").querySelectorAll("[data-choice-id]").forEach((btn) => {
@@ -677,19 +711,20 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
         badgeEl.textContent = dim.priority_rank ? `短板顺位 #${dim.priority_rank} · ${dim.level_label}` : dim.level_label;
       }
       if (cardEl) {
+        cardEl.hidden = !Object.values(dim.visual).some(v => Array.isArray(v) && v.length);
         const isFocus = choice.choice_id === dim.key || (choice.choice_id === "combo" && dim.priority_rank && dim.priority_rank <= 2);
         cardEl.classList.toggle("is-focus-chart", Boolean(isFocus));
       }
     });
 
     // 4. Plain-Language Why & On-Floor Coaching Tips for Selected Shortcoming
-    $("coach-why-title").textContent = `为什么这样安排（针对：${choice.title}）`;
+    $("coach-why-title").textContent = "为什么先看" + choice.title;
     $("coach-why-list").innerHTML = (choice.why_lines || []).map((line) => `<li>${esc(line)}</li>`).join("");
     $("coach-tips-list").innerHTML = (choice.coaching_tips || []).map((line) => `<li>${esc(line)}</li>`).join("");
     $("coach-quote-box").innerHTML = `<strong>可以直接这样跟队员沟通：</strong>“${esc(choice.plan.coach_quote)}”`;
 
     // 5. Render Actionable Weekly Training Plan for Selected Choice
-    $("coach-plan-title").textContent = choice.plan.focus_title;
+    $("coach-plan-title").textContent = choice.plan.days?.length ? choice.plan.focus_title : "复测安排";
     $("coach-retest").textContent = choice.plan.retest_goal;
     $("coach-schedule").innerHTML = (choice.plan.days || []).map((dItem) => `
       <div class="coach-exercise">
@@ -708,12 +743,13 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
         </div>
       </div>`).join("");
 
-    requestAnimationFrame(() => drawCoachCanvases());
+    if (state.role === "visual") requestAnimationFrame(drawCoachCanvases);
   }
 
   function prepareEntry() {
     const form = $("form-manual-ingest");
     const quick = ["cmj_protocol", "cmj_height_method", "baseline_session", "cmj_h_cm", "cmj_ttt_ms",
+      "sl_cmj_l_h_cm", "sl_cmj_r_h_cm",
       "cmj_asym_ecc", "cmj_epf_bw", "cmj_peak_power_w_kg", "cmj_depth_cm"];
     const labels = {
       cmj_epf_bw: "下蹲时最大受力（体重倍数）",
@@ -841,8 +877,9 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     const tttDiff = wf.ttt_delta_ms;
     const brkDiff = wf.braking_impulse_delta_ns;
     $("cap-waveform").className = "decision-caption" + (tttDiff > 45 ? " is-alert" : "");
-    $("cap-waveform").textContent = (wf.source === "channel_b_raw" ? "当前为上传波形" : "当前为模拟波形") +
-      `，对照曲线为模型示例。起跳耗时差 ${tttDiff} ms，制动净冲量差 ${brkDiff} N·s。模拟值不参与分组。`;
+    $("cap-waveform").textContent = !wf.current ? "仅有汇总成绩。上传双板原始数据后可看实测曲线。"
+      : !wf.pb_baseline ? "本次为实测曲线。暂无同测法的历史实测曲线可对比。"
+      : `与 ${wf.pb_date} 的实测最佳跳高场次相比，起跳耗时差 ${fmt(tttDiff,1)} ms，制动净冲量差 ${fmt(brkDiff,1)} N·s。`;
     $("cap-butterfly").textContent = gateA.reasons.join(" · ") || (!gateA.complete ? "四项未齐，暂停四维判读。" :
       gateA.warning ? "侧差或落地表现需复核。" : "已测项目未触发复核线。");
     $("cap-dj").textContent = bc.optimal_box_cm == null ? "需至少两个具备 RSI 与触地时间的箱高，且有合格的触地记录。" :
@@ -1043,7 +1080,9 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     });
 
     // Final Weekly Plan Table
-    $("final-plan-tbody").innerHTML = p.final_weekly_plan.map((s) => `
+    $("final-plan-tbody").innerHTML = !p.final_weekly_plan.length
+      ? '<tr><td colspan="5">请先核对成绩并补测，暂不安排具体负荷。</td></tr>'
+      : p.final_weekly_plan.map((s) => `
       <tr>
         <td class="mono"><b>${esc(s.day)}</b></td>
         <td>${esc(s.slot)}</td>
@@ -1075,7 +1114,15 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   function renderLabProTab() {
     const wf = state.activeWf;
     const ode = state.liveDiag.ode_tapering;
-    if (!wf) return;
+    $("cap-ode").textContent = ode.summary;
+    if (!wf) {
+      $("wf-reference").textContent = "本次只有汇总成绩，未保存双板原始波形。";
+      $("wf-summary-grid").replaceChildren();
+      $("wf-dirty-alert").classList.add("hidden");
+      $("cap-mfdxa").className = "decision-caption";
+      $("cap-mfdxa").textContent = "待上传双板实测波形。";
+      return;
+    }
 
     const em = wf.extracted_metrics;
     const wd = state.waveDecision;
@@ -1143,8 +1190,10 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     $("show-standards").addEventListener("click", () => document.querySelector('[data-tab="norms"]').click());
     $("only-measured").addEventListener("change", renderStandards);
     if ($("only-measured-tiers")) $("only-measured-tiers").addEventListener("change", renderStandards);
-    // Role Switcher (Head Coach vs S&C Lab)
+    // Three tabs, one active athlete and session.
     $("btn-role-coach").addEventListener("click", () => setRole("coach"));
+    $("btn-role-visual").addEventListener("click", () => setRole("visual"));
+    $("btn-sibling").addEventListener("click", () => setRole(state.role === "coach" ? "visual" : "coach"));
     $("btn-role-lab").addEventListener("click", () => setRole("lab"));
     $("btn-coach-to-lab").addEventListener("click", () => {
       setRole("lab");
@@ -1155,19 +1204,26 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
         const nextTier = btn.dataset.coachTier;
         if (nextTier === state.coachTier) return;
         state.coachTier = nextTier;
-        const rows = renderCoachSquad();
-        if (!rows.length) {
-          state.coachFilter = "all";
-          renderCoachSquad();
-        }
-        renderCoachSelectedDetail();
+        filterCoach(state.coachFilter);
         showToast(`已切换评判标准：${nextTier === "elite" ? "精英高水平组" : "普通训练组（宽区间）"}`);
       });
     });
-    $("btn-coach-print").addEventListener("click", () => {
-      drawCoachCanvases();
-      window.print();
-    });
+    for (const view of ["coach", "visual"]) {
+      $("btn-" + view + "-image").addEventListener("click", () => {
+        const bundle = activeCoachBundle();
+        if (!bundle || !state.analysis || state.sandboxDirty || state.role !== view) return;
+        try {
+          Charts.exportCoachPng(state.analysis, bundle, activeCoachChoice(bundle), view);
+        } catch {
+          showToast("图片生成失败，请使用打印功能另存为 PDF。", true);
+        }
+      });
+      $("btn-" + view + "-print").addEventListener("click", () => {
+        if (state.role !== view || !state.analysis) return;
+        if (view === "visual") drawCoachCanvases();
+        window.print();
+      });
+    }
     $("coach-schedule").addEventListener("input", ({ target }) => {
       if (!target.dataset.pct) return;
       const kg = target.valueAsNumber;
@@ -1228,20 +1284,31 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     // PNG Chart Exporters
     document.querySelectorAll("button[data-export-canvas]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        Charts.exportCanvasPng(btn.dataset.exportCanvas, state.activeAthleteId);
+        if (!state.analysis) return;
+        Charts.exportCanvasPng(btn.dataset.exportCanvas, [state.activeAthleteId, state.analysis.test_date,
+          state.analysis.session_id, state.sandboxDirty ? "试算" : ""].filter(Boolean).join("_"));
         showToast("图表高清 PNG 已导出");
       });
     });
 
     // Report Exports (Clinical HTML/PDF & LaTeX)
+    function reportUrl(format) {
+      if (!state.analysis || state.sandboxDirty) {
+        showToast("请先返回实测记录，再导出报告。", true);
+        return null;
+      }
+      const params = new URLSearchParams({athlete_id: state.analysis.athlete.id, session: state.analysis.session_id,
+        tier: state.coachTier, focus: activeCoachChoice(activeCoachBundle())?.choice_id || ""});
+      if (state.normOverride) params.set("norm", state.normOverride);
+      return "/api/v1/export/" + format + "?" + params;
+    }
     $("btn-export-html").addEventListener("click", () => {
-      const q = state.normOverride ? `&norm=${encodeURIComponent(state.normOverride)}` : "";
-      window.open(`/api/v1/export/html?athlete_id=${encodeURIComponent(state.activeAthleteId)}${q}`, "_blank");
+      const url = reportUrl("html");
+      if (url) window.open(url, "_blank", "noopener");
     });
     $("btn-export-latex").addEventListener("click", () => {
-      const q = state.normOverride ? `&norm=${encodeURIComponent(state.normOverride)}` : "";
-      window.location.href = `/api/v1/export/latex?athlete_id=${encodeURIComponent(state.activeAthleteId)}${q}`;
-      showToast("正在导出 XeLaTeX 双语诊断源码 (.tex)");
+      const url = reportUrl("latex");
+      if (url) window.location.href = url;
     });
 
     // Save a snapshot of a real session. Simulations and norm previews stay local.
@@ -1322,11 +1389,9 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     // Data Ingest Dialog (Channel A Manual + Batch CSV)
     const openIngest = (mode = "manual") => {
       $("entry-strength").open = $("entry-advanced").open = state.role === "lab";
-      if (state.role === "coach") {
-        $("form-manual-ingest").reset();
-        $("batch-csv-text").value = "";
-        $("batch-csv-file").value = "";
-      }
+      $("form-manual-ingest").reset();
+      $("batch-csv-text").value = "";
+      $("batch-csv-file").value = "";
       state.ingestMode = mode;
       $("ingest-dirty-box").classList.add("hidden");
       $("batch-csv-report").innerHTML = "";
@@ -1342,6 +1407,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       form.athlete_id.value = a.id;
       form.athlete_name.value = a.name;
       form.sport_position.value = state.analysis.diagnosis.norm_library.key;
+      form.cmj_protocol.value = state.analysis.diagnosis.normalized_input.cmj_protocol;
+      form.cmj_height_method.value = state.analysis.diagnosis.normalized_input.cmj_height_method;
       form.bw_kg.focus();
     });
     $("btn-rail-new").addEventListener("click", () => openIngest("manual"));
@@ -1411,82 +1478,104 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     // Submit Ingest
     $("btn-submit-ingest").addEventListener("click", async () => {
       $("ingest-dirty-box").classList.add("hidden");
-      if (state.ingestMode === "manual") {
-        const form = $("form-manual-ingest");
-        form.querySelectorAll(":invalid").forEach(el => {
-          const group = el.closest("details");
-          if (group) group.open = true;
-        });
-        if (!form.reportValidity()) return;
-        const fd = new FormData($("form-manual-ingest"));
-        const payload = {};
-        for (const [k, v] of fd.entries()) {
-          if (v !== "") payload[k] = v;
-        }
-        if (state.role === "coach" && !Array.from(form.querySelectorAll('input[type="number"]'))
-            .some(input => input.name !== "bw_kg" && input.value !== "")) {
-          $("ingest-dirty-box").classList.remove("hidden");
-          $("ingest-dirty-box").textContent = "目前只有体重。请至少补一项实际测试结果，例如跳高。";
-          return;
-        }
-        const res = await API.ingestSummary(payload);
-        if (!res.ok && res.data.blocked_by_dirty_gate) {
-          const errs = res.data.dirty_data_gate.errors || [];
-          $("ingest-dirty-box").classList.remove("hidden");
-          $("ingest-dirty-box").innerHTML =
-            `<b>请核对以下项目和单位，本次记录尚未保存。</b><ul>${errs.map((e) => `<li><code>${esc(e.code)}</code>：${esc(e.message)}</li>`).join("")}</ul>`;
-          showToast("请先修改提示的项目", true);
-          return;
-        }
-        if (res.ok) {
-          $("dlg-ingest").close();
-          state.normOverride = null;
-          state.coachFilter = "all";
-          $("coach-search").value = "";
-          await refreshSquad();
-          await loadAthlete(res.data.athlete_id);
-          showToast("测试记录已保存，当前显示该队员最近一次测试。");
-        } else {
-          showToast("入库失败: " + (res.data.error || res.status), true);
-        }
-      } else {
-        const csvText = $("batch-csv-text").value.trim();
-        const res = await API.ingestCsv(csvText);
-        if (res.ok) {
-          const d = res.data;
-          $("batch-csv-report").innerHTML = `
-            <div class="decision-caption" style="margin-bottom:8px;">
-              批量导入完成：共 <b>${d.total_rows}</b> 行，成功入库 <b>${d.imported}</b> 行，未导入 <b>${d.blocked}</b> 行。
-            </div>
-            <table class="data-table">
-              <thead><tr><th>行号</th><th>运动员</th><th>结果</th><th>分级</th><th>校验详情</th></tr></thead>
-              <tbody>
-                ${d.rows.map((r) => `
-                  <tr class="${r.accepted ? "" : "is-row-hit"}">
-                    <td class="mono">${r.row}</td>
-                    <td>${esc(r.athlete_name)}</td>
-                    <td><span class="code-chip ${r.accepted ? "is-teal" : "is-crimson"}">${r.accepted ? "已入库" : "已拦截"}</span></td>
-                    <td class="mono">${esc(r.tier)}</td>
-                    <td style="font-size:11px;">${r.accepted ? (r.alignment_notes.join("；") || "生理学硬校验通过") : esc(r.errors.join("；"))}</td>
-                  </tr>`).join("")}
-              </tbody>
-            </table>`;
-          await refreshSquad();
-          if (d.imported && state.squad?.roster.length) {
+      const submit = $("btn-submit-ingest");
+      if (submit.disabled) return;
+      submit.disabled = true;
+      let committed = false;
+      try {
+        if (state.ingestMode === "manual") {
+          const form = $("form-manual-ingest");
+          form.querySelectorAll(":invalid").forEach(el => {
+            const group = el.closest("details");
+            if (group) group.open = true;
+          });
+          if (!form.reportValidity()) return;
+          const fd = new FormData($("form-manual-ingest"));
+          const payload = {};
+          for (const [k, v] of fd.entries()) {
+            if (v.trim() !== "") payload[k] = v.trim();
+          }
+          if (state.role !== "lab" && !Array.from(form.querySelectorAll('input[type="number"]'))
+              .some(input => input.name !== "bw_kg" && input.value !== "")) {
+            $("ingest-dirty-box").classList.remove("hidden");
+            $("ingest-dirty-box").textContent = "目前只有体重。请至少补一项实际测试结果，例如跳高。";
+            return;
+          }
+          const res = await API.ingestSummary(payload);
+          if (!res.ok && res.data.blocked_by_dirty_gate) {
+            const errs = res.data.dirty_data_gate.errors || [];
+            $("ingest-dirty-box").classList.remove("hidden");
+            $("ingest-dirty-box").innerHTML =
+              `<b>请核对以下项目和单位，本次记录尚未保存。</b><ul>${errs.map((e) => `<li><code>${esc(e.code)}</code>：${esc(e.message)}</li>`).join("")}</ul>`;
+            showToast("请先修改提示的项目", true);
+            return;
+          }
+          if (res.ok) {
+            committed = true;
+            $("dlg-ingest").close();
             state.normOverride = null;
             state.coachFilter = "all";
             $("coach-search").value = "";
-            const selected = state.squad.roster.find(r => r.athlete.id === state.activeAthleteId);
-            await loadAthlete((selected || state.squad.roster[0]).athlete.id);
+            await refreshSquad();
+            await loadAthlete(res.data.athlete_id);
+            showToast("测试记录已保存，当前显示该队员最近一次测试。");
+          } else {
+            throw new Error(res.data.error || "请核对数据。");
           }
-          showToast(`批量 CSV 处理完毕：入库 ${d.imported} 条，拦截 ${d.blocked} 条`);
+        } else {
+          const csvText = $("batch-csv-text").value.trim();
+          const res = await API.ingestCsv(csvText);
+          if (!res.ok) throw new Error(res.data.error || "请检查文件格式。");
+          committed = res.data.imported > 0;
+          if (res.ok) {
+            const d = res.data;
+            $("batch-csv-report").innerHTML = `
+              <div class="decision-caption" style="margin-bottom:8px;">
+                批量导入完成：共 <b>${d.total_rows}</b> 行，成功入库 <b>${d.imported}</b> 行，未导入 <b>${d.blocked}</b> 行。
+              </div>
+              <table class="data-table">
+                <thead><tr><th>行号</th><th>运动员</th><th>结果</th><th>分级</th><th>校验详情</th></tr></thead>
+                <tbody>
+                  ${d.rows.map((r) => `
+                    <tr class="${r.accepted ? "" : "is-row-hit"}">
+                      <td class="mono">${r.row}</td>
+                      <td>${esc(r.athlete_name)}</td>
+                      <td><span class="code-chip ${r.accepted ? "is-teal" : "is-crimson"}">${r.accepted ? "已入库" : "已拦截"}</span></td>
+                      <td class="mono">${esc(r.tier)}</td>
+                      <td style="font-size:11px;">${r.accepted ? (esc(r.alignment_notes.join("；")) || "生理学硬校验通过") : esc(r.errors.join("；"))}</td>
+                    </tr>`).join("")}
+                </tbody>
+              </table>`;
+            await refreshSquad();
+            if (d.imported && state.squad?.roster.length) {
+              state.normOverride = null;
+              state.coachFilter = "all";
+              $("coach-search").value = "";
+              const first = d.rows.find(row => row.accepted);
+              await loadAthlete(first.athlete_id);
+            }
+            showToast(`批量 CSV 处理完毕：入库 ${d.imported} 条，拦截 ${d.blocked} 条`);
+          }
         }
+      } catch (error) {
+        const msg = committed ? "已保存，页面更新失败。请刷新，避免重复提交。" :
+          error instanceof TypeError ? "连接中断，请先刷新核对记录，再决定是否重试。" : error.message;
+        $("ingest-dirty-box").classList.remove("hidden");
+        $("ingest-dirty-box").textContent = msg;
+        showToast(msg, true);
+      } finally {
+        submit.disabled = false;
       }
     });
 
     // Channel B Waveform Demos & CSV Upload
     const runWfRequest = async (payload, label) => {
-      const res = await API.ingestWaveform({ athlete_id: state.activeAthleteId, sport_position: $("norm-select").value, ...payload });
+      const request = ++state.waveRequest;
+      const current = state.analysis;
+      if (!current) return;
+      const res = await API.ingestWaveform({ athlete_id: current.athlete.id, sport_position: $("norm-select").value, ...payload }).catch(() => null);
+      if (state.analysis !== current || request !== state.waveRequest) return;
+      if (!res) return showToast("未收到波形结果，请检查连接。", true);
       if (!res.ok) {
         showToast("1000Hz 波形解析失败: " + (res.data.error || res.status), true);
         return;
@@ -1569,27 +1658,40 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
 
   function setRole(role) {
     if (state.role === role) return;
+    const previous = state.role;
     state.role = role;
     document.documentElement.dataset.view = role;
-    document.title = (API.offline ? "离线副本 · " : "力台数据解读工作台 · ") + (role === "coach" ? "教练看板" : "专业分析");
-    $("btn-role-coach").setAttribute("aria-selected", String(role === "coach"));
-    $("btn-role-lab").setAttribute("aria-selected", String(role === "lab"));
-    $("view-coach").classList.toggle("hidden", role !== "coach");
+    const names = { coach: "教练看板", visual: "数据可视化", lab: "专业分析" };
+    document.title = (API.offline ? "离线副本 · " : "力台数据解读工作台 · ") + names[role];
+    for (const key of Object.keys(names)) {
+      $("btn-role-" + key).setAttribute("aria-selected", String(key === role));
+    }
+    $("team-workspace").classList.toggle("hidden", role === "lab");
+    $("view-coach").hidden = role !== "coach";
+    $("view-visual").hidden = role !== "visual";
     $("view-lab").classList.toggle("hidden", role !== "lab");
+    $("team-title").textContent = role === "visual" ? "数据可视化" : "教练决策";
+    $("team-subtitle").textContent = role === "visual"
+      ? "对照本人上次成绩，查看左右出力、力量和起跳表现。"
+      : "先看今天能练什么，再选训练重点和复测目标。";
+    $("btn-sibling").textContent = role === "visual" ? "← 返回教练决策" : "查看数据图表 →";
+    $("chart-tooltip").style.display = "none";
     if (role === "lab") {
-      requestAnimationFrame(() => renderVisibleCharts());
-    } else {
-      ++state.simulation;
-      clearTimeout(state.sandboxTimer);
+      requestAnimationFrame(renderVisibleCharts);
+      return;
+    }
+    ++state.simulation;
+    clearTimeout(state.sandboxTimer);
+    if (previous === "lab") {
       state.coachFilter = "all";
       $("coach-search").value = "";
-      if (state.normOverride || state.sandboxDirty) {
-        state.normOverride = null;
-        loadAthlete(state.activeAthleteId);
-      } else {
-        renderCoachSquad();
-        renderCoachSelectedDetail();
-      }
+    }
+    if (state.normOverride || state.sandboxDirty) {
+      state.normOverride = null;
+      loadAthlete(state.activeAthleteId);
+    } else {
+      renderCoachSquad();
+      renderCoachSelectedDetail();
     }
   }
 

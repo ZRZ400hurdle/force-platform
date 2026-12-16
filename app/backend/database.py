@@ -394,10 +394,11 @@ class WorkbenchDB:
                 )
         return self.get_athlete(aid)  # type: ignore[return-value]
 
-    def get_sessions(self, athlete_id: str) -> list[dict[str, Any]]:
+    def get_sessions(self, athlete_id: str, *, with_waveforms: bool = True) -> list[dict[str, Any]]:
+        columns = "*" if with_waveforms else "id, athlete_id, test_date, channel, tier, payload_json, NULL AS waveform_json"
         with self._conn() as conn:
             rows = conn.execute(
-                "SELECT * FROM test_sessions WHERE athlete_id = ? ORDER BY test_date ASC, id ASC",
+                f"SELECT {columns} FROM test_sessions WHERE athlete_id = ? ORDER BY test_date ASC, id ASC",
                 (athlete_id,),
             ).fetchall()
             result = []
@@ -416,9 +417,24 @@ class WorkbenchDB:
         tier: str,
         payload: dict[str, Any],
         waveform: dict[str, Any] | None = None,
+        profile: dict[str, Any] | None = None,
     ) -> int:
         now = datetime.now().isoformat(timespec="seconds")
         with self._conn() as conn:
+            if profile is not None:
+                # Serialize the identity check and session insert as a single transaction.
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute("SELECT name FROM athletes WHERE id=?", (athlete_id,)).fetchone()
+                name = profile.get("athlete_name")
+                if row and name and row["name"] != name:
+                    raise ValueError(f"编号 {athlete_id} 已登记为其他姓名。请核对编号，新队员请换一个编号。")
+                if not row:
+                    conn.execute(
+                        "INSERT INTO athletes (id,name,jersey,team,sport_position,profile_tag,notes,created_at) "
+                        "VALUES (?,?,?,?,?,'','',?)",
+                        (athlete_id, name or athlete_id, profile.get("jersey", ""),
+                         profile.get("team") or "测试接入队列", profile["sport_position"], now),
+                    )
             cur = conn.execute(
                 "INSERT INTO test_sessions (athlete_id, test_date, channel, tier, payload_json, waveform_json, created_at) VALUES (?,?,?,?,?,?,?)",
                 (

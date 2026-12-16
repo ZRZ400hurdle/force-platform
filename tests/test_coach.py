@@ -82,6 +82,20 @@ class CoachCases(unittest.TestCase):
             el = next(d for d in t["dimensions"] if d["key"] == "elasticity")
             self.assertIn("力量转化一般", el["summary"])
 
+    def test_conversion_is_a_detail_not_an_extra_penalty(self):
+        for height, grade in [(46.9, "力量转化差"), (47, "力量转化一般"),
+                              (59.9, "力量转化一般"), (60, "达到转化目标")]:
+            result = self.service.run_stateless_diagnose(dict(bw_kg=75, sq_1rm=150, cmj_h_cm=height))
+            for bundle in result["coach_brief"]["tiers"].values():
+                self.assertEqual(bundle["conversion"]["grade"], grade)
+                self.assertEqual(len(bundle["dimensions"]), 3)
+                self.assertEqual(bundle["shortcoming_keys"].count("elasticity"), int(height < 60))
+        for data, grade in [({"cmj_h_cm": 38}, "待补测"),
+                            ({"sq_1rm": 149, "cmj_h_cm": 38}, "暂不分档"),
+                            ({"sq_1rm": 155, "cmj_h_cm": 24, "cmj_protocol": "single"}, "待补双脚跳")]:
+            brief = self.service.run_stateless_diagnose(dict(bw_kg=75, **data))["coach_brief"]
+            self.assertEqual(brief["tiers"]["regular"]["conversion"]["grade"], grade)
+
     def test_strength_to_jump_conversion_rule(self):
         from backend.coach import conversion_check
         self.assertIsNone(conversion_check(1.95, 45.0, 40.0))   # squat below 2x body weight
