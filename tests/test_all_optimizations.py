@@ -407,5 +407,71 @@ class AllOptimizationsTestSuite(unittest.TestCase):
                 httpd.server_close()
 
 
+    def test_v38_rich_guidance_and_per_dimension_advice_for_all_athlete_types(self):
+        import re
+        from app.backend.server import WorkbenchService
+        from app.backend.coach import coach_brief
+
+        FORBIDDEN_JARGON = re.compile(
+            r"CMJ|SJ|DJ|IMTP|mRSI|RSI|RFDI|RFD|MCP|EUR|DSI|BCR|PCR|APR|USR|UBR|ILA|SDI|TTS|VBT|1RM|RPE|马氏|D_M|贝叶斯|净冲量|离心|向心|×"
+        )
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        svc = WorkbenchService(db_path=Path(tmp.name) / 'v38.db')
+
+        # 1. Balanced athlete (ATH_F), Stop-review athlete (ATH_A), Shortcoming athlete (ATH_B)
+        for aid in ("ATH_F", "ATH_A", "ATH_B"):
+            res = svc.get_athlete_analysis(aid)
+            brief = res["coach_brief"]
+            self.assertTrue(brief["valid"])
+            for tier_key in ("regular", "elite"):
+                bundle = brief["tiers"][tier_key]
+                choice = bundle["choices"][0]
+                sec_map = {s["title"]: s["lines"] for s in choice["decision"]}
+                self.assertGreaterEqual(len(sec_map["今天怎么安排"]), 3, f"{aid}/{tier_key} training too thin")
+                self.assertGreaterEqual(len(sec_map["现场观察"]), 2, f"{aid}/{tier_key} cues too thin")
+                self.assertGreaterEqual(len(sec_map["下次复测"]), 2, f"{aid}/{tier_key} retest too thin")
+                for dim in bundle["dimensions"]:
+                    adv = dim.get("coach_advice")
+                    self.assertIsInstance(adv, dict, f"{aid}/{tier_key}/{dim['key']} missing coach_advice")
+                    expected = (
+                        "stop" if bundle["review"] == "stop"
+                        else "missing" if not dim["measurable"]
+                        else "shortcoming" if dim["is_shortcoming"]
+                        else "maintain"
+                    )
+                    self.assertEqual(adv["mode"], expected)
+                    if aid == "ATH_F" and tier_key == "regular":
+                        self.assertEqual(adv["mode"], "maintain")
+                    self.assertTrue(adv["mode_tag"] and adv["headline"] and adv["next_step"])
+                    self.assertGreaterEqual(len(adv["drills"]), 2)
+                    self.assertGreaterEqual(len(adv["cues"]), 2)
+                    blob = " ".join([adv["mode_tag"], adv["headline"], adv["next_step"], *adv["drills"], *adv["cues"]])
+                    self.assertIsNone(FORBIDDEN_JARGON.search(blob), f"Jargon found in {aid}/{dim['key']}: {blob}")
+
+        # 2. Newly imported partial athlete (only CMJ height + body weight)
+        created = svc.ingest_summary({
+            "athlete_id": "ATH_NEW_PARTIAL_V38",
+            "name": "新导入队员",
+            "team": "测试队",
+            "position": "后卫",
+            "test_date": "2026-12-16",
+            "bw_kg": 72.0,
+            "cmj_h_cm": 48.0,
+        })
+        new_brief = svc.get_athlete_analysis("ATH_NEW_PARTIAL_V38")["coach_brief"]
+        self.assertTrue(new_brief["valid"])
+        reg = new_brief["tiers"]["regular"]
+        self.assertEqual(len(reg["dimensions"]), 3)
+        for dim in reg["dimensions"]:
+            adv = dim.get("coach_advice")
+            self.assertIsInstance(adv, dict)
+            self.assertIn(adv["mode"], ("missing", "shortcoming", "maintain", "stop"))
+            self.assertGreaterEqual(len(adv["drills"]), 2)
+            self.assertGreaterEqual(len(adv["cues"]), 2)
+            blob = " ".join([adv["mode_tag"], adv["headline"], adv["next_step"], *adv["drills"], *adv["cues"]])
+            self.assertIsNone(FORBIDDEN_JARGON.search(blob), f"Jargon found in partial/{dim['key']}: {blob}")
+
 if __name__ == "__main__":
     unittest.main()

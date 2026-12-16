@@ -378,3 +378,54 @@
   .coach-canvas-box canvas { max-width:100%; height:auto !important; }
   .coach-canvas-box { height:auto !important; min-height:0; }
 }
+
+/* Per-Dimension Clickable Training Advice Drawer */
+.coach-domain-advice {
+  margin-top:14px; padding:14px 16px; border-radius:10px;
+  background:var(--bg-subtle); border:1px solid var(--border-hairline);
+  display:flex; flex-direction:column; gap:12px;
+}
+.coach-domain-advice[data-mode="stop"] {
+  border-left:4px solid var(--crimson); background:color-mix(in srgb, var(--crimson) 5%, var(--bg-subtle));
+}
+.coach-domain-advice[data-mode="shortcoming"] {
+  border-left:4px solid var(--amber);
+}
+.coach-domain-advice[data-mode="maintain"] {
+  border-left:4px solid var(--teal);
+}
+.coach-domain-advice[data-mode="missing"] {
+  border-left:4px solid var(--cobalt);
+}
+.coach-domain-advice-head {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px 10px;
+}
+.coach-advice-pill {
+  font-size:12px; font-weight:700; padding:3px 9px; border-radius:999px;
+  background:var(--cobalt-soft); color:var(--cobalt);
+}
+.coach-domain-advice[data-mode="stop"] .coach-advice-pill { background:var(--crimson-soft); color:var(--crimson); }
+.coach-domain-advice[data-mode="shortcoming"] .coach-advice-pill { background:var(--amber-soft); color:var(--amber); }
+.coach-domain-advice[data-mode="maintain"] .coach-advice-pill { background:var(--teal-soft); color:var(--teal); }
+.coach-domain-advice-head strong { font-size:14.5px; color:var(--ink-primary); }
+.coach-domain-advice-grid {
+  display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px;
+}
+.coach-domain-advice-col {
+  background:var(--bg-panel); border:1px solid var(--border-hairline);
+  border-radius:8px; padding:11px 13px;
+}
+.coach-domain-advice-col h4 { font-size:13.5px; font-weight:700; color:var(--ink-primary); margin-bottom:6px; }
+.coach-domain-advice-col ul { padding-left:1.2em; color:var(--ink-secondary); font-size:13.5px; }
+.coach-domain-advice-col li { padding:2px 0; }
+.coach-domain-advice-next {
+  padding:9px 12px; border-radius:7px; background:var(--bg-panel);
+  border:1px dashed var(--border-strong); font-size:13.5px; color:var(--ink-secondary);
+}
+.coach-domain-advice-next b { color:var(--ink-primary); }
+@media(max-width:850px) {
+  .coach-domain-advice-grid { grid-template-columns:minmax(0, 1fr); }
+}
+@media print {
+  .coach-domain-advice { break-inside:avoid; }
+}

@@ -644,20 +644,56 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     $("coach-dim-cards").querySelectorAll("[data-coach-domain]").forEach(button => {
       const expanded = button.dataset.coachDomain === domain;
       button.setAttribute("aria-expanded", String(expanded));
-      button.querySelector(".coach-dim-link").textContent = expanded ? "收起指标" : "查看指标";
+      button.querySelector(".coach-dim-link").textContent = expanded ? "收起指标与建议" : "查看指标与建议";
     });
-    if (!domain) return;
+    const adviceBox = $("coach-domain-advice");
+    if (!domain) {
+      if (adviceBox) adviceBox.hidden = true;
+      return;
+    }
 
     const diag = state.analysis.diagnosis;
     const rows = diag.dirty_data_gate?.passed === false ? []
       : (diag.standards?.tier_benchmarks || []).filter(row => row.domain === domain);
-    $("coach-metrics-title").textContent = coachMetricDomains[domain] + "指标分析";
+    $("coach-metrics-title").textContent = coachMetricDomains[domain] + " · 指标分析与专项训练建议";
     const note = diag.dirty_data_gate?.passed === false ? "本次记录需先核对，核对后重新分析。"
       : rows.some(row => row.value != null) ? "" : "本次暂无该维度的可评估成绩。";
     $("coach-metrics-note").hidden = !note;
     $("coach-metrics-note").textContent = note;
     $("coach-metrics-table").hidden = !rows.length;
     $("coach-metrics-rows").innerHTML = tierBenchmarkRows(rows);
+
+    if (adviceBox) {
+      const bundle = activeCoachBundle();
+      const dim = bundle?.dimensions?.find(item => item.key === domain);
+      const adv = diag.dirty_data_gate?.passed === false ? null : dim?.coach_advice;
+      if (adv) {
+        adviceBox.hidden = false;
+        adviceBox.dataset.mode = adv.mode || "maintain";
+        const drills = (adv.drills || []).map(line => `<li>${esc(line)}</li>`).join("");
+        const cues = (adv.cues || []).map(line => `<li>${esc(line)}</li>`).join("");
+        adviceBox.innerHTML = `
+          <div class="coach-domain-advice-head">
+            <span class="coach-advice-pill">${esc(adv.mode_tag || "专项训练建议")}</span>
+            <strong>${esc(adv.headline || "")}</strong>
+          </div>
+          <div class="coach-domain-advice-grid">
+            <div class="coach-domain-advice-col">
+              <h4>针对性练习建议</h4>
+              <ul>${drills}</ul>
+            </div>
+            <div class="coach-domain-advice-col">
+              <h4>现场观察与动作要点</h4>
+              <ul>${cues}</ul>
+            </div>
+          </div>
+          ${adv.next_step ? `<div class="coach-domain-advice-next"><b>复测与进阶门槛　</b>${esc(adv.next_step)}</div>` : ""}
+        `;
+      } else {
+        adviceBox.hidden = true;
+        adviceBox.innerHTML = "";
+      }
+    }
   }
 
   function renderCoachDimensions(dimensions = []) {
@@ -671,7 +707,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
           <span class="coach-rank-pill ${rankPillClass(dim || {})}">${esc(badge)}</span>
         </span>
         ${dim?.summary ? `<span class="coach-dim-summary">${esc(dim.summary)}</span>` : ""}
-        <span class="coach-dim-link">查看指标</span>
+        <span class="coach-dim-link">查看指标与建议</span>
       </button>`;
     }).join("");
     renderCoachMetrics();

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .coach_guidance import comparisons, decision_sections, guide
+from .coach_guidance import build_dimension_advice, comparisons, decision_sections, guide
 
 
 def _has_results(d, n):
@@ -1409,7 +1409,11 @@ def _evaluate_tier_bundle(diag: dict[str, Any], tier_mode: str) -> dict[str, Any
             ],
         })
 
-    guidance = guide(diag, mods, shortcomings, choices)
+    guidance = guide(diag, mods, shortcomings, choices, tier_mode=tier_mode)
+    for k in CAPABILITY_ORDER:
+        mods[k]["coach_advice"] = build_dimension_advice(
+            k, mods[k], d, n, tier_mode=tier_mode, review=guidance["review"]
+        )
     return {
         "tier_mode": tier_mode,
         "tier_label": tier_name,
