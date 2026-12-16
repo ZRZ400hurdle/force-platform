@@ -64,12 +64,13 @@
         </div>
       </div>
 
-      <nav class="coach-filters" aria-label="按能力短板筛选队员">
+      <nav class="coach-filters" aria-label="按评估结果筛选队员">
         <button type="button" data-filter="all" aria-pressed="true">全部队员 <b id="count-all">—</b></button>
         <button type="button" data-filter="asymmetry" aria-pressed="false">左右腿不均衡 <b id="count-asymmetry">—</b></button>
         <button type="button" data-filter="strength" aria-pressed="false">绝对力量偏弱 <b id="count-strength">—</b></button>
         <button type="button" data-filter="elasticity" aria-pressed="false">转化与弹性偏弱 <b id="count-elasticity">—</b></button>
         <button type="button" data-filter="balanced" aria-pressed="false">三项达标 <b id="count-balanced">—</b></button>
+        <button type="button" data-filter="review" aria-pressed="false">待复核 <b id="count-review">—</b></button>
         <button type="button" data-filter="partial" aria-pressed="false">待补测 <b id="count-partial">—</b></button>
       </nav>
 
@@ -107,9 +108,18 @@
               <strong id="conversion-grade"></strong>
               <p id="conversion-note"></p>
             </section>
-            <!-- 3 Core Capability Cards + Coach Choice Selector -->
-            <section aria-label="三大核心能力诊断与优先级选择" style="display:flex; flex-direction:column; gap:12px;">
+            <section class="coach-capabilities" aria-label="能力指标与训练重点">
               <div class="coach-dim-grid" id="coach-dim-cards"></div>
+              <section class="coach-metrics" id="coach-metrics" aria-labelledby="coach-metrics-title" hidden>
+                <h3 id="coach-metrics-title"></h3>
+                <p id="coach-metrics-note" hidden></p>
+                <div class="ref-table" id="coach-metrics-table" tabindex="0" role="region" aria-labelledby="coach-metrics-title">
+                  <table class="data-table">
+                    <thead><tr><th>专业指标</th><th>本次结果</th><th>普通组参考</th><th>精英组参考</th><th>指标判定</th></tr></thead>
+                    <tbody id="coach-metrics-rows"></tbody>
+                  </table>
+                </div>
+              </section>
               <div class="coach-choice-wrap" id="coach-choice-wrap">
                 <div class="coach-choice-head">
                 <span>选择本阶段的训练重点</span>
@@ -460,7 +470,7 @@
                     <th>本次实测值</th>
                     <th>普通组区间（校队/高校受训）</th>
                     <th>精英组区间（高水平/职业）</th>
-                    <th>当前档位判定</th>
+                    <th>指标判定</th>
                   </tr>
                 </thead>
                 <tbody id="tier-benchmarks-tbody"></tbody>

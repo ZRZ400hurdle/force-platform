@@ -18,6 +18,7 @@
     coachTier: "regular",
     coachChoices: {},
     coachFilter: "all",
+    coachMetricDomain: null,
     loading: 0,
     simulation: 0,
     activeTab: "charts",
@@ -218,6 +219,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     if (athleteId !== state.activeAthleteId) state.normOverride = null;
     state.activeAthleteId = athleteId;
     state.analysis = state.liveDiag = state.livePresc = state.activeWf = state.waveDecision = null;
+    state.coachMetricDomain = null;
     $("view-lab").dataset.wait = "正在读取测试…";
     $("coach-program").open = false;
     $("btn-export-html").disabled = $("btn-export-latex").disabled = true;
@@ -344,6 +346,21 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     return value == null ? "—" : String(Number(Number(value).toFixed(digits)));
   }
 
+  function tierBenchmarkRows(rows, showDomain = false) {
+    const pillClasses = { elite: "is-elite", regular: "is-regular", severe: "is-severe", unmeasured: "" };
+    return rows.map(row => {
+      const value = row.value == null ? "—" : `${fmt(row.value, 2)} ${esc(row.unit)}`;
+      return `<tr class="${row.value == null ? "missing" : "measured"}">
+        ${showDomain ? `<td>${esc(row.domain_label)}</td><td><b>${esc(row.label)}</b></td><td>${esc(row.plain_label)}</td>`
+          : `<td><b>${esc(row.label)}</b></td>`}
+        <td class="mono">${value}</td>
+        <td class="mono">${esc(row.regular_range)}</td>
+        <td class="mono">${esc(row.elite_range)}</td>
+        <td><span class="tier-pill ${pillClasses[row.grade] ?? "is-below"}">${esc(row.grade_label)}</span></td>
+      </tr>`;
+    }).join("");
+  }
+
   function renderStandards() {
     const diag = state.liveDiag, f = diag.standards;
     if (!f) return;
@@ -370,23 +387,9 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       `<tr class="${r.value == null ? "missing" : "measured"}"><td>${esc(r.label)} ${esc(r.unit)}</td>
        <td>${fmt(r.value, 4)}</td><td>${esc(r.reference)}</td><td>${esc(r.result)}</td><td>${esc(r.source)}</td></tr>`).join("");
 
-    const tb = f.tier_benchmarks || [];
-    const onlyMeasTiers = $("only-measured-tiers")?.checked;
-    if ($("tier-benchmarks-tbody")) {
-      const pillCls = (g) => g === "elite" ? "is-elite" : g === "regular" ? "is-regular" : g === "severe" ? "is-severe" : g === "unmeasured" ? "" : "is-below";
-      $("tier-benchmarks-tbody").innerHTML = tb
-        .filter((r) => !onlyMeasTiers || r.value != null)
-        .map((r) => `
-          <tr class="${r.value == null ? "missing" : "measured"}">
-            <td><span style="font-size:12px;font-weight:600;color:var(--ink-secondary);">${esc(r.domain_label)}</span></td>
-            <td><b>${esc(r.label)}</b></td>
-            <td style="color:var(--ink-secondary);">${esc(r.plain_label)}</td>
-            <td class="mono">${r.value == null ? "—" : `${fmt(r.value, 2)} ${esc(r.unit)}`}</td>
-            <td class="mono">${esc(r.regular_range)}</td>
-            <td class="mono">${esc(r.elite_range)}</td>
-            <td><span class="tier-pill ${pillCls(r.grade)}">${esc(r.grade_label)}</span></td>
-          </tr>`).join("");
-    }
+    const onlyMeasured = $("only-measured-tiers").checked;
+    $("tier-benchmarks-tbody").innerHTML = tierBenchmarkRows(
+      (f.tier_benchmarks || []).filter(row => !onlyMeasured || row.value != null), true);
   }
 
   function renderAllViews() {
@@ -473,9 +476,14 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   function matchesCoachFilter(row, filterKey) {
     if (filterKey === "all") return true;
     const info = athleteTierInfo(row);
+    if (filterKey === "review") return needsCoachReview(row, info);
     if (filterKey === "partial") return ["hold", "partial"].includes(info.primary);
     if (filterKey === "balanced") return info.primary === "balanced" && info.review !== "stop";
     return (info.keys || []).includes(filterKey) || info.primary === filterKey;
+  }
+
+  function needsCoachReview(row, info) {
+    return info.review === "stop" || info.review === "check" || row.cmj_group === "待复核";
   }
 
   function coachMessage(message) {
@@ -513,7 +521,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       const info = athleteTierInfo(row);
       return `<button type="button" data-coach-ath="${esc(a.id)}" data-status="${esc(info.primary)}" aria-pressed="${a.id === state.activeAthleteId}">
         <span><strong>${esc(a.name)}</strong><small>${esc(a.jersey || a.id)} · ${esc(row.test_date)}</small></span>
-        <span class="coach-badge">${esc(info.badge)}</span>
+        <span class="coach-badge">${esc(needsCoachReview(row, info) ? "待复核" : info.badge)}</span>
       </button>`;
     }).join("");
     return rows;
@@ -525,7 +533,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     if (!rows.length) {
       coachMessage("当前筛选下没有匹配的运动员，可切换上方其他短板标签或清空搜索。");
     } else if (!rows.some((row) => row.athlete.id === state.activeAthleteId) || !state.analysis) {
-      loadAthlete(rows[0].athlete.id);
+      return loadAthlete(rows[0].athlete.id);
     } else {
       renderCoachSelectedDetail();
     }
@@ -585,6 +593,57 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     ).join("");
   }
 
+  function rankPillClass(dim) {
+    if (!dim.measurable) return "is-missing";
+    if (dim.level === "severe") return "is-severe";
+    return dim.is_shortcoming ? "is-moderate" : "is-ok";
+  }
+
+  const coachMetricDomains = {
+    asymmetry: "左右均衡",
+    strength: "绝对力量",
+    elasticity: "力量转化与弹性",
+  };
+
+  function renderCoachMetrics() {
+    const domain = state.coachMetricDomain;
+    $("coach-metrics").hidden = !domain;
+    $("coach-dim-cards").querySelectorAll("[data-coach-domain]").forEach(button => {
+      const expanded = button.dataset.coachDomain === domain;
+      button.setAttribute("aria-expanded", String(expanded));
+      button.querySelector(".coach-dim-link").textContent = expanded ? "收起指标" : "查看指标";
+    });
+    if (!domain) return;
+
+    const diag = state.analysis.diagnosis;
+    const rows = diag.dirty_data_gate?.passed === false ? []
+      : (diag.standards?.tier_benchmarks || []).filter(row => row.domain === domain);
+    $("coach-metrics-title").textContent = coachMetricDomains[domain] + "指标分析";
+    const note = diag.dirty_data_gate?.passed === false ? "本次记录需先核对，核对后重新分析。"
+      : rows.some(row => row.value != null) ? "" : "本次暂无该维度的可评估成绩。";
+    $("coach-metrics-note").hidden = !note;
+    $("coach-metrics-note").textContent = note;
+    $("coach-metrics-table").hidden = !rows.length;
+    $("coach-metrics-rows").innerHTML = tierBenchmarkRows(rows);
+  }
+
+  function renderCoachDimensions(dimensions = []) {
+    $("coach-dim-cards").innerHTML = Object.entries(coachMetricDomains).map(([key, title]) => {
+      const dim = dimensions.find(item => item.key === key);
+      const level = dim?.level_label || "待补测";
+      const badge = dim?.priority_rank ? `第 ${dim.priority_rank} 优先 · ${level.split(" · ")[0]}` : level;
+      return `<button type="button" class="coach-dim-card" data-coach-domain="${key}" aria-expanded="false" aria-controls="coach-metrics">
+        <span class="coach-dim-top">
+          <span class="coach-dim-title">${esc(dim?.title || title)}</span>
+          <span class="coach-rank-pill ${rankPillClass(dim || {})}">${esc(badge)}</span>
+        </span>
+        ${dim?.summary ? `<span class="coach-dim-summary">${esc(dim.summary)}</span>` : ""}
+        <span class="coach-dim-link">查看指标</span>
+      </button>`;
+    }).join("");
+    renderCoachMetrics();
+  }
+
   function renderCoachSelectedDetail() {
     if (!state.analysis || state.role === "lab" || state.normOverride) return;
     const { athlete: a, coach_brief: brief, test_date: date } = state.analysis;
@@ -623,7 +682,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       $("coach-tier-tag").textContent = "数据复核提醒";
       $("coach-headline").textContent = brief.headline || "请先核对或补充测试数据";
       $("coach-action").textContent = brief.action || "";
-      $("coach-dim-cards").innerHTML = "";
+      renderCoachDimensions();
       $("coach-choice-wrap").hidden = true;
       $("coach-vis-section").hidden = true;
       renderDecision(brief.decision || []);
@@ -674,34 +733,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
 
     $("visual-empty").hidden = !$("coach-vis-section").hidden;
 
-    // Keep the decision pane text-only. The chart pane owns all numeric displays.
-    const rankPillClass = (dim) => !dim.measurable ? "is-missing" : dim.level === "severe" ? "is-severe" : (dim.is_shortcoming ? "is-moderate" : "is-ok");
-    $("coach-dim-cards").innerHTML = bundle.dimensions.map((dim, i) => {
-      const canSelect = !stop && bundle.choices.some((c) => c.choice_id === dim.key);
-      const isSelected = choice.choice_id === dim.key || (choice.choice_id === "combo" && dim.priority_rank && dim.priority_rank <= 2);
-      const rankBadge = dim.priority_rank
-        ? `第 ${dim.priority_rank} 优先 · ${dim.level_label.split(" · ")[0]}`
-        : dim.level_label;
-      return `
-        <div class="coach-dim-card ${canSelect ? "is-clickable" : ""} ${isSelected ? "is-selected" : ""}"
-             ${canSelect ? `data-pick-choice="${esc(dim.key)}" role="button" tabindex="0"` : ""}>
-          <div class="coach-dim-top">
-            <span class="coach-dim-title">${i + 1}. ${esc(dim.title)}</span>
-            <span class="coach-rank-pill ${rankPillClass(dim)}">${esc(rankBadge)}</span>
-          </div>
-          <p class="coach-dim-summary">${esc(dim.summary)}</p>
-        </div>`;
-    }).join("");
-
-    $("coach-dim-cards").querySelectorAll("[data-pick-choice]").forEach((card) => {
-      card.addEventListener("click", () => selectCoachChoice(card.dataset.pickChoice));
-      card.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          selectCoachChoice(card.dataset.pickChoice);
-        }
-      });
-    });
+    renderCoachDimensions(bundle.dimensions);
 
     // 2. Render Explicit Coach Focus Choice Buttons
     $("coach-active-choice-badge").textContent = "已选 · " + choice.title;
@@ -1206,6 +1238,13 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       setRole("lab");
       $("show-standards").click();
     });
+    $("coach-dim-cards").addEventListener("click", ({ target }) => {
+      const card = target.closest("[data-coach-domain]");
+      if (!card || !state.analysis) return;
+      const domain = card.dataset.coachDomain;
+      state.coachMetricDomain = state.coachMetricDomain === domain ? null : domain;
+      renderCoachMetrics();
+    });
     document.querySelectorAll(".coach-tier-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const nextTier = btn.dataset.coachTier;
@@ -1243,7 +1282,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       button.addEventListener("click", () => filterCoach(button.dataset.filter)));
     $("coach-roster").addEventListener("click", event => {
       const button = event.target.closest("[data-coach-ath]");
-      if (button) loadAthlete(button.dataset.coachAth);
+      if (button) return loadAthlete(button.dataset.coachAth);
     });
 
     // Theme Toggle

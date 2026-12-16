@@ -13,6 +13,7 @@ test("coach, visualization and lab use one session and separate outputs", async 
   const visual = source.slice(source.indexOf('id="view-visual"'), source.indexOf('id="view-lab"'));
   assert(!coach.includes("<canvas") && !coach.includes("coach-facts"));
   assert(coach.includes("coach-action") && coach.includes("coach-conversion"));
+  assert(coach.includes('id="coach-metrics"'));
   assert.equal(visual.match(/<canvas /g).length, 3);
   assert(!visual.includes("coach-schedule"));
   assert(!html.includes("ATH_XIONG"));
@@ -27,7 +28,7 @@ test("coach, visualization and lab use one session and separate outputs", async 
         toggle(k,on) {if (on) classes.add(k); else classes.delete(k);} },
       setAttribute(key,v) { this[key]=v; }, querySelectorAll:()=>[], querySelector:()=>({}),
       addEventListener(k,cb) {this.listeners[k]=cb;}, replaceChildren(){}, insertAdjacentHTML(){},
-      click() {this.listeners.click();},
+      click(event) {return this.listeners.click(event);},
     };
   };
   for (const [,id] of source.matchAll(/\sid="([^"]+)"/g)) {
@@ -35,12 +36,19 @@ test("coach, visualization and lab use one session and separate outputs", async 
     nodes.set(id, make());
   }
   const get = id => nodes.get(id);
+  const filters = [...source.matchAll(/data-filter="([^"]+)"/g)].map(([, filter]) => ({ ...make(), dataset: { filter } }));
+  const roster = get("coach-roster");
+  roster.querySelector = () => /<button[^>]+aria-pressed="true"/.test(roster.innerHTML) ? make() : null;
+  const cards = get("coach-dim-cards");
+  cards.querySelectorAll = () => [...cards.innerHTML.matchAll(/<button[^>]+data-coach-domain="([^"]+)"/g)]
+    .map(([, coachDomain]) => ({ ...make(), dataset: { coachDomain } }));
   get("snapshot-data") || nodes.set("snapshot-data",make());
   get("snapshot-data").textContent=scripts[0];
   let ready;
   const draws = [], images = [];
   const document = { documentElement:make(), getElementById:get, querySelector:()=>make(),
-    querySelectorAll:()=>[], addEventListener(name,fn) {if(name==="DOMContentLoaded") ready=fn;} };
+    querySelectorAll:selector=>selector === ".coach-filters button" ? filters : [],
+    addEventListener(name,fn) {if(name==="DOMContentLoaded") ready=fn;} };
   const window = {addEventListener(){}, WorkbenchCharts:new Proxy({}, {get(_,key){
     return (...args) => key==="exportCoachPng" ? images.push(args[3]) : draws.push(key);
   }})};
@@ -70,4 +78,45 @@ test("coach, visualization and lab use one session and separate outputs", async 
   assert(!get("view-coach").hidden && get("view-visual").hidden);
   assert.equal(get("coach-search").value,"");
   assert(get("coach-name").textContent.includes("模拟队员 D"));
+
+  const snapshot = JSON.parse(scripts[0]);
+  const filter = key => filters.find(button => button.dataset.filter === key).click();
+  const chooseAthlete = id => {
+    assert(roster.innerHTML.includes(`data-coach-ath="${id}"`));
+    return roster.click({ target: { closest: () => ({ dataset: { coachAth: id } }) } });
+  };
+  const checkMetrics = (id, domain) => {
+    const card = cards.querySelectorAll().find(button => button.dataset.coachDomain === domain);
+    assert(card, `${id}: missing ${domain} analysis button`);
+    const click = () => cards.click({ target: { closest: () => card } });
+    click();
+    assert.equal(get("coach-metrics").hidden, false);
+    const rec = snapshot.records.find(record => record.athlete.id === id);
+    const standards = rec.diagnosis.standards.tier_benchmarks.filter(row => row.domain === domain);
+    const display = get("coach-metrics-rows").innerHTML;
+    assert.equal(display.match(/<tr /g).length, standards.length);
+    for (const row of standards.filter(r => r.value != null)) {
+      const evidence = display.split("</tr>").find(line => line.includes(row.label));
+      assert(evidence?.includes(row.regular_range) && evidence.includes(row.elite_range));
+      assert(evidence.includes(row.grade_label));
+      assert(get("tier-benchmarks-tbody").innerHTML.includes(row.label));
+    }
+    if (standards.some(row => row.value == null)) assert(display.includes("未测"));
+    click();
+    assert(get("coach-metrics").hidden);
+  };
+
+  await filter("balanced");
+  await chooseAthlete("ATH_F");
+  assert.match(get("coach-name").textContent, /模拟队员 F/);
+  assert.match(get("coach-headline").textContent, /达标/);
+  for (const domain of ["asymmetry", "strength", "elasticity"]) checkMetrics("ATH_F", domain);
+
+  await filter("review");
+  await chooseAthlete("ATH_A");
+  assert.match(get("coach-name").textContent, /模拟队员 A/);
+  assert.match(roster.innerHTML, /待复核/);
+  assert.equal(get("coach-detail").dataset.review, "stop");
+  for (const domain of ["asymmetry", "strength", "elasticity"]) checkMetrics("ATH_A", domain);
+  assert(get("coach-choice-wrap").hidden && get("coach-plan-panel").hidden);
 });
