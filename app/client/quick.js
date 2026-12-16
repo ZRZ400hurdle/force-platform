@@ -10,11 +10,10 @@
   const visible = new Set(Object.keys(lines));
   const state = {
     athleteId:"", sessionId:"", trials:new Map(), slot:null, selected:null, highlight:null,
-    revision:0, generation:0, fetching:0, auth:0, pending:false, timer:0, busy:false, preparing:false,
-    quota:null, key:sessionStorage.getItem("fp-license") || "", demo:false, drag:null
+    revision:0, fetching:0, pending:false, timer:0, busy:false, preparing:false,
+    online:true, demo:false, drag:null
   };
   const current = () => state.trials.get(state.slot);
-  const enabled = () => state.quota && !state.quota.locked;
   const node = (tag,text,cls="") => {
     const el=document.createElement(tag);
     el.textContent=text;
@@ -25,9 +24,13 @@
     $("message").textContent=value;
     $("message").classList.toggle("error",error);
   }
-  async function request(path, body, key=state.key) {
+  function setOnline(ok) {
+    state.online=ok;
+    $("gateway").className=ok?"":"off";
+    $("connection").textContent=ok?"已就绪 · 实时免费":"未连接";
+  }
+  async function request(path, body) {
     const headers={};
-    if(key) headers["X-License-Key"]=key;
     const options={headers,cache:"no-store",mode:"same-origin",signal:AbortSignal.timeout(30000)};
     if(body) {
       options.method="POST";
@@ -37,80 +40,29 @@
     const response=await fetch("/api/v1/"+path,options);
     const data=await response.json();
     if(!response.ok) throw Object.assign(new Error(data.error||"请求失败"),{status:response.status,data});
+    setOnline(true);
     return data;
   }
 
   function buttons(){
-    $("run").disabled=!enabled() || !current() || state.busy || state.preparing;
-    $("run").textContent=state.busy?"正在诊断…":"诊断本次 · 1 次";
+    $("run").disabled=!current() || state.busy || state.preparing;
+    $("run").textContent=state.busy?"正在解算…":"立即重算";
     for(const el of [$("example"),$("import"),$("new"),$("remove")]) el.disabled=state.preparing;
     $("remove").disabled=state.preparing || !current();
   }
-  function quota(q,problem=""){
-    state.quota=q;
-    const locked=q?.locked || !q;
-    $("gateway").className=!q?"off":q.remainingQuota<=5||locked?"warn":"";
-    $("connection").textContent=!q?(problem||"未连接"):q.expired?"授权过期":"已连接";
-    $("quota").textContent=q?.remainingQuota??"—";
-    $("plan").textContent=q?"（"+q.planName+"）":"";
-    $("lock").hidden=!locked;
-    $("brief").inert=locked;
-    $("brief").classList.toggle("locked",locked);
-    if(locked){
-      invalidate();
-      $("lockTitle").textContent=!q?"诊断网关暂不可用":q.expired?"诊断授权已到期":"云端诊断算力配额已耗尽";
-      $("lockText").textContent=(!q?"请检查连接或更换授权码。":q.expired?"Error 402: License Expired。":"Error 402: Quota Exhausted。")+
-        "基础曲线绘制和调点不受影响。请联系技术授权方续充算力包，解锁教练诊断指标、异常标红与训练方向。";
-    }
-    buttons();
-  }
-  async function refresh(key=state.key,feedback=null) {
-    const seq=++state.auth;
-    if(feedback) feedback.textContent="正在验证…";
-    let result;
+  async function checkHealth() {
     try {
-      result=await request("biomech/quota",null,key);
-    } catch(e) {
-      if(seq!==state.auth) return;
-      if(e.status===402) result=e.data.quota;
-      else {
-        if(feedback) feedback.textContent=e.status===401||/[^\x20-\x7e]/.test(key)?"授权码无效，请检查后重试。":"网关连接失败，请重试。";
-        if(key===state.key) quota(null,e.status===401?"授权无效":"未连接");
-        return;
-      }
+      await request("health");
+    } catch {
+      setOnline(false);
     }
-    if(seq!==state.auth) return;
-    if(key!==state.key){
-      state.generation++;
-      invalidate();
-      state.key=key;
-      if(key) sessionStorage.setItem("fp-license",key);
-      else sessionStorage.removeItem("fp-license");
-    }
-    const wasLocked=!enabled();
-    quota(result);
-    if(feedback){
-      feedback.textContent="";
-      $("unlockKey").value=$("key").value="";
-      $("license").close();
-    }
-    if(!result.locked && wasLocked && current()) message("授权有效，可点击“诊断本次”重新计算。");
   }
-  $("licenseOpen").onclick=()=>{
-    const q=state.quota;
-    $("licenseInfo").textContent=q?`${q.planName} · 剩余 ${q.remainingQuota} 次 · 到期 ${new Date(q.expiresAt).toLocaleString("zh-CN")}`:"请输入有效授权码或刷新网关连接。";
-    $("licenseNote").textContent="";
-    $("license").showModal();
-  };
-  $("licenseForm").onsubmit=e=>{e.preventDefault();refresh($("key").value.trim()||state.key,$("licenseNote"));};
-  $("unlock").onclick=()=>refresh($("unlockKey").value.trim()||state.key,$("unlockNote"));
-  $("unlockKey").onkeydown=e=>{if(e.key==="Enter") $("unlock").click();};
   document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>b.closest("dialog").close());
-  setInterval(()=>{if(!document.hidden&&!state.busy&&!$("license").open) refresh();},30000);
-  document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!state.busy) refresh();});
+  setInterval(()=>{if(!document.hidden&&!state.busy) checkHealth();},30000);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!state.busy) checkHealth();});
 
   function report(r=null){
-    $("headline").textContent=r?.headline || (current()?"曲线已就绪，点击诊断查看重点":"请先导入一条测试曲线");
+    $("headline").textContent=r?.headline || (current()?"正在实时解算曲线…":"请先导入一条测试曲线");
     $("reportState").textContent=r?(r.mode==="combined"?"联合分析":"单项分析"):"待诊断";
     $("chain").replaceChildren();
     (r?.evidence||[]).forEach((x,i)=>{
@@ -146,7 +98,7 @@
       $("issues").append(tag);
     }
     if(!$("issues").children.length) $("issues").textContent=r?"本次未识别出明显异常片段。":"诊断后可定位异常片段。";
-    $("tip").textContent=r?.direction||"完成诊断后查看调整建议。";
+    $("tip").textContent=r?.direction||"导入曲线后实时查看调整建议。";
     $("details").hidden=!r;
     $("metrics").replaceChildren();
     if(!r){$("details").open=false;return;}
@@ -170,18 +122,18 @@
     report();
     draw();
   }
-  function schedule(){
+  function schedule(delay=120){
     clearTimeout(state.timer);
-    if(enabled() && current()) state.timer=setTimeout(compute,450);
+    if(current()) state.timer=setTimeout(compute,delay);
   }
   async function compute(){
     clearTimeout(state.timer);
-    if(!enabled()||!current()||state.preparing) return;
+    if(!current()||state.preparing) return;
     if(state.busy){state.pending=true;return;}
     state.busy=true;
     buttons();
-    const revision=state.revision, generation=state.generation;
-    message("读取曲线并联合分析…");
+    const revision=state.revision;
+    message("正在实时解算曲线…");
     try{
       const res=await request("biomech/diagnose",{
         athleteId:state.athleteId,sessionId:state.sessionId,
@@ -190,27 +142,20 @@
           return entry;
         }),
       });
-      if(generation!==state.generation) return;
-      ++state.auth;
-      quota(res.quota);
-      if(!enabled()){message("可继续查看和调整曲线，刷新额度后可重新诊断。");return;}
       if(revision!==state.revision) return;
       state.highlight=null;
       report(res);
       draw();
       if(window.matchMedia("(max-width:1040px)").matches)
         $("brief").scrollIntoView({block:"start",behavior:"smooth"});
-      message(res.notes[0]||"分析完成 · 已扣 1 次。切换曲线和查看标记不扣次数。");
+      message(res.notes[0]||"实时分析已更新 · 可随时拖动特征点微调重算。");
     }catch(e){
-      if(generation!==state.generation) return;
-      if(e.status===402) quota(e.data.quota);
-      else if(e.status===401) quota(null,"授权无效");
-      else if(!e.status) quota(null);
-      if(revision===state.revision || !enabled()) message(e.status?e.message:"未收到网关结果，请先刷新额度。",true);
+      if(!e.status) setOnline(false);
+      if(revision===state.revision) message(e.status?e.message:"未连接本地解算服务，请检查服务是否启动。",true);
     }finally{
       state.busy=false;
       buttons();
-      if(state.pending){state.pending=false;schedule();}
+      if(state.pending){state.pending=false;schedule(60);}
     }
   }
   $("run").onclick=compute;
@@ -246,13 +191,13 @@
     record.original={...record.markers};
     state.trials.set(record.slot,record);
   }
-  async function loadDemo(id,charge){
+  async function loadDemo(id){
     if(state.preparing) return;
     state.preparing=true;
     buttons();
     let ready=false;
     try{
-      const data=await request("biomech/demos/"+id,null,"");
+      const data=await request("biomech/demos/"+id);
       invalidate();
       state.trials.clear();
       state.demo=true;
@@ -260,18 +205,17 @@
       data.records.forEach(storeTrial);
       select(data.records[0].slot);
       report();
-      message("演示波形 · 选择顶部案例会自动诊断。预览和切换曲线免费。");
       ready=true;
-    }catch(e){message("演示曲线加载失败，请检查本机服务。",true);}
+    }catch{message("演示曲线加载失败，请检查本机服务。",true);}
     finally{state.preparing=false;buttons();}
-    if(ready&&charge) compute();
+    if(ready) compute();
   }
   $("example").onchange=e=>{
     const id=e.target.value;
     e.target.value="";
     if(!id) return;
     if(!state.demo&&current()&&!confirm("加载演示会清空本场关联，继续吗？")) return;
-    loadDemo(id,true);
+    loadDemo(id);
   };
   $("remove").onclick=()=>{
     if(!current()) return;
@@ -339,13 +283,13 @@
       }
       const record=await request("biomech/prepare",{...payload,athleteId,sessionId,slot,fs:payload.fs??Number($("fs").value),
         massKg:$("mass").value?Number($("mass").value):payload.massKg,
-        dropCm:$("drop").disabled?undefined:payload.dropCm??Number($("drop").value)},"");
+        dropCm:$("drop").disabled?undefined:payload.dropCm??Number($("drop").value)});
       if(seq!==state.fetching||!$("input").open)return;
       if(state.demo||!state.athleteId) clear();
       storeTrial({...record,athleteId,sessionId});
       select(slot); invalidate();
       $("input").close();
-      if(enabled()) compute(); else message("曲线已导入，可继续调点。");
+      compute();
     }catch(error){$("inputError").textContent=error.message;}
     finally{$("submitRecord").disabled=false;}
   };
@@ -386,7 +330,7 @@
         if(state.drag?.id!==e.pointerId)return;
         const altered=state.drag.old!==t.markers[key]||state.drag.changed;
         state.drag=null;
-        if(altered) schedule();
+        if(altered) schedule(80);
       };
       handle.onlostpointercapture=handle.onpointercancel=handle.onpointerup=finish;
       handle.onkeydown=e=>{
@@ -411,8 +355,8 @@
     if(!state.drag||!state.drag.changed) invalidate();
     if(state.drag) state.drag.changed=true;
     draw();
-    if(send) schedule();
-    message(enabled()?"标记已调整，停止后更新诊断。":"标记已调整，曲线仍可用。");
+    if(send) schedule(120);
+    message("标记已调整，正在实时更新诊断…");
   }
   $("point").onchange=e=>{state.selected=e.target.value;draw();};
   $("time").onchange=e=>adjust(e.target.valueAsNumber,true);
@@ -420,7 +364,7 @@
   $("restore").onclick=()=>{
     const t=current();
     if(!t||Object.keys(t.original).every(k=>t.markers[k]===t.original[k]))return;
-    t.markers={...t.original};invalidate();schedule();
+    t.markers={...t.original};invalidate();schedule(60);
   };
   function draw(){
     const {width,height}=canvas.getBoundingClientRect(), dpr=window.devicePixelRatio||1;
@@ -500,14 +444,15 @@
     el.hidden=idx<0||idx>=t.Fz.length||e.offsetY<frame.y0;
     if(el.hidden)return;
     el.textContent=`${(idx*1000/t.fs).toFixed(1)} 毫秒 · ${t.Fz[idx].toFixed(1)} N`+
-      (t.Fz_left?`\n左 ${t.Fz_left[idx].toFixed(1)} N  右 ${t.Fz_right[idx].toFixed(1)} N`:"");
+      (t.Fz_left?`
+左 ${t.Fz_left[idx].toFixed(1)} N  右 ${t.Fz_right[idx].toFixed(1)} N`:"");
     el.style.left=Math.max(0,Math.min(frame.x0+frame.w-el.offsetWidth,e.offsetX+12))+"px";
     el.style.top=Math.max(92,e.offsetY-54)+"px";
   };
   canvas.onpointerleave=()=>{$("readout").hidden=true;};
   new ResizeObserver(draw).observe($("plot"));
-  $("env").textContent=["localhost","127.0.0.1"].includes(location.hostname)?"本机联调":"服务端";
+  $("env").textContent=["localhost","127.0.0.1"].includes(location.hostname)?"本机实时版":"在线实时版";
   report();
-  refresh();
-  loadDemo("1",false);
+  checkHealth();
+  loadDemo("1");
 })();

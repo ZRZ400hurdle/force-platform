@@ -27,7 +27,7 @@ class PartnerCsvImportTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.db_path = Path(self.tmp.name) / "partner_test.db"
         self.service = WorkbenchService(self.db_path)
-        self.gateway = Gateway(Path(self.tmp.name) / "licenses.db")
+        self.gateway = Gateway()
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.service, gateway=self.gateway))
         self.addCleanup(self.httpd.server_close)
         threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()

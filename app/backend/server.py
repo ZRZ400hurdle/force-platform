@@ -622,7 +622,7 @@ class WorkbenchService:
 
 def make_handler(service: WorkbenchService | None, *, gateway=None):
     # The commercial server has no access to athlete archives or the research frontend.
-    gateway = gateway or Gateway(service.db.db_path.with_name("licenses.db"))
+    gateway = gateway or Gateway()
     commercial = service is None
 
     class WorkbenchHandler(BaseHTTPRequestHandler):
@@ -851,7 +851,7 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
 
 def run_server(host: str = "127.0.0.1", port: int = 18765, db_path: Path = DB_PATH, *, research=False) -> None:
     service = WorkbenchService(db_path=db_path) if research else None
-    gate = Gateway(Path(db_path).with_name("licenses.db"))
+    gate = Gateway()
     httpd = ThreadingHTTPServer((host, port), make_handler(service, gateway=gate))
     print(f"[ForcePlate Workbench] Running at http://{host}:{port}", flush=True)
     try:

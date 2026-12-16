@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>力台工作台 · 联合诊断</title>
+<title>力台工作台 · 实时联合诊断</title>
 <link rel="icon" href="/coach.ico">
 <link rel="stylesheet" href="/quick.css">
 <script src="/quick.js" defer></script>
@@ -11,10 +11,7 @@
 <body>
 <header>
   <nav><div class="brand"><img src="/coach.ico" alt="" width="34" height="34">力台工作台 <small id="env"></small></div>
-    <div id="gateway" role="status"><i></i><span>云端生物力学推理网关 · <b id="connection">连接中</b></span>
-      <span class="meter">剩余诊断算力配额 <strong id="quota">—</strong> 次 <span id="plan"></span></span>
-    </div>
-    <button id="licenseOpen">管理授权</button>
+    <div id="gateway" role="status"><i></i><span>确定性生物力学实时引擎 · <b id="connection">连接中</b></span></div>
   </nav>
 </header>
 <main>
@@ -49,8 +46,8 @@
           <label><input type="number" id="time" aria-label="特征点时间" step="any" min="0"> 毫秒</label>
           <button id="restore" class="link">还原标记</button>
         </div>
-        <div id="compute" class="foot"><span>拖动竖线或输入时间。调整结束后自动重算，每次扣 1 次。</span>
-          <button id="run" class="primary">诊断本次 · 1 次</button></div>
+        <div id="compute" class="foot"><span>拖动竖线、方向键微调或输入毫秒数，实时重算指标与动作观察（无限次免费）。</span>
+          <button id="run" class="primary">立即重算</button></div>
       </section>
       <div id="message" role="status"></div>
     </div>
@@ -67,27 +64,14 @@
           <div id="warnings"></div>
           <div class="row issues"><h2>动作观察</h2><small>点标签定位曲线</small></div>
           <div id="issues"></div>
-          <div class="advice"><b>训练方向</b><p id="tip">完成诊断后查看调整建议。</p></div>
+          <div class="advice"><b>训练方向</b><p id="tip">导入曲线后实时生成调整建议。</p></div>
           <details id="details"><summary>查看底层数据</summary><div id="metrics"></div></details>
           <small>训练筛查仅提示需要复核的表现，不能用于确诊伤病。</small>
-        </div>
-      </div>
-      <div id="lock" hidden>
-        <div><span class="shield">⚠</span><h2 id="lockTitle"></h2><p id="lockText"></p>
-          <label>输入新授权码 / 刷新配额<input type="password" id="unlockKey" autocomplete="off" placeholder="留空可刷新当前配额"></label>
-          <button id="unlock" class="primary">刷新配额</button><p id="unlockNote" role="status"></p>
         </div>
       </div>
     </section>
   </div>
 </main>
-<dialog id="license">
-  <form id="licenseForm"><h2>管理授权</h2><p id="licenseInfo"></p>
-    <label>授权码<input id="key" type="password" autocomplete="off" placeholder="留空刷新当前配额"></label>
-    <p role="status" id="licenseNote"></p>
-    <div class="actions"><button type="button" data-close>取消</button><button class="primary">应用并刷新</button></div>
-  </form>
-</dialog>
 <dialog id="input">
   <form id="recordForm"><h2 id="inputTitle">导入曲线</h2>
     <div class="pair">
@@ -102,7 +86,7 @@
       </div>
       <label id="dropLabel" hidden>跌落高度（厘米）<input type="number" id="drop" min="1" max="300" step="any" value="30"></label>
       <label>选择 CSV 或 JSON<input type="file" id="file" accept=".csv,.txt,.json"></label>
-      <small>力值单位为牛顿。支持 Fz 或 Fz_left / Fz_right、Fz_L / Fz_R。时间列 time_s 或 time_ms 优先于所填采样率。请保留完整动作与静站段。</small>
+      <small>力值单位为牛顿。支持 Fz 或 Fz_left / Fz_right、Fz_L / Fz_R（兼容 UTF-8 与 GBK）。时间列 time_s 或 time_ms 优先于所填采样率。请保留完整动作与静站段。</small>
     </div>
     <p id="inputInfo"></p><p id="inputError" role="alert"></p>
     <div class="actions"><button type="button" data-close>取消</button><button class="primary" id="submitRecord">导入</button></div>
