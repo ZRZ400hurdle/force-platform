@@ -43,8 +43,9 @@ from . import APP_VERSION, standards
 from .gateway import Gateway
 from .license_store import GateError
 from .coach import coach_brief, coach_squad_tags, coach_status
-from .biomechanics_engine import (normalize_vendor_payload, run_full_diagnosis, validate_dirty_data,
-                                   derive_metrics, determine_fallback_tier)
+from .biomechanics_engine import (normalize_vendor_payload, parse_flexible_date, run_full_diagnosis,
+                                   validate_dirty_data, derive_metrics, determine_fallback_tier)
+from .metrics import _channels, parse_waveform_csv
 from .constants import ARCHETYPE_CATALOG, NORM_LIBRARIES, SUBTYPE_CATALOG
 from .database import WorkbenchDB
 from .prescription_engine import generate_prescription_diff
@@ -342,14 +343,47 @@ class WorkbenchService:
             "prescription": prescription,
         }
 
+    _HEADER_ALIASES = {
+        "athlete_id": "athlete_id",
+        "athleteid": "athlete_id",
+        "athlete_code": "athlete_id",
+        "athlete_name": "athlete_name",
+        "athletename": "athlete_name",
+        "name": "athlete_name",
+        "jersey": "jersey",
+        "jersey_no": "jersey",
+        "team": "team",
+        "team_name": "team",
+        "sport_position": "sport_position",
+        "sportposition": "sport_position",
+        "position": "sport_position",
+        "test_date": "test_date",
+        "testdate": "test_date",
+        "date": "test_date",
+    }
+
     def ingest_summary(self, body: dict[str, Any]) -> dict[str, Any]:
         """Channel A single-record ingestion with Dirty Data Gate enforcement."""
-        athlete_id = str(body.get("athlete_id") or "").strip()
+        folded = {str(k).strip().lower(): v for k, v in body.items() if isinstance(k, str)}
+        raw_aid = body.get("athlete_id") or body.get("athleteId") or folded.get("athlete_id") or folded.get("athleteid") or ""
+        athlete_id = str(raw_aid).strip()
         if not athlete_id or athlete_id in (".", "..") or any(ord(ch) < 32 for ch in athlete_id):
             raise ValueError("请填写可识别的唯一运动员编号 athlete_id。")
         athlete = self.db.get_athlete(athlete_id)
-        body = {**body, "athlete_id": athlete_id, "athlete_name": str(body.get("athlete_name") or "").strip(),
-                "sport_position": body.get("sport_position") or (athlete or {}).get("sport_position") or "general"}
+        raw_name = body.get("athlete_name") or body.get("athleteName") or folded.get("athlete_name") or folded.get("athletename") or folded.get("name") or ""
+        raw_pos = body.get("sport_position") or body.get("sportPosition") or folded.get("sport_position") or folded.get("sportposition") or folded.get("position")
+        raw_team = body.get("team") or folded.get("team") or folded.get("team_name") or ""
+        raw_jersey = body.get("jersey") or folded.get("jersey") or folded.get("jersey_no") or ""
+        body = {
+            **body,
+            "athlete_id": athlete_id,
+            "athlete_name": str(raw_name).strip(),
+            "sport_position": (str(raw_pos).strip() if raw_pos else "") or (athlete or {}).get("sport_position") or "general",
+        }
+        if raw_team:
+            body["team"] = str(raw_team).strip()
+        if raw_jersey:
+            body["jersey"] = str(raw_jersey).strip()
         json.dumps(body, allow_nan=False)
         norm, align_log = normalize_vendor_payload(body)
         dirty = validate_dirty_data(norm)
@@ -383,18 +417,56 @@ class WorkbenchService:
 
     def ingest_csv_batch(self, csv_text: str) -> dict[str, Any]:
         """Channel A batch CSV import with row-by-row Dirty Data Gate enforcement."""
-        reader = csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff").strip()))
-        headers = [col.strip() for col in (reader.fieldnames or [])]
-        if "athlete_id" not in headers or len(set(headers)) != len(headers):
-            raise ValueError("请保留唯一的 athlete_id 编号列，检查重复表头，使用英文逗号分隔。")
+        cleaned = str(csv_text or "").lstrip("\ufeff")
+        raw_lines = cleaned.splitlines()
+        active_lines: list[tuple[int, str]] = []
+        for idx, line in enumerate(raw_lines, start=1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            active_lines.append((idx, line))
+        if not active_lines:
+            raise ValueError("CSV 内容为空，请提供表头和至少一行测试数据。")
+
+        _, header_line = active_lines[0]
+        delim = "\t" if ("\t" in header_line and "," not in header_line) else ";" if (";" in header_line and "," not in header_line) else ","
+        raw_headers = [col.strip() for col in next(csv.reader([header_line], delimiter=delim), [])]
+        trailing_empty = 0
+        while raw_headers and raw_headers[-1] == "":
+            raw_headers.pop()
+            trailing_empty += 1
+
+        headers: list[str] = []
+        seen_keys: set[str] = set()
+        duplicate_or_empty = not raw_headers
+        for col in raw_headers:
+            if not col:
+                duplicate_or_empty = True
+                break
+            mapped = self._HEADER_ALIASES.get(col.lower(), col)
+            dedup_key = mapped.lower()
+            if dedup_key in seen_keys:
+                duplicate_or_empty = True
+                break
+            seen_keys.add(dedup_key)
+            headers.append(mapped)
+
+        if duplicate_or_empty or "athlete_id" not in headers:
+            raise ValueError("请保留唯一的 athlete_id 编号列，检查重复表头，使用英文逗号、分号或制表符分隔。")
+
         results = []
         imported = 0
         blocked = 0
-        for row_idx, row in enumerate(reader, start=2):
-            clean_row = {k.strip(): (v.strip() if isinstance(v, str) else v) for k, v in row.items() if k}
+        for row_idx, line_str in active_lines[1:]:
+            cells = next(csv.reader([line_str], delimiter=delim), [])
+            if not cells or all(not c.strip() for c in cells):
+                continue
+            if len(cells) > len(headers) and len(cells) <= len(headers) + trailing_empty and all(not c.strip() for c in cells[len(headers):]):
+                cells = cells[:len(headers)]
+            clean_row = {headers[i]: cells[i].strip() for i in range(min(len(headers), len(cells)))}
             aid = clean_row.get("athlete_id", "")
             try:
-                if None in row or None in row.values():
+                if len(cells) != len(headers):
                     raise ValueError("列数和表头不一致，请检查逗号和空列。")
                 res = self.ingest_summary(clean_row)
             except (ValueError, TypeError, OverflowError) as exc:
@@ -406,12 +478,14 @@ class WorkbenchService:
             results.append({
                 "row": row_idx,
                 "athlete_id": aid,
-                "athlete_name": clean_row.get("athlete_name", aid),
+                "athlete_name": clean_row.get("athlete_name") or aid,
                 "accepted": res["accepted"],
                 "tier": res.get("tier", {}).get("tier", "-"),
                 "errors": [e["message"] for e in res["dirty_data_gate"]["errors"]],
                 "alignment_notes": res.get("alignment_log", []),
             })
+        if not results:
+            raise ValueError("CSV 未包含有效测试数据行，请至少填写一行记录。")
         return {
             "total_rows": len(results),
             "imported": imported,
@@ -421,19 +495,20 @@ class WorkbenchService:
 
     def ingest_waveform(self, body: dict[str, Any]) -> dict[str, Any]:
         """
-        Channel B: 1000Hz dual-plate Fz_L(t), Fz_R(t) waveform ingestion & processing.
+        Channel B: Dual-plate Fz_L(t), Fz_R(t) waveform ingestion & processing.
         Accepts either JSON arrays {fz_l, fz_r, fs} or raw CSV text {csv_text, fs}
         or demo preset {demo_mode: 'hidden_desync' | 'healthy_elite' | 'sj_cheat'}.
         """
-        fs = int(body.get("fs") or 1000)
-        test_type = str(body.get("test_type") or "CMJ").upper()
-        athlete_id = body.get("athlete_id")
+        fs = int(round(float(body.get("fs") or 1000)))
+        raw_type = body.get("test_type") or body.get("slot")
+        athlete_id = body.get("athlete_id") or body.get("athleteId")
         save_to_session = str(body.get("save_to_session", "")).lower() in ("true", "1", "yes")
+        csv_meta: dict[str, Any] = {}
 
         if body.get("demo_mode"):
             mode = body["demo_mode"]
+            test_type = str(raw_type or "CMJ").upper()
             if mode == "hidden_desync":
-                # Total propulsive impulse difference < 3%, but 12ms micro-timing lag + braking burst!
                 syn = generate_synthetic_cmj_waveform(
                     bw_kg=80.0, cmj_h_cm=50.5, cmj_pf_bw=3.35, cmj_ttt_ms=805.0,
                     asym_ecc_pct=4.5, asym_con_pct=2.4, tts_ms=1120.0, land_pf_bw=4.1,
@@ -454,50 +529,92 @@ class WorkbenchService:
                 )
             fz_l, fz_r = syn["fz_l"], syn["fz_r"]
         elif body.get("csv_text"):
-            reader = csv.DictReader(io.StringIO(body["csv_text"].lstrip("\ufeff").strip()))
-            l_list, r_list = [], []
-            for r in reader:
-                # Flexible column detection (fz_l/fz_r, Fz_L/Fz_R, left_n/right_n)
-                l_val = r.get("fz_l") or r.get("Fz_L") or r.get("left_n") or r.get("Left_Fz") or r.get("L")
-                r_val = r.get("fz_r") or r.get("Fz_R") or r.get("right_n") or r.get("Right_Fz") or r.get("R")
-                if l_val is not None and r_val is not None:
-                    l_list.append(float(l_val))
-                    r_list.append(float(r_val))
-            if len(l_list) < 200:
-                raise ValueError("CSV 波形列识别失败或采样点不足（需要列名 Fz_L 与 Fz_R，且至少 0.8s 采样）。")
-            fz_l = np.array(l_list, dtype=np.float64)
-            fz_r = np.array(r_list, dtype=np.float64)
+            parsed = parse_waveform_csv(body["csv_text"])
+            csv_meta = parsed["meta"]
+            if parsed["inferred_fs"] is not None:
+                fs = int(round(float(parsed["inferred_fs"])))
+            elif not body.get("fs") and csv_meta.get("fs"):
+                fs = int(round(float(csv_meta["fs"])))
+            if not 100 <= fs <= 5000:
+                raise ValueError("采样率需在 100 至 5000 Hz 之间。")
+            total_col, left_col, right_col = _channels(parsed["cols"])
+            if left_col is None or right_col is None:
+                raise ValueError("通道 B 需要双侧独立力台列（如 Fz_L 与 Fz_R，或 Fz_left 与 Fz_right，单位 N）。")
+            try:
+                fz_l = np.asarray(left_col, dtype=np.float64)
+                fz_r = np.asarray(right_col, dtype=np.float64)
+            except ValueError as exc:
+                raise ValueError("CSV 波形存在空值或非数字力值，请检查丢帧与单位（牛顿 N）。") from exc
+            if total_col is not None:
+                try:
+                    tot_arr = np.asarray(total_col, dtype=np.float64)
+                except ValueError as exc:
+                    raise ValueError("CSV 总力列存在空值或非数字力值。") from exc
+                if tot_arr.shape != fz_l.shape or not np.allclose(tot_arr, fz_l + fz_r, atol=2.0, rtol=0.01):
+                    raise ValueError("总力与左右板之和不一致。")
+            if not athlete_id and csv_meta.get("athleteId"):
+                athlete_id = str(csv_meta["athleteId"])
+            raw_type = raw_type or csv_meta.get("slot") or "CMJ"
+            norm_type = str(raw_type).strip().upper().replace("_", "-")
+            if norm_type in ("CMJ", "DL-CMJ"):
+                test_type = "CMJ"
+            elif norm_type == "SJ":
+                test_type = "SJ"
+            else:
+                raise ValueError(
+                    f"通道 B 专用于双板 CMJ / SJ 冲量积分与多重分形解析；{norm_type} 曲线请使用 /api/v1/biomech/prepare 或 /api/v1/biomech/diagnose。"
+                )
         else:
+            test_type = str(raw_type or "CMJ").strip().upper().replace("_", "-")
+            if test_type == "DL-CMJ":
+                test_type = "CMJ"
+            if not 100 <= fs <= 5000:
+                raise ValueError("采样率需在 100 至 5000 Hz 之间。")
             fz_l = np.asarray(body.get("fz_l", []), dtype=np.float64)
             fz_r = np.asarray(body.get("fz_r", []), dtype=np.float64)
 
         wf_analysis = analyze_cmj_waveform(fz_l, fz_r, fs=fs, test_type=test_type)
 
         saved_session_id = None
+        save_skipped_reason = None
         em = wf_analysis["extracted_metrics"]
         decision = None
         if test_type == "CMJ":
             # A CMJ session cannot inherit prior IMTP, SJ or 30 cm landing measurements.
             payload = {k: v for k, v in em.items() if k.startswith("cmj_")}
-            payload.update({k: body[k] for k in ("baseline_session", "baseline_rsi_mod", "baseline_asym_pct",
-                            "quartile_p1_median_ns", "quartile_p2_median_ns", "cmj_protocol") if k in body})
+            for opt_key in ("baseline_session", "baseline_rsi_mod", "baseline_asym_pct",
+                            "quartile_p1_median_ns", "quartile_p2_median_ns", "cmj_protocol"):
+                if opt_key in body:
+                    payload[opt_key] = body[opt_key]
+                elif opt_key in csv_meta:
+                    payload[opt_key] = csv_meta[opt_key]
             athlete = self.db.get_athlete(athlete_id) if athlete_id else None
+            resolved_date = parse_flexible_date(body.get("test_date") or csv_meta.get("test_date")).isoformat()
+            resolved_pos = body.get("sport_position") or csv_meta.get("sport_position") or (athlete or {}).get("sport_position", "general")
             payload.update(bw_kg=wf_analysis["calibration"]["bw_kg"],
-                           test_date=body.get("test_date") or date.today().isoformat(),
-                           sport_position=body.get("sport_position") or (athlete or {}).get("sport_position", "general"))
+                           test_date=resolved_date,
+                           sport_position=resolved_pos)
             histories = self._usable_sessions(athlete_id)[0] if athlete else []
             prior = [s for s in histories if s["test_date"] <= payload["test_date"]]
             diag = run_full_diagnosis(payload, self._extract_history_metrics(prior), waveform_data=wf_analysis)
             decision = diag["standards"]
-            if save_to_session and athlete and em["tts_stable_end"] and diag["dirty_data_gate"]["passed"] and not body.get("demo_mode"):
-                saved_session_id = self.db.add_session(
-                    athlete_id=athlete_id, test_date=payload["test_date"], channel="B",
-                    tier=diag["tier"]["tier"], payload=payload, waveform=wf_analysis,
-                )
+            if save_to_session and not body.get("demo_mode"):
+                if not athlete:
+                    save_skipped_reason = "未找到对应运动员档案，请先创建该运动员或核对 athlete_id。"
+                elif not em["tts_stable_end"]:
+                    save_skipped_reason = "落地末端未连续 500ms 稳定在体重 ±5% 区间内，仅供预览未入库。"
+                elif not diag["dirty_data_gate"]["passed"]:
+                    save_skipped_reason = "；".join(e["message"] for e in diag["dirty_data_gate"]["errors"])
+                else:
+                    saved_session_id = self.db.add_session(
+                        athlete_id=athlete_id, test_date=payload["test_date"], channel="B",
+                        tier=diag["tier"]["tier"], payload=payload, waveform=wf_analysis,
+                    )
 
         return {
             "test_type": test_type,
             "saved_session_id": saved_session_id,
+            "save_skipped_reason": save_skipped_reason,
             "standards": decision,
             "waveform": wf_analysis,
         }
@@ -542,6 +659,19 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
             if not 0 <= length <= 32*1024*1024:
                 raise GateError(413, "Payload too large", "请缩短采样片段。")
             raw = self.rfile.read(length) if length > 0 else b"{}"
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype in ("text/csv", "application/csv", "text/tab-separated-values"):
+                try:
+                    csv_text = raw.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    csv_text = raw.decode("gb18030")
+                qs = parse_qs(urlparse(self.path).query)
+                params: dict[str, Any] = {k: v[-1] for k, v in qs.items() if v}
+                for num_key in ("fs", "massKg", "bw_kg", "dropCm", "drop_cm"):
+                    if num_key in params and params[num_key] != "":
+                        params[num_key] = float(params[num_key])
+                params["csv_text"] = csv_text
+                return params
             value = json.loads(raw.decode("utf-8"))
             if not isinstance(value, dict):
                 raise ValueError("请求必须为 JSON 对象。")

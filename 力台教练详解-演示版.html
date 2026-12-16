@@ -4837,6 +4837,23 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     return document.getElementById(id);
   }
 
+  async function readTextFile(file) {
+    if (typeof file.arrayBuffer !== "function") return file.text();
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+      return new TextDecoder("utf-16le").decode(buf);
+    }
+    if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+      return new TextDecoder("utf-16be").decode(buf);
+    }
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+    } catch {
+      return new TextDecoder("gb18030").decode(buf);
+    }
+  }
+
   function esc(s) {
     return String(s == null ? "-" : s)
       .replace(/&/g, "&amp;")
@@ -6208,11 +6225,11 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       showToast("已填充违背生理学硬约束的伪数据，点击提交测试拦截弹窗");
     });
 
-    // File picker for Batch CSV
+    // File picker for Batch CSV (supports UTF-8 / UTF-16 / GBK / GB18030)
     $("batch-csv-file").addEventListener("change", async (e) => {
       const f = e.target.files[0];
       if (!f) return;
-      $("batch-csv-text").value = await f.text();
+      $("batch-csv-text").value = await readTextFile(f);
     });
 
     // Submit Ingest
@@ -6330,7 +6347,12 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       state.activeWf = res.data.waveform;
       renderLabProTab();
       renderVisibleCharts();
-      showToast(payload.save_to_session ? "未通过保存条件，请复核波形与数据质量" : `预览完成 · ${label}`, !!payload.save_to_session);
+      showToast(
+        payload.save_to_session
+          ? (res.data.save_skipped_reason || "未通过保存条件，请复核波形与数据质量")
+          : `预览完成 · ${label}`,
+        !!payload.save_to_session
+      );
     };
     $("btn-wf-demo-hidden").addEventListener("click", () => runWfRequest({ demo_mode: "hidden_desync", fs: 1000 }, "隐性微时序失步案例 (MBDI 报警)"));
     $("btn-wf-demo-elite").addEventListener("click", () => runWfRequest({ demo_mode: "healthy_elite", fs: 1000 }, "健康精英同步波形"));
@@ -6338,11 +6360,11 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     $("wf-csv-input").addEventListener("change", async (e) => {
       const f = e.target.files[0];
       if (!f) return;
-      const text = await f.text();
+      const text = await readTextFile(f);
       const save = $("wf-save").checked;
       $("wf-save").checked = false;
       e.target.value = "";
-      await runWfRequest({ csv_text: text, fs: 1000, test_type: "CMJ", save_to_session: save }, f.name);
+      await runWfRequest({ csv_text: text, save_to_session: save }, f.name);
     });
 
     // Tab 5: Cloud Black-Box API Sandbox

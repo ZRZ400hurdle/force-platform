@@ -14,8 +14,17 @@ JUMPS = ("DL-CMJ", "SL-CMJ-L", "SL-CMJ-R", "SJ")
 SLOTS = (*JUMPS, "DJ", "10-HOP", "IMTP", "LANDING")
 NAMES = {"startMs":"开始", "brakeMs":"刹车", "pushMs":"蹬地", "takeoffMs":"离地",
          "landingMs":"落地", "contactMs":"触地", "endMs":"结束"}
-ALIASES = {"CMJ":"DL-CMJ", "10HOP":"10-HOP", "SL-CMJ-LEFT":"SL-CMJ-L",
-           "SL-CMJ-RIGHT":"SL-CMJ-R", "TTS":"LANDING", "TTS-30":"LANDING"}
+ALIASES = {
+    "CMJ": "DL-CMJ", "10HOP": "10-HOP", "HOP10": "10-HOP", "10-HOPS": "10-HOP",
+    "SL-CMJ-LEFT": "SL-CMJ-L", "SL-CMJ-RIGHT": "SL-CMJ-R", "SL-L": "SL-CMJ-L", "SL-R": "SL-CMJ-R",
+    "DJ30": "DJ", "DJ-30": "DJ", "DJ45": "DJ", "DJ-45": "DJ",
+    "TTS": "LANDING", "TTS-30": "LANDING", "TTS30": "LANDING", "LAND": "LANDING",
+}
+
+
+def normalize_slot(raw_name) -> str:
+    s = str(raw_name).strip().upper().replace("_", "-")
+    return ALIASES.get(s, s)
 
 
 def _column(source, *choices):
@@ -23,47 +32,134 @@ def _column(source, *choices):
 
 
 def _channels(source):
-    cols = {str(k).lower(): v for k, v in source.items()}
-    return (_column(cols, "fz", "fz_total", "force_n", "total_n"),
-            _column(cols, "fz_left", "fz_l", "left_n", "left_fz", "l"),
-            _column(cols, "fz_right", "fz_r", "right_n", "right_fz", "r"))
+    cols = {str(k).strip().lower(): v for k, v in source.items()}
+    return (
+        _column(cols, "fz", "fz_total", "force_n", "total_n", "fz_n", "total_fz"),
+        _column(cols, "fz_left", "fz_l", "left_n", "left_fz", "fz_left_n", "plate_l_n", "l"),
+        _column(cols, "fz_right", "fz_r", "right_n", "right_fz", "fz_right_n", "plate_r_n", "r"),
+    )
+
+
+def parse_waveform_csv(raw_text: str) -> dict:
+    """
+    Unified waveform CSV parser shared by Commercial Gateway (Trial) and Channel B (ingest_waveform).
+    Supports UTF-8 BOM, '#' hardware comment headers, comma/semicolon/tab delimiters,
+    trailing empty Excel delimiters, automatic sampling-rate inference from time_s/time_ms/t_ms/t_s,
+    and optional self-describing metadata columns (athlete_id, session_id, slot/test_type, bw_kg/massKg, drop_cm/dropCm).
+    """
+    cleaned = str(raw_text or "").lstrip("\ufeff")
+    raw_lines = cleaned.splitlines()
+    active_lines: list[tuple[int, str]] = []
+    for idx, line in enumerate(raw_lines, start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        active_lines.append((idx, line))
+    if not active_lines:
+        raise ValueError("CSV 波形文件为空，请提供表头和采样数据。")
+
+    _, header_line = active_lines[0]
+    delim = "\t" if ("\t" in header_line and "," not in header_line) else ";" if (";" in header_line and "," not in header_line) else ","
+    header_cells = next(csv.reader([header_line], delimiter=delim), [])
+    fields = [s.strip().lower() for s in header_cells]
+    trailing_empty = 0
+    while fields and fields[-1] == "":
+        fields.pop()
+        trailing_empty += 1
+    if not fields or any(f == "" for f in fields) or len(fields) != len(set(fields)):
+        raise ValueError("请提供不重复的 CSV 表头。")
+
+    cols: dict[str, list[str]] = {key: [] for key in fields}
+    sample_count = 0
+    for line_no, line_str in active_lines[1:]:
+        row = next(csv.reader([line_str], delimiter=delim), [])
+        if not row or all(not c.strip() for c in row):
+            continue
+        if len(row) > len(fields) and len(row) <= len(fields) + trailing_empty and all(not c.strip() for c in row[len(fields):]):
+            row = row[:len(fields)]
+        sample_count += 1
+        if len(row) != len(fields) or sample_count > 120000:
+            raise ValueError(f"请检查第 {line_no} 行列数或记录长度。")
+        for key, val in zip(fields, row):
+            cols[key].append(val.strip())
+
+    if sample_count == 0:
+        raise ValueError("CSV 波形未包含任何有效采样行。")
+
+    meta: dict[str, object] = {}
+    for canonical, candidates in (
+        ("athleteId", ("athleteid", "athlete_id")),
+        ("sessionId", ("sessionid", "session_id")),
+        ("slot", ("slot", "test_type")),
+        ("test_date", ("test_date", "testdate", "date")),
+        ("sport_position", ("sport_position", "sportposition", "position")),
+        ("cmj_protocol", ("cmj_protocol", "protocol")),
+    ):
+        found_vals: set[str] = set()
+        for name in candidates:
+            if name in cols:
+                vals = {normalize_slot(v) if canonical == "slot" else v for v in cols[name] if v}
+                found_vals |= vals
+        if len(found_vals) > 1:
+            raise ValueError("文件中的队员、场次或测试动作不一致。")
+        if len(found_vals) == 1:
+            meta[canonical] = next(iter(found_vals))
+
+    for canonical, candidates in (
+        ("massKg", ("masskg", "mass_kg", "bw_kg", "body_mass_kg")),
+        ("dropCm", ("dropcm", "drop_cm")),
+        ("fs", ("fs", "fs_hz", "sample_rate", "sampling_rate")),
+    ):
+        num_vals: list[float] = []
+        for name in candidates:
+            if name in cols:
+                for v in cols[name]:
+                    if v != "":
+                        num_vals.append(float(v))
+        if num_vals:
+            first_num = num_vals[0]
+            if not all(math.isfinite(x) and math.isclose(x, first_num, rel_tol=1e-4, abs_tol=1e-4) for x in num_vals):
+                raise ValueError(f"文件中的 {canonical} 参数数值不一致。")
+            meta[canonical] = first_num
+
+    inferred_fs = None
+    for key, unit_num in (("time_s", 1.0), ("t_s", 1.0), ("time_sec", 1.0), ("time_ms", 1000.0), ("t_ms", 1000.0)):
+        if key in cols:
+            try:
+                times = np.asarray(cols[key], dtype=float)
+            except ValueError as exc:
+                raise ValueError("时间必须递增且无缺失。") from exc
+            dt = np.diff(times)
+            if not dt.size or not np.isfinite(dt).all() or (dt <= 0).any():
+                raise ValueError("时间必须递增且无缺失。")
+            tick = float(np.median(dt))
+            if np.max(abs(dt - tick)) > .05 * tick:
+                raise ValueError("采样间隔不均匀，请检查丢帧。")
+            inferred_fs = round(unit_num / tick, 5)
+            break
+
+    return {"cols": cols, "meta": meta, "inferred_fs": inferred_fs}
 
 
 def _read(source):
     fs = source.get("fs")
+    meta: dict[str, object] = {}
     if "csv_text" in source:
-        text = str(source["csv_text"]).lstrip("\ufeff").strip()
-        header = text.splitlines()[0] if text else ""
-        delim = "\t" if "\t" in header else ";" if ";" in header else ","
-        rows = csv.reader(io.StringIO(text), delimiter=delim)
-        fields = [s.strip().lower() for s in next(rows, [])]
-        if len(fields) != len(set(fields)) or not fields:
-            raise ValueError("请提供不重复的 CSV 表头。")
-        cols = {key: [] for key in fields}
-        for line, row in enumerate(rows, 2):
-            if not row:
-                continue
-            if len(row) != len(fields) or line > 120002:
-                raise ValueError(f"请检查第 {line} 行列数或记录长度。")
-            for key, val in zip(fields, row):
-                cols[key].append(val)
-        for field in ("athleteId","sessionId","slot"):
-            for name in (field.lower(),field.replace("Id","_id")):
-                if name in cols:
-                    ids = {v.strip() for v in cols[name] if v.strip()}
-                    if len(ids)>1 or (ids and source.get(field) is not None and source[field] not in ids):
-                        raise ValueError("文件中的队员、场次或测试动作不一致。")
-        for key in ("time_s", "time_ms", "t_ms"):
-            if key in cols:
-                times = np.asarray(cols[key], dtype=float)
-                dt = np.diff(times)
-                if not dt.size or not np.isfinite(dt).all() or (dt <= 0).any():
-                    raise ValueError("时间必须递增且无缺失。")
-                tick = float(np.median(dt))
-                if np.max(abs(dt - tick)) > .05 * tick:
-                    raise ValueError("采样间隔不均匀，请检查丢帧。")
-                fs = round((1 if key == "time_s" else 1000) / tick, 5)
-                break
+        parsed = parse_waveform_csv(source["csv_text"])
+        cols = parsed["cols"]
+        meta = parsed["meta"]
+        for field in ("athleteId", "sessionId"):
+            src_val = source.get(field)
+            if field in meta and src_val is not None and str(src_val).strip() != "" and str(src_val).strip() != meta[field]:
+                raise ValueError("文件中的队员、场次或测试动作不一致。")
+        src_slot_raw = source.get("slot", source.get("test_type"))
+        if "slot" in meta and src_slot_raw is not None and str(src_slot_raw).strip() != "":
+            if normalize_slot(src_slot_raw) != meta["slot"]:
+                raise ValueError("文件中的队员、场次或测试动作不一致。")
+        if parsed["inferred_fs"] is not None:
+            fs = parsed["inferred_fs"]
+        elif fs is None and "fs" in meta:
+            fs = meta["fs"]
         source = cols
     fs = float(1000 if fs is None else fs)
     if not 100 <= fs <= 5000:
@@ -71,13 +167,18 @@ def _read(source):
     total, left, right = _channels(source)
     if (left is None) != (right is None) or (total is None and left is None):
         raise ValueError("需要 Fz 总力，或完整的一对 Fz_left、Fz_right（牛顿）。")
+
     def channel(values):
-        arr = np.asarray(values, dtype=float)
+        try:
+            arr = np.asarray(values, dtype=float)
+        except ValueError as exc:
+            raise ValueError("力值存在缺测或单位异常。") from exc
         if arr.ndim != 1 or not .2 * fs <= len(arr) <= 120000:
             raise ValueError("单条曲线应为 0.2 秒以上、最多 120000 点的一维数组。")
         if not np.isfinite(arr).all() or np.max(np.abs(arr)) > 100000:
             raise ValueError("力值存在缺测或单位异常。")
         return arr
+
     if total is not None:
         total = channel(total)
     if left is not None:
@@ -88,7 +189,7 @@ def _read(source):
         if total is not None and (total.shape != summed.shape or not np.allclose(total, summed, atol=2, rtol=.01)):
             raise ValueError("总力与左右板之和不一致。")
         total = summed
-    return fs, total, left, right
+    return fs, total, left, right, meta
 
 
 def runs(mask, minimum):
@@ -106,15 +207,17 @@ class Trial:
     def __init__(self, source):
         if not isinstance(source, dict):
             raise ValueError("请提供单条测试记录。")
-        name = str(source.get("slot", source.get("test_type", "DL-CMJ"))).upper().replace("_","-")
-        self.slot = ALIASES.get(name, name)
+        self.fs, self.f, self.l, self.r, csv_meta = _read(source)
+        raw_slot = source.get("slot", source.get("test_type", csv_meta.get("slot", "DL-CMJ")))
+        self.slot = normalize_slot(raw_slot or "DL-CMJ")
         if self.slot not in SLOTS:
             raise ValueError("未知测试槽位。")
-        self.fs, self.f, self.l, self.r = _read(source)
         self.n = len(self.f)
         self.quiet = min(self.at(300), self.n // 4)
         self.rest = float(np.median(self.f[:self.quiet]))
-        kg = source.get("massKg", source.get("bw_kg"))
+        kg = source.get("massKg", source.get("bw_kg", source.get("mass_kg", csv_meta.get("massKg"))))
+        if kg == "":
+            kg = None
         if kg is not None and not 10 <= float(kg) <= 400:
             raise ValueError("请核对体重，单位为公斤。")
         tail = self.f[-min(self.at(400), self.n//4):]
@@ -127,7 +230,10 @@ class Trial:
         self.metrics, self.alerts, self.notes = {}, [], []
         self.events = []
         self._mark(source.get("markers") or {})
-        self.drop = source.get("dropCm") if self.slot != "LANDING" else source.get("dropCm") or 30
+        raw_drop = source.get("dropCm", source.get("drop_cm", csv_meta.get("dropCm")))
+        if raw_drop == "":
+            raw_drop = None
+        self.drop = raw_drop if self.slot != "LANDING" else (raw_drop or 30)
         if self.drop is not None and not 0 < float(self.drop) <= 300:
             raise ValueError("请检查跌落高度。")
 

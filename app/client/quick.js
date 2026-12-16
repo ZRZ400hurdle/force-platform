@@ -321,10 +321,21 @@
     const seq=++state.fetching;
     $("submitRecord").disabled=true;
     try{
-      const raw=await file.text();
+      const decodeFile=async f=>{
+        if(typeof f.arrayBuffer!=="function") return f.text();
+        const buf=await f.arrayBuffer(), bytes=new Uint8Array(buf);
+        if(bytes.length>=2&&bytes[0]===0xff&&bytes[1]===0xfe) return new TextDecoder("utf-16le").decode(buf);
+        if(bytes.length>=2&&bytes[0]===0xfe&&bytes[1]===0xff) return new TextDecoder("utf-16be").decode(buf);
+        try{return new TextDecoder("utf-8",{fatal:true}).decode(buf);}catch{return new TextDecoder("gb18030").decode(buf);}
+      };
+      const slotAliases={CMJ:"DL-CMJ","10HOP":"10-HOP",HOP10:"10-HOP","10-HOPS":"10-HOP","SL-CMJ-LEFT":"SL-CMJ-L","SL-CMJ-RIGHT":"SL-CMJ-R","SL-L":"SL-CMJ-L","SL-R":"SL-CMJ-R",DJ30:"DJ","DJ-30":"DJ",DJ45:"DJ","DJ-45":"DJ",TTS:"LANDING","TTS-30":"LANDING",TTS30:"LANDING",LAND:"LANDING"};
+      const normSlot=v=>{const s=String(v).trim().toUpperCase().replaceAll("_","-");return slotAliases[s]||s;};
+      const raw=await decodeFile(file);
       const payload=file.name.toLowerCase().endsWith(".json")?JSON.parse(raw):{csv_text:raw};
       for(const [field,expected] of Object.entries({athleteId,sessionId,slot})){
-        if(payload[field]!=null&&payload[field]!==expected) throw Error("文件中的队员、场次或动作与所选信息不符。");
+        const actual=payload[field];
+        if(actual!=null&&(field==="slot"?normSlot(actual)!==normSlot(expected):String(actual).trim()!==expected))
+          throw Error("文件中的队员、场次或动作与所选信息不符。");
       }
       const record=await request("biomech/prepare",{...payload,athleteId,sessionId,slot,fs:payload.fs??Number($("fs").value),
         massKg:$("mass").value?Number($("mass").value):payload.massKg,

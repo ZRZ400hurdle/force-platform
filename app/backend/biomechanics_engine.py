@@ -8,10 +8,29 @@ Zero LLM guessing: every number, flag, and classification is mathematically trac
 
 from __future__ import annotations
 
+import json
 import math
+import re
 from typing import Any
 from datetime import date
 from . import standards
+
+_FLEX_DATE_RE = re.compile(
+    r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$"
+)
+
+
+def parse_flexible_date(raw_val: Any) -> date:
+    if raw_val is None or (isinstance(raw_val, str) and not raw_val.strip()):
+        return date.today()
+    s = str(raw_val).strip()
+    m = _FLEX_DATE_RE.match(s)
+    if not m:
+        raise ValueError("测试日期无效，请使用年-月-日，例如 2026-12-16。")
+    try:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError as exc:
+        raise ValueError("测试日期无效，请使用年-月-日，例如 2026-12-16。") from exc
 
 import numpy as np
 from scipy import optimize, stats
@@ -61,6 +80,13 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
     Hawkin Dynamics, Domestic Dual-Plate JSON/CSV) into canonical SI + standard keys.
     Returns (normalized_dict, alignment_log).
     """
+    merged: dict[str, Any] = dict(raw)
+    for k, v in raw.items():
+        if isinstance(k, str):
+            kl = k.strip().lower()
+            if kl not in merged or merged[kl] in (None, ""):
+                merged[kl] = v
+    raw = merged
     log: list[str] = []
     vendor = str(raw.get("vendor", "canonical")).lower()
 
@@ -86,7 +112,7 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
                     return v
         return default
 
-    bw_kg = pick("bw_kg", "BW_kg", "body_mass_kg", "systemWeightKg", "mass_kg")
+    bw_kg = pick("bw_kg", "BW_kg", "body_mass_kg", "systemWeightKg", "massKg", "mass_kg", "weight_kg")
     bw_n = pick("bw_n", "BW_N", "system_weight_n")
     if bw_kg is None and bw_n is not None:
         bw_kg = bw_n / G_ACCEL
@@ -280,7 +306,34 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
     sl_asym_override = pick("sl_asym_override")
 
     # Ten rebound contacts, excluding the initial CMJ before these contacts.
+    # Supports JSON array, JSON string in CSV cell, or flat CSV columns hop1_ct_ms..hop10_ct_ms + hop1_ft_ms/hop1_h_cm.
     hop10_raw = raw.get("hop10_hops")
+    if isinstance(hop10_raw, str):
+        hop10_str = hop10_raw.strip()
+        if hop10_str:
+            try:
+                parsed_hops = json.loads(hop10_str)
+            except json.JSONDecodeError as exc:
+                raise ValueError("hop10_hops 需为有效的 JSON 数组，或使用 hop1_ct_ms..hop10_ct_ms 扁平列。") from exc
+            if not isinstance(parsed_hops, list):
+                raise ValueError("hop10_hops 需为包含 10 次反跳对象的数组。")
+            hop10_raw = parsed_hops
+        else:
+            hop10_raw = None
+    if not hop10_raw:
+        flat_hops = []
+        any_flat_hop = False
+        for i in range(1, 11):
+            item_i: dict[str, Any] = {}
+            for suffix in ("ct_ms", "ct_s", "ft_ms", "ft_s", "h_cm", "h_m"):
+                col_k = f"hop{i}_{suffix}"
+                if col_k in raw and raw[col_k] not in (None, ""):
+                    any_flat_hop = True
+                    item_i[suffix] = raw[col_k]
+            if item_i:
+                flat_hops.append(item_i)
+        if any_flat_hop:
+            hop10_raw = flat_hops
     hop10_list = None
     if isinstance(hop10_raw, list) and len(hop10_raw) == 10:
         hop10_list = []
@@ -314,17 +367,20 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
     if isinstance(tts_stable_end, str):
         tts_stable_end = tts_stable_end.lower() not in ("false", "0", "no")
 
-    try:
-        test_date = date.fromisoformat(str(raw.get("test_date") or date.today()).strip().replace("/", "-"))
-    except ValueError as exc:
-        raise ValueError("测试日期无效，请使用年-月-日，例如 2026-12-16。") from exc
-    if not isinstance(raw.get("sport_position") or "general", str):
+    raw_date = raw.get("test_date") if raw.get("test_date") not in (None, "") else (
+        raw.get("testdate") if raw.get("testdate") not in (None, "") else raw.get("date")
+    )
+    test_date = parse_flexible_date(raw_date)
+    raw_pos = raw.get("sport_position") if raw.get("sport_position") not in (None, "") else (
+        raw.get("sportposition") if raw.get("sportposition") not in (None, "") else raw.get("position")
+    )
+    if not isinstance(raw_pos or "general", str):
         raise ValueError("专项位置应为文本。")
     normalized = {
         "vendor": vendor,
         **extra,
         "test_date": test_date.isoformat(),
-        "sport_position": raw.get("sport_position") or "general",
+        "sport_position": (raw_pos or "general").strip() or "general",
         "dj30_rsi_ft": dj30_rsi_ft_in, "dj30_rsi_jh": dj30_rsi_jh_in,
         "dj45_rsi_ft": dj45_rsi_ft_in, "dj45_rsi_jh": dj45_jh,
         "sdi_10_pct": pick("sdi_10_pct", "sdi"),

@@ -494,10 +494,12 @@ def compute_bilateral_mfdxa(fz_l: np.ndarray, fz_r: np.ndarray, fs: int = 1000) 
     prof_y = np.cumsum(dy - np.mean(dy))
     m = prof_x.size
 
-    # Log-spaced scales from 8ms to min(m//4, 220ms)
-    s_max = max(24, min(m // 4, 220))
-    scales = np.unique(np.round(np.geomspace(8, s_max, 12)).astype(int))
-    scales = scales[scales >= 8]
+    # Log-spaced scales from 8ms to min(m//4, 220ms), scaled to actual sampling rate fs
+    s_min = max(4, int(round(8.0 * fs / 1000.0)))
+    s_cap = max(s_min * 3, int(round(220.0 * fs / 1000.0)))
+    s_max = max(s_min * 3, min(m // 4, s_cap))
+    scales = np.unique(np.round(np.geomspace(s_min, s_max, 12)).astype(int))
+    scales = scales[scales >= s_min]
     q_vals = np.array([-4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 4.0], dtype=np.float64)
 
     fq_xy = np.zeros((q_vals.size, scales.size), dtype=np.float64)
@@ -575,19 +577,21 @@ def compute_bilateral_mfdxa(fz_l: np.ndarray, fz_r: np.ndarray, fs: int = 1000) 
     alpha = np.gradient(tau_q, q_vals)
     delta_alpha = float(np.max(alpha) - np.min(alpha))
 
-    # Micro-scale (<45ms) vs Macro-scale (>=60ms) cross-correlation drop
-    micro_mask = scales <= 45
-    macro_mask = scales >= 60
+    # Micro-scale (<45ms) vs Macro-scale (>=60ms) cross-correlation drop (in true ms)
+    scales_in_ms = scales * (1000.0 / fs)
+    micro_mask = scales_in_ms <= 45.0
+    macro_mask = scales_in_ms >= 60.0
     rho_micro = float(np.mean(rho_dcca[micro_mask])) if np.any(micro_mask) else float(rho_dcca[0])
     rho_macro = float(np.mean(rho_dcca[macro_mask])) if np.any(macro_mask) else float(rho_dcca[-1])
 
     # Cross-correlation lag peak between smoothed force-rate dFz_L/dt and dFz_R/dt (within +/- 25ms)
-    max_lag = min(25, n // 10)
-    dx_s = _moving_average(dx, 9)
-    dy_s = _moving_average(dy, 9)
+    max_lag = min(max(1, int(round(25.0 * fs / 1000.0))), n // 10)
+    smooth_win = max(3, int(round(9.0 * fs / 1000.0)))
+    dx_s = _moving_average(dx, smooth_win)
+    dy_s = _moving_average(dy, smooth_win)
     dx_z = (dx_s - np.mean(dx_s)) / (np.std(dx_s) + 1e-9)
     dy_z = (dy_s - np.mean(dy_s)) / (np.std(dy_s) + 1e-9)
-    best_lag_ms = 0
+    best_lag_samples = 0
     best_corr = -2.0
     for lag in range(-max_lag, max_lag + 1):
         if lag < 0:
@@ -598,7 +602,8 @@ def compute_bilateral_mfdxa(fz_l: np.ndarray, fz_r: np.ndarray, fs: int = 1000) 
             c = float(np.mean(dx_z * dy_z))
         if c > best_corr:
             best_corr = c
-            best_lag_ms = lag
+            best_lag_samples = lag
+    best_lag_ms = int(round(best_lag_samples * 1000.0 / fs))
 
     # MBDI: Multifractal Bilateral Desynchronization Index (combines H_xx vs H_yy divergence + micro rho_DCCA loss + lag)
     h_asym_l2 = float(np.sqrt(np.mean((h_xx - h_yy) ** 2)))
