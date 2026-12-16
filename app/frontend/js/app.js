@@ -25,6 +25,7 @@
     meta: null,
     squad: null,
     activeAthleteId: "ATH_XIONG",
+    activeSessionId: null,
     normOverride: null,
     analysis: null,       // Full response from /api/v1/athletes/<id>/analysis
     liveDiag: null,       // Current diagnosis (either measured or sandbox-overridden)
@@ -229,11 +230,15 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     renderLabRoster();
   }
 
-  async function loadAthlete(athleteId) {
+  async function loadAthlete(athleteId, sessionId = null) {
     const request = ++state.loading;
     ++state.simulation;
     clearTimeout(state.sandboxTimer);
-    if (athleteId !== state.activeAthleteId) state.normOverride = null;
+    if (athleteId !== state.activeAthleteId) {
+      state.normOverride = null;
+      state.activeSessionId = null;
+    }
+    if (sessionId !== null) state.activeSessionId = sessionId;
     state.activeAthleteId = athleteId;
     state.analysis = state.liveDiag = state.livePresc = state.activeWf = state.waveDecision = null;
     state.coachMetricDomain = null;
@@ -245,7 +250,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     coachMessage("正在读取该队员的测试…");
     renderCoachSquad();
     renderLabRoster();
-    const res = await API.getAthleteAnalysis(athleteId, state.normOverride).catch(() => null);
+    const res = await (state.activeSessionId != null ? API.getAthleteAnalysis(athleteId, state.normOverride, state.activeSessionId) : API.getAthleteAnalysis(athleteId, state.normOverride)).catch(() => null);
     if (request !== state.loading) return;
     if (!res?.ok || res.data?.athlete?.id !== athleteId) {
       $("view-lab").dataset.wait = "读取失败，重新选择队员后再导出。";
@@ -261,6 +266,17 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     delete $("view-lab").dataset.wait;
     $("btn-export-html").disabled = $("btn-export-latex").disabled = false;
     state.analysis = res.data;
+    const sList = (!API.offline && Array.isArray(res.data.sessions_list)) ? res.data.sessions_list : [];
+    if ($("coach-session-select")) {
+      $("coach-session-select").hidden = sList.length < 2;
+      $("coach-session-select").innerHTML = sList.map((s, idx) =>
+        `<option value="${esc(s.id)}">${esc(s.test_date)} · ${esc(s.tier)}${idx === sList.length - 1 ? "（最新）" : ""}</option>`
+      ).join("");
+      $("coach-session-select").value = String(res.data.session_id);
+    }
+    if ($("btn-delete-session")) {
+      $("btn-delete-session").hidden = Boolean(API.offline || !res.data.session_id);
+    }
     state.liveDiag = res.data.diagnosis;
     state.livePresc = res.data.prescription;
     state.activeWf = res.data.waveforms.current;
@@ -1365,6 +1381,47 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       if (state.normOverride) params.set("norm", state.normOverride);
       return "/api/v1/export/" + format + "?" + params;
     }
+    if ($("btn-export-squad")) {
+      if (API.offline) $("btn-export-squad").hidden = true;
+      $("btn-export-squad").addEventListener("click", () => {
+        if (API.offline) return;
+        const params = new URLSearchParams({ tier: state.coachTier });
+        if (window.open) window.open("/api/v1/export/squad_html?" + params, "_blank", "noopener");
+      });
+    }
+    if ($("coach-session-select")) {
+      $("coach-session-select").addEventListener("change", (e) => {
+        const sid = Number(e.target.value);
+        if (sid) loadAthlete(state.activeAthleteId, sid);
+      });
+    }
+    if ($("btn-delete-session")) {
+      $("btn-delete-session").addEventListener("click", async () => {
+        if (API.offline || !state.analysis || !API.deleteSession) return;
+        const { athlete, session_id, test_date } = state.analysis;
+        const ok = typeof window.confirm === "function"
+          ? window.confirm(`确定删除 ${athlete.name} 在 ${test_date} 的本场测试记录吗？此操作不可撤销。`)
+          : true;
+        if (!ok) return;
+        const res = await API.deleteSession(athlete.id, session_id);
+        if (!res.ok) {
+          showToast(res.data?.error || "删除场次失败", true);
+          return;
+        }
+        state.activeSessionId = null;
+        await refreshSquad();
+        if (!state.squad?.roster.length) {
+          coachMessage("尚无测试记录，请点击右上方的“录入测试”。");
+          showToast("已删除该场次");
+          return;
+        }
+        const nextId = res.data.remaining_sessions > 0 && state.squad.roster.some(r => r.athlete.id === athlete.id)
+          ? athlete.id
+          : state.squad.roster[0].athlete.id;
+        await loadAthlete(nextId);
+        showToast("已删除该场测试记录");
+      });
+    }
     $("btn-export-html").addEventListener("click", () => {
       const url = reportUrl("html");
       if (url) window.open(url, "_blank", "noopener");
@@ -1470,6 +1527,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       form.athlete_id.value = a.id;
       form.athlete_name.value = a.name;
       form.sport_position.value = state.analysis.diagnosis.norm_library.key;
+      if (form.sex) form.sex.value = state.analysis.diagnosis.normalized_input.sex || "male";
       form.cmj_protocol.value = state.analysis.diagnosis.normalized_input.cmj_protocol;
       form.cmj_height_method.value = state.analysis.diagnosis.normalized_input.cmj_height_method;
       form.bw_kg.focus();
@@ -1587,14 +1645,15 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
           }
         } else {
           const csvText = $("batch-csv-text").value.trim();
-          const res = await API.ingestCsv(csvText);
+          const dedup = Boolean($("batch-csv-dedup") && $("batch-csv-dedup").checked);
+          const res = await API.ingestCsv(csvText, dedup);
           if (!res.ok) throw new Error(res.data.error || "请检查文件格式。");
           committed = res.data.imported > 0;
           if (res.ok) {
             const d = res.data;
             $("batch-csv-report").innerHTML = `
               <div class="decision-caption" style="margin-bottom:8px;">
-                批量导入完成：共 <b>${d.total_rows}</b> 行，成功入库 <b>${d.imported}</b> 行，未导入 <b>${d.blocked}</b> 行。
+                批量导入完成：共 <b>${d.total_rows}</b> 行，成功入库 <b>${d.imported}</b> 行，跳过重复 <b>${d.skipped_duplicates || 0}</b> 行，未导入 <b>${d.blocked}</b> 行。
               </div>
               <table class="data-table">
                 <thead><tr><th>行号</th><th>运动员</th><th>结果</th><th>分级</th><th>校验详情</th></tr></thead>
@@ -1667,10 +1726,12 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       const f = e.target.files[0];
       if (!f) return;
       const text = await readTextFile(f);
-      const save = $("wf-save").checked;
+      const merge = Boolean($("wf-merge") && $("wf-merge").checked);
+      const save = $("wf-save").checked || merge;
       $("wf-save").checked = false;
+      if ($("wf-merge")) $("wf-merge").checked = false;
       e.target.value = "";
-      await runWfRequest({ csv_text: text, save_to_session: save }, f.name);
+      await runWfRequest({ csv_text: text, save_to_session: save, merge_latest: merge }, f.name);
     });
 
     // Tab 5: Cloud Black-Box API Sandbox

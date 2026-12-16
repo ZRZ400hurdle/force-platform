@@ -1517,6 +1517,7 @@ dialog.inst-dialog::backdrop {
       </select>
         <button type="button" class="btn btn-dark" id="btn-offline" title="将当前队员或全队的测试结果保存为独立网页">导出离线网页</button>
       <button type="button" class="btn btn-dark" id="btn-open-ingest">录入测试</button>
+      <button type="button" class="btn btn-dark" id="btn-export-squad" title="打开全队横向排名与短板汇总打印表">全队排名表</button>
       <button type="button" class="btn btn-dark" id="btn-export-html">专业报告 (PDF)</button>
       <button type="button" class="btn btn-dark" id="btn-export-latex">导出 LaTeX</button>
       <button type="button" class="btn btn-dark" id="btn-theme-toggle" title="切换颜色模式">深色模式</button>
@@ -1562,6 +1563,8 @@ dialog.inst-dialog::backdrop {
               <div id="coach-meta"></div>
             </div>
             <div class="coach-tools">
+              <select id="coach-session-select" class="topbar-select" title="切换该队员的历史测试场次" aria-label="切换历史测试场次" hidden></select>
+              <button type="button" class="btn" id="btn-delete-session" title="删除当前误录的测试场次" hidden>删除本场</button>
               <button type="button" class="btn" id="btn-coach-retest">录入复测</button>
               <button type="button" class="btn" id="btn-sibling">查看数据图表 →</button>
               <button type="button" class="btn" id="btn-coach-to-lab">专业依据</button>
@@ -2126,6 +2129,7 @@ dialog.inst-dialog::backdrop {
               <button type="button" class="btn btn-sm" id="btn-wf-demo-elite">加载演示：健康精英同步波形</button>
               <button type="button" class="btn btn-sm btn-danger" id="btn-wf-demo-sjcheat">加载演示：SJ 预蹲作弊波形拦截</button>
                 <label class="panel-subtitle"><input id="wf-save" type="checkbox"> 将有效 CSV 保存为当前运动员的新场次</label>
+                <label class="panel-subtitle" title="将本次 1000Hz 波形合并到该运动员最新场次，保留已录入的深蹲/高翻/等长拉等重训数据"><input id="wf-merge" type="checkbox"> 合并至最新场次（保留深蹲/等长拉）</label>
               <label class="btn btn-sm" style="margin:0;">
                 上传 1000Hz CSV
                 <input type="file" id="wf-csv-input" accept=".csv,.txt" style="display:none;">
@@ -2269,7 +2273,8 @@ dialog.inst-dialog::backdrop {
           </select>
         </div>
 
-          <div class="field"><label>体重（公斤，必填）</label><input name="bw_kg" type="number" step="any" placeholder="79.0" required></div>
+          <div class="field"><label>体重（公斤，20–180）</label><input name="bw_kg" type="number" min="20" max="180" step="any" placeholder="79.0" required></div>
+          <div class="field"><label>性别常模</label><select name="sex"><option value="male">男子常模（默认）</option><option value="female">女子常模</option></select></div>
         </div>
         <h3>下蹲后起跳（CMJ）</h3>
         <div id="quick-fields" class="form-grid"></div>
@@ -2333,6 +2338,7 @@ dialog.inst-dialog::backdrop {
     <div id="form-csv-ingest" class="hidden">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
         <span class="panel-subtitle">选择文件或粘贴表格内容，提交后可查看每行的导入结果。</span>
+        <label class="panel-subtitle" style="cursor:pointer; display:inline-flex; align-items:center; gap:4px;"><input type="checkbox" id="batch-csv-dedup" checked> 自动跳过同日重复记录</label>
         <label class="btn btn-sm" style="margin:0;">
           选择 CSV 文件
           <input type="file" id="batch-csv-file" accept=".csv,.txt" style="display:none;">
@@ -4719,6 +4725,7 @@ window.WorkbenchCharts = (function () {
     meta: null,
     squad: null,
     activeAthleteId: "ATH_D",
+    activeSessionId: null,
     normOverride: null,
     analysis: null,       // Full response from /api/v1/athletes/<id>/analysis
     liveDiag: null,       // Current diagnosis (either measured or sandbox-overridden)
@@ -4923,11 +4930,15 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     renderLabRoster();
   }
 
-  async function loadAthlete(athleteId) {
+  async function loadAthlete(athleteId, sessionId = null) {
     const request = ++state.loading;
     ++state.simulation;
     clearTimeout(state.sandboxTimer);
-    if (athleteId !== state.activeAthleteId) state.normOverride = null;
+    if (athleteId !== state.activeAthleteId) {
+      state.normOverride = null;
+      state.activeSessionId = null;
+    }
+    if (sessionId !== null) state.activeSessionId = sessionId;
     state.activeAthleteId = athleteId;
     state.analysis = state.liveDiag = state.livePresc = state.activeWf = state.waveDecision = null;
     state.coachMetricDomain = null;
@@ -4939,7 +4950,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     coachMessage("正在读取该队员的测试…");
     renderCoachSquad();
     renderLabRoster();
-    const res = await API.getAthleteAnalysis(athleteId, state.normOverride).catch(() => null);
+    const res = await (state.activeSessionId != null ? API.getAthleteAnalysis(athleteId, state.normOverride, state.activeSessionId) : API.getAthleteAnalysis(athleteId, state.normOverride)).catch(() => null);
     if (request !== state.loading) return;
     if (!res?.ok || res.data?.athlete?.id !== athleteId) {
       $("view-lab").dataset.wait = "读取失败，重新选择队员后再导出。";
@@ -4955,6 +4966,17 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     delete $("view-lab").dataset.wait;
     $("btn-export-html").disabled = $("btn-export-latex").disabled = false;
     state.analysis = res.data;
+    const sList = (!API.offline && Array.isArray(res.data.sessions_list)) ? res.data.sessions_list : [];
+    if ($("coach-session-select")) {
+      $("coach-session-select").hidden = sList.length < 2;
+      $("coach-session-select").innerHTML = sList.map((s, idx) =>
+        `<option value="${esc(s.id)}">${esc(s.test_date)} · ${esc(s.tier)}${idx === sList.length - 1 ? "（最新）" : ""}</option>`
+      ).join("");
+      $("coach-session-select").value = String(res.data.session_id);
+    }
+    if ($("btn-delete-session")) {
+      $("btn-delete-session").hidden = Boolean(API.offline || !res.data.session_id);
+    }
     state.liveDiag = res.data.diagnosis;
     state.livePresc = res.data.prescription;
     state.activeWf = res.data.waveforms.current;
@@ -6059,6 +6081,47 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       if (state.normOverride) params.set("norm", state.normOverride);
       return "/api/v1/export/" + format + "?" + params;
     }
+    if ($("btn-export-squad")) {
+      if (API.offline) $("btn-export-squad").hidden = true;
+      $("btn-export-squad").addEventListener("click", () => {
+        if (API.offline) return;
+        const params = new URLSearchParams({ tier: state.coachTier });
+        if (window.open) window.open("/api/v1/export/squad_html?" + params, "_blank", "noopener");
+      });
+    }
+    if ($("coach-session-select")) {
+      $("coach-session-select").addEventListener("change", (e) => {
+        const sid = Number(e.target.value);
+        if (sid) loadAthlete(state.activeAthleteId, sid);
+      });
+    }
+    if ($("btn-delete-session")) {
+      $("btn-delete-session").addEventListener("click", async () => {
+        if (API.offline || !state.analysis || !API.deleteSession) return;
+        const { athlete, session_id, test_date } = state.analysis;
+        const ok = typeof window.confirm === "function"
+          ? window.confirm(`确定删除 ${athlete.name} 在 ${test_date} 的本场测试记录吗？此操作不可撤销。`)
+          : true;
+        if (!ok) return;
+        const res = await API.deleteSession(athlete.id, session_id);
+        if (!res.ok) {
+          showToast(res.data?.error || "删除场次失败", true);
+          return;
+        }
+        state.activeSessionId = null;
+        await refreshSquad();
+        if (!state.squad?.roster.length) {
+          coachMessage("尚无测试记录，请点击右上方的“录入测试”。");
+          showToast("已删除该场次");
+          return;
+        }
+        const nextId = res.data.remaining_sessions > 0 && state.squad.roster.some(r => r.athlete.id === athlete.id)
+          ? athlete.id
+          : state.squad.roster[0].athlete.id;
+        await loadAthlete(nextId);
+        showToast("已删除该场测试记录");
+      });
+    }
     $("btn-export-html").addEventListener("click", () => {
       const url = reportUrl("html");
       if (url) window.open(url, "_blank", "noopener");
@@ -6164,6 +6227,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       form.athlete_id.value = a.id;
       form.athlete_name.value = a.name;
       form.sport_position.value = state.analysis.diagnosis.norm_library.key;
+      if (form.sex) form.sex.value = state.analysis.diagnosis.normalized_input.sex || "male";
       form.cmj_protocol.value = state.analysis.diagnosis.normalized_input.cmj_protocol;
       form.cmj_height_method.value = state.analysis.diagnosis.normalized_input.cmj_height_method;
       form.bw_kg.focus();
@@ -6281,14 +6345,15 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
           }
         } else {
           const csvText = $("batch-csv-text").value.trim();
-          const res = await API.ingestCsv(csvText);
+          const dedup = Boolean($("batch-csv-dedup") && $("batch-csv-dedup").checked);
+          const res = await API.ingestCsv(csvText, dedup);
           if (!res.ok) throw new Error(res.data.error || "请检查文件格式。");
           committed = res.data.imported > 0;
           if (res.ok) {
             const d = res.data;
             $("batch-csv-report").innerHTML = `
               <div class="decision-caption" style="margin-bottom:8px;">
-                批量导入完成：共 <b>${d.total_rows}</b> 行，成功入库 <b>${d.imported}</b> 行，未导入 <b>${d.blocked}</b> 行。
+                批量导入完成：共 <b>${d.total_rows}</b> 行，成功入库 <b>${d.imported}</b> 行，跳过重复 <b>${d.skipped_duplicates || 0}</b> 行，未导入 <b>${d.blocked}</b> 行。
               </div>
               <table class="data-table">
                 <thead><tr><th>行号</th><th>运动员</th><th>结果</th><th>分级</th><th>校验详情</th></tr></thead>
@@ -6361,10 +6426,12 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       const f = e.target.files[0];
       if (!f) return;
       const text = await readTextFile(f);
-      const save = $("wf-save").checked;
+      const merge = Boolean($("wf-merge") && $("wf-merge").checked);
+      const save = $("wf-save").checked || merge;
       $("wf-save").checked = false;
+      if ($("wf-merge")) $("wf-merge").checked = false;
       e.target.value = "";
-      await runWfRequest({ csv_text: text, save_to_session: save }, f.name);
+      await runWfRequest({ csv_text: text, save_to_session: save, merge_latest: merge }, f.name);
     });
 
     // Tab 5: Cloud Black-Box API Sandbox

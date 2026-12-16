@@ -207,50 +207,94 @@ def analyze_cmj_waveform(
     dt = 1.0 / fs
     t = np.arange(n, dtype=np.float64) * dt
 
-    # 1. Quiet-standing calibration (first 350ms)
+    # #8: Auto-tare flight floor if small hardware zero-offset drift (-35N..+65N) shifted flight above 20N
+    def _find_flight(sig: np.ndarray) -> tuple[int, int]:
+        mask = sig < 20.0
+        bs, be, cs = -1, -1, -1
+        for i, fl in enumerate(mask):
+            if fl and cs == -1:
+                cs = i
+            elif not fl and cs != -1:
+                if (i - cs) > (be - bs):
+                    bs, be = cs, i
+                cs = -1
+        if cs != -1 and (n - cs) > (be - bs):
+            bs, be = cs, n
+        return bs, be
+
+    zero_offset_n = 0.0
+    best_fl_start, best_fl_end = _find_flight(fz_tot)
+    min_fl_samples = int(0.12 * fs)
+    if (best_fl_end - best_fl_start) < min_fl_samples:
+        win_tare = max(12, int(0.10 * fs))
+        stride_t = max(1, win_tare // 4)
+        peak_tot = float(np.max(fz_tot))
+        cand_med, cand_slice = None, None
+        for i in range(0, n - win_tare + 1, stride_t):
+            seg = fz_tot[i : i + win_tare]
+            med = float(np.median(seg))
+            if float(np.std(seg)) < 6.0 and -35.0 <= med <= 65.0 and abs(med) >= 6.0 and med < 0.35 * peak_tot:
+                if cand_med is None or med < cand_med:
+                    cand_med = med
+                    cand_slice = slice(i, i + win_tare)
+        if cand_med is not None and cand_slice is not None:
+            l_off = float(np.median(fz_l[cand_slice]))
+            r_off = cand_med - l_off
+            trial_tot = fz_tot - cand_med
+            ts, te = _find_flight(trial_tot)
+            if (te - ts) >= min_fl_samples:
+                fz_l = fz_l - l_off
+                fz_r = fz_r - r_off
+                fz_tot = trial_tot
+                best_fl_start, best_fl_end = ts, te
+                zero_offset_n = round(cand_med, 2)
+
+    # #9: Quiet-standing calibration (first 350ms if steady, otherwise auto-quietest 300ms window before takeoff)
     quiet_n = min(int(0.35 * fs), max(50, n // 6))
-    quiet_seg = fz_tot[:quiet_n]
+    q_start, q_end = 0, quiet_n
+    first_seg = fz_tot[:quiet_n]
+    first_sd = float(np.std(first_seg, ddof=1)) if quiet_n > 1 else 1.5
+    if first_sd > 12.0 and best_fl_start > quiet_n + 20:
+        win_q = min(int(0.30 * fs), max(50, best_fl_start // 3))
+        stride_q = max(1, int(0.01 * fs))
+        best_sd = float("inf")
+        for s in range(0, best_fl_start - win_q + 1, stride_q):
+            seg = fz_tot[s : s + win_q]
+            if float(np.mean(seg)) < 180.0:
+                continue
+            sd = float(np.std(seg, ddof=1))
+            if sd < best_sd:
+                best_sd = sd
+                q_start, q_end = s, s + win_q
+        quiet_n = q_end - q_start
+
+    quiet_seg = fz_tot[q_start:q_end]
     bw_n = float(np.mean(quiet_seg))
-    sigma_quiet = float(np.std(quiet_seg, ddof=1)) if quiet_n > 1 else 1.5
+    sigma_quiet = float(np.std(quiet_seg, ddof=1)) if quiet_seg.size > 1 else 1.5
     bw_kg = bw_n / G_ACCEL
-    if bw_kg < 25.0 or bw_kg > 190.0:
+    if bw_kg < 18.0 or bw_kg > 190.0:
         raise ValueError(f"静立基线校准体重异常 ({bw_kg:.1f} kg)，请检查传感器归零或单位是否为牛顿(N)。")
 
-    # 2. Takeoff & Landing detection (threshold = 20 N)
-    flight_mask = fz_tot < 20.0
-    # Find longest contiguous flight block >= 120ms
-    best_fl_start, best_fl_end = -1, -1
-    cur_s = -1
-    for i, is_fl in enumerate(flight_mask):
-        if is_fl and cur_s == -1:
-            cur_s = i
-        elif not is_fl and cur_s != -1:
-            if (i - cur_s) > (best_fl_end - best_fl_start):
-                best_fl_start, best_fl_end = cur_s, i
-            cur_s = -1
-    if cur_s != -1 and (n - cur_s) > (best_fl_end - best_fl_start):
-        best_fl_start, best_fl_end = cur_s, n
-
-    if best_fl_start < quiet_n or (best_fl_end - best_fl_start) < int(0.12 * fs):
+    if best_fl_start < q_start + quiet_n // 2 or (best_fl_end - best_fl_start) < min_fl_samples:
         raise ValueError("未检测到有效腾空阶段（连续 Fz < 20N 时长需 ≥ 120ms）。")
 
     idx_to = best_fl_start
     idx_land = best_fl_end
     flight_time_s = (idx_land - idx_to) * dt
 
-    # 3. Movement onset detection (backward/forward 5*sigma_quiet threshold, min 15N)
+    # 3. Movement onset detection starting from the calibrated quiet window
     thresh = max(5.0 * sigma_quiet, 15.0)
-    idx_onset = quiet_n
-    search_end = max(quiet_n + 1, idx_to - int(0.10 * fs))
-    # Sustained 20ms deviation from BW
+    search_start = q_end if q_start == 0 else (q_start + quiet_n // 2)
+    idx_onset = search_start
+    search_end = max(search_start + 1, idx_to - int(0.10 * fs))
     win_sus = max(10, int(0.020 * fs))
-    for i in range(quiet_n, search_end - win_sus):
+    for i in range(search_start, max(search_start, search_end - win_sus)):
         if np.all(np.abs(fz_tot[i : i + win_sus] - bw_n) > thresh):
             idx_onset = i
             break
 
-    # Backtrack 30ms before threshold crossing to capture true mechanical start
-    idx_onset = max(quiet_n // 2, idx_onset - int(0.025 * fs))
+    # Backtrack 25ms before threshold crossing to capture true mechanical start
+    idx_onset = max(q_start + quiet_n // 2, idx_onset - int(0.025 * fs))
 
     # SJ Pre-Dip Dirty Data Check
     # The fall in force immediately before take-off is not a pre-dip.
@@ -311,7 +355,7 @@ def analyze_cmj_waveform(
         return pct, side
 
     def side_net(force, start, end):
-        return float(trapezoid(force[start:end + 1] - np.mean(force[:quiet_n]), dx=dt))
+        return float(trapezoid(force[start:end + 1] - np.mean(force[q_start:q_end]), dx=dt))
 
     imp_brake_l = side_net(fz_l, idx_unw_end, idx_brake_end)
     imp_brake_r = side_net(fz_r, idx_unw_end, idx_brake_end)
@@ -414,6 +458,7 @@ def analyze_cmj_waveform(
             "bw_n": round(bw_n, 1),
             "sigma_quiet_n": round(sigma_quiet, 2),
             "onset_threshold_n": round(thresh, 2),
+            "zero_offset_n": zero_offset_n,
         },
         "phases_ms": {
             "onset": 0.0,

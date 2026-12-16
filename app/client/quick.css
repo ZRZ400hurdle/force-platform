@@ -110,3 +110,22 @@ dialog p{font-size:13px;margin:10px 0}
 }
 @media(max-width:1040px){nav,main{width:calc(100% - 28px)}.workspace{grid-template-columns:1fr}.decision{min-height:510px}.toolbar{margin:14px 0}#gateway{font-size:13px}.body{padding:18px}.session,.chart{padding:16px}}
 @media(max-width:790px){#gateway{order:3;width:100%;flex-wrap:wrap;gap:3px 8px}nav{gap:4px}h1{font-size:19px}.toolbar{gap:7px}.toolbar select{width:100%;order:4}.toolbar button{padding:7px 10px}.session,.chart{padding:13px}#slots{grid-template-columns:repeat(2,minmax(0,1fr))}.row{gap:7px}#identity{font-size:12px}.dimension{grid-template-columns:137px 1fr 35px;gap:6px}#controls{gap:6px;padding:8px}#duration{display:none}#controls input,#controls select{max-width:85px}#compute button{width:100%}.marker span{font-size:10px;padding:3px}.brand{font-size:16px}.foot{font-size:12px}.lead{padding:17px}#handles .marker:not(.active) span{max-width:36px;overflow:hidden}}
+#repMode{margin-left:auto;padding:4px 9px;font-size:12.5px;border-radius:7px;background:#f7faff}
+#repMode+.badge{margin-left:0}
+.trial-bar{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin:2px 0 10px;padding:8px 11px;background:#f5f8fd;border-radius:9px;font-size:12.5px}
+.trial-bar span{color:var(--muted);margin-right:2px}
+.trial-bar button{padding:4px 10px;font-size:12.5px;border-radius:16px}
+.trial-bar button.active{background:var(--blue);border-color:var(--blue);color:white;font-weight:600}
+.trial-bar button.add{border-style:dashed;color:var(--blue);margin-left:auto}
+.slot-action{display:grid;gap:6px;margin:6px 0 10px;padding:9px 11px;background:#f4f8ff;border:1px solid #d5e3f7;border-radius:9px;font-size:13px}
+.slot-action label{display:flex;align-items:center;gap:8px;margin:0;cursor:pointer}
+.report-actions{display:flex;gap:10px;margin:15px 0 6px;flex-wrap:wrap}
+.report-actions button{flex:1;min-width:135px}
+@media print{
+  header,.toolbar,#controls,#compute,#message,.report-actions,.trial-bar .add,#remove,dialog{display:none!important}
+  body{background:white}
+  main{width:100%;margin:0}
+  .workspace{grid-template-columns:1fr;gap:12px}
+  .card{box-shadow:none;border:1px solid #cbd5e1;break-inside:avoid}
+  #plot{height:270px}
+}

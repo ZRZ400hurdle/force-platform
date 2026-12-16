@@ -656,15 +656,32 @@ def _fmt_range(lo: float, hi: float, unit: str, polarity: str, is_elite: bool = 
     return f"{lo:g}–{hi:g}{u}"
 
 
-def evaluate_tier_benchmarks(d: dict[str, Any]) -> list[dict[str, Any]]:
+_FEMALE_SCALE = {
+    "cmj_h_cm": 0.78,
+    "sj_h_cm": 0.78,
+    "sq_rel": 0.80,
+    "pc_rel": 0.80,
+    "floor_clean_rel": 0.80,
+    "dl_rel": 0.82,
+    "imtp_rel_measured": 0.84,
+    "mcp_w_kg": 0.82,
+    "rsi_mod": 0.82,
+    "dj30_rsi_ft": 0.85,
+}
+
+
+def evaluate_tier_benchmarks(d: dict[str, Any], sex: str = "male") -> list[dict[str, Any]]:
     """
     Evaluates all 26 key indicators against widened Regular (普通组) and Elite (精英组) bands.
+    Applies female collegiate/elite scaling when sex == 'female'.
     """
     out: list[dict[str, Any]] = []
+    is_female = sex == "female"
     for spec in TIER_SPECS:
         val = _extract_tier_value(d, spec["key"])
-        reg_lo, reg_hi = spec["regular"]
-        eli_lo, eli_hi = spec["elite"]
+        scale = _FEMALE_SCALE.get(spec["key"], 1.0) if is_female else 1.0
+        reg_lo, reg_hi = round(spec["regular"][0] * scale, 2), round(spec["regular"][1] * scale, 2)
+        eli_lo, eli_hi = round(spec["elite"][0] * scale, 2), round(spec["elite"][1] * scale, 2)
         pol = spec["polarity"]
 
         grade = "unmeasured"
@@ -905,7 +922,7 @@ def evaluate(d: dict[str, Any], n: dict[str, Any], history: list[dict]) -> dict:
     phase = phase_profile(d, n, eligible)
     monitoring = _monitor(n, d, history)
     rows = reference_rows(d, pos, eligible)
-    tier_benchmarks = evaluate_tier_benchmarks(d)
+    tier_benchmarks = evaluate_tier_benchmarks(d, sex=n.get("sex", "male"))
     group, signal, trace, actions = "NA", None, [], []
     x, epf, pp = d["rsi_mod"], d["cmj_epf_bw"], d["cmj_peak_power_w_kg"]
     asym, depth = d["cmj_asym_ecc"], d["cmj_depth_cm"]

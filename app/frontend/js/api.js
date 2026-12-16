@@ -37,14 +37,18 @@ window.WorkbenchAPI = (function () {
     getHealth: () => request("GET", "/api/v1/health"),
     getMeta: () => request("GET", "/api/v1/meta"),
     getSquad: () => request("GET", "/api/v1/squad"),
-    getAthleteAnalysis: (id, norm) => {
-      const q = norm ? `?norm=${encodeURIComponent(norm)}` : "";
-      return request("GET", `/api/v1/athletes/${encodeURIComponent(id)}/analysis${q}`);
+    getAthleteAnalysis: (id, norm, sessionId) => {
+      const params = new URLSearchParams();
+      if (norm) params.set("norm", norm);
+      if (sessionId != null && sessionId !== "") params.set("session", String(sessionId));
+      const qs = params.toString();
+      return request("GET", `/api/v1/athletes/${encodeURIComponent(id)}/analysis${qs ? "?" + qs : ""}`);
     },
     diagnose: (payload) => request("POST", "/api/v1/diagnose", payload),
     ingestSummary: (payload) => request("POST", "/api/v1/ingest/summary", payload),
-    ingestCsv: (csvText) => request("POST", "/api/v1/ingest/csv", { csv_text: csvText }),
+    ingestCsv: (csvText, deduplicate = false) => request("POST", "/api/v1/ingest/csv", { csv_text: csvText, deduplicate }),
     ingestWaveform: (payload) => request("POST", "/api/v1/ingest/waveform", payload),
+    deleteSession: (athleteId, sessionId) => request("POST", "/api/v1/sessions/delete", { athlete_id: athleteId, session_id: sessionId }),
     saveDecision: (payload) => request("POST", "/api/v1/prescription/decision", payload),
     syncPlan: (payload) => request("POST", "/api/v1/prescription/sync", payload),
     getOverrideAudit: () => request("GET", "/api/v1/audit/overrides"),

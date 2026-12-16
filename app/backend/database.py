@@ -503,3 +503,24 @@ class WorkbenchDB:
                 (athlete_id, session_id, synced_by, json.dumps(summary, ensure_ascii=False), now),
             )
             return {"sync_id": int(cur.lastrowid), "synced_at": now, "athlete_id": athlete_id}
+
+    def delete_session(self, athlete_id: str, session_id: int) -> bool:
+        """#15: Deletes a mis-entered or duplicate session; removes athlete if zero sessions remain."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute("DELETE FROM test_sessions WHERE id = ? AND athlete_id = ?", (int(session_id), athlete_id))
+            if cur.rowcount == 0:
+                return False
+            conn.execute("DELETE FROM override_feedback WHERE athlete_id = ? AND session_id = ?", (athlete_id, int(session_id)))
+            rem = conn.execute("SELECT COUNT(*) FROM test_sessions WHERE athlete_id = ?", (athlete_id,)).fetchone()[0]
+            if rem == 0:
+                conn.execute("DELETE FROM athletes WHERE id = ?", (athlete_id,))
+            return True
+
+    def attach_waveform_to_session(self, session_id: int, tier: str, payload: dict[str, Any], waveform: dict[str, Any]) -> None:
+        """#7B: Attaches/merges a Channel B raw dual-plate waveform into an existing session without losing barbell/IMTP metrics."""
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE test_sessions SET tier = ?, payload_json = ?, waveform_json = ? WHERE id = ?",
+                (tier, json.dumps(payload, ensure_ascii=False), json.dumps(waveform, ensure_ascii=False), int(session_id)),
+            )

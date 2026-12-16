@@ -49,7 +49,7 @@ from .metrics import _channels, parse_waveform_csv
 from .constants import ARCHETYPE_CATALOG, NORM_LIBRARIES, SUBTYPE_CATALOG
 from .database import WorkbenchDB
 from .prescription_engine import generate_prescription_diff
-from .report_exporter import generate_latex_report, generate_printable_html_report
+from .report_exporter import generate_latex_report, generate_printable_html_report, generate_squad_leaderboard_html
 from .waveform_engine import analyze_cmj_waveform, generate_synthetic_cmj_waveform
 
 
@@ -255,7 +255,12 @@ class WorkbenchService:
             "squad_confidence_ellipse": ellipse,
         }
 
-    def get_athlete_analysis(self, athlete_id: str, norm_override: str | None = None) -> dict[str, Any]:
+    def get_athlete_analysis(
+        self,
+        athlete_id: str,
+        norm_override: str | None = None,
+        session_id: int | str | None = None,
+    ) -> dict[str, Any]:
         ath = self.db.get_athlete(athlete_id)
         if not ath:
             raise KeyError(f"未找到运动员 ID: {athlete_id}")
@@ -263,14 +268,27 @@ class WorkbenchService:
         if not sessions:
             raise KeyError(f"运动员 {athlete_id} 尚无测试记录")
 
+        sessions_list = [
+            {"id": s["id"], "test_date": s["test_date"], "tier": s["tier"], "channel": s["channel"]}
+            for s in sessions
+        ]
+        sel_idx = len(sessions) - 1
+        if session_id not in (None, ""):
+            target_sid = int(session_id)
+            found_idx = next((i for i, s in enumerate(sessions) if s["id"] == target_sid), None)
+            if found_idx is None:
+                raise KeyError(f"未找到场次 ID: {session_id}")
+            sel_idx = found_idx
+
         team_mat = self._collect_team_healthy_matrix()
-        latest = sessions[-1]
-        hist_metrics = self._extract_history_metrics(sessions[:-1])
+        latest = sessions[sel_idx]
+        prior_sessions = sessions[:sel_idx]
+        hist_metrics = self._extract_history_metrics(prior_sessions)
         all_hist = hist_metrics + self._extract_history_metrics([latest])
 
         # Find last L1/L2 macro archetype in case latest is L3
         last_macro = None
-        for prev in reversed(sessions[:-1]):
+        for prev in reversed(prior_sessions):
             if prev["tier"] in ("L1", "L2"):
                 p_pay = dict(prev["payload"])
                 p_pay["sport_position"] = norm_override or ath["sport_position"]
@@ -291,7 +309,7 @@ class WorkbenchService:
         )
         decisions = self.db.get_coach_decisions(athlete_id, latest["id"])
         prescription = generate_prescription_diff(diag, coach_decisions=decisions)
-        waveforms = self._build_pb_and_current_waveforms(latest, sessions, diag)
+        waveforms = self._build_pb_and_current_waveforms(latest, sessions[:sel_idx + 1], diag)
 
         # 3-session trajectory in (IMTP_rel, CMJ_PF_BW) plane
         trajectory = [
@@ -306,6 +324,7 @@ class WorkbenchService:
         return {
             "athlete": ath, "skipped_sessions": skipped,
             "session_id": latest["id"],
+            "sessions_list": sessions_list,
             "test_date": latest["test_date"],
             "history": all_hist,
             "trajectory_3": trajectory,
@@ -415,7 +434,7 @@ class WorkbenchService:
             "alignment_log": align_log,
         }
 
-    def ingest_csv_batch(self, csv_text: str) -> dict[str, Any]:
+    def ingest_csv_batch(self, csv_text: str, *, deduplicate: bool = False) -> dict[str, Any]:
         """Channel A batch CSV import with row-by-row Dirty Data Gate enforcement."""
         cleaned = str(csv_text or "").lstrip("\ufeff")
         raw_lines = cleaned.splitlines()
@@ -456,6 +475,7 @@ class WorkbenchService:
 
         results = []
         imported = 0
+        skipped_duplicates = 0
         blocked = 0
         for row_idx, line_str in active_lines[1:]:
             cells = next(csv.reader([line_str], delimiter=delim), [])
@@ -468,10 +488,37 @@ class WorkbenchService:
             try:
                 if len(cells) != len(headers):
                     raise ValueError("列数和表头不一致，请检查逗号和空列。")
-                res = self.ingest_summary(clean_row)
+                if deduplicate and aid and self.db.get_athlete(aid):
+                    cand_norm, _ = normalize_vendor_payload({**clean_row, "athlete_id": aid})
+                    existing_sessions = self.db.get_sessions(aid, with_waveforms=False)
+                    dup_sid = None
+                    cmp_keys = [k for k, v in cand_norm.items() if k not in ("vendor",) and v is not None]
+                    for ex in existing_sessions:
+                        if ex["test_date"] != cand_norm["test_date"]:
+                            continue
+                        ex_norm, _ = normalize_vendor_payload(ex["payload"])
+                        if all(ex_norm.get(k) == cand_norm.get(k) for k in cmp_keys):
+                            dup_sid = ex["id"]
+                            break
+                    if dup_sid is not None:
+                        res = {
+                            "accepted": True,
+                            "deduplicated": True,
+                            "session_id": dup_sid,
+                            "athlete_id": aid,
+                            "tier": determine_fallback_tier(cand_norm),
+                            "dirty_data_gate": {"passed": True, "errors": []},
+                            "alignment_log": ["与已有同日完全相同记录幂等合并，未重复入库"],
+                        }
+                    else:
+                        res = self.ingest_summary(clean_row)
+                else:
+                    res = self.ingest_summary(clean_row)
             except (ValueError, TypeError, OverflowError) as exc:
                 res = {"accepted": False, "dirty_data_gate": {"errors": [{"message": str(exc)}]}}
-            if res["accepted"]:
+            if res.get("deduplicated"):
+                skipped_duplicates += 1
+            elif res["accepted"]:
                 imported += 1
             else:
                 blocked += 1
@@ -489,6 +536,7 @@ class WorkbenchService:
         return {
             "total_rows": len(results),
             "imported": imported,
+            "skipped_duplicates": skipped_duplicates,
             "blocked": blocked,
             "rows": results,
         }
@@ -606,10 +654,22 @@ class WorkbenchService:
                 elif not diag["dirty_data_gate"]["passed"]:
                     save_skipped_reason = "；".join(e["message"] for e in diag["dirty_data_gate"]["errors"])
                 else:
-                    saved_session_id = self.db.add_session(
-                        athlete_id=athlete_id, test_date=payload["test_date"], channel="B",
-                        tier=diag["tier"]["tier"], payload=payload, waveform=wf_analysis,
-                    )
+                    merge_latest = str(body.get("merge_latest", "")).lower() in ("true", "1", "yes")
+                    if merge_latest and histories:
+                        target_s = histories[-1]
+                        merged_payload = {**target_s["payload"], **payload}
+                        merged_diag = run_full_diagnosis(merged_payload, self._extract_history_metrics(histories[:-1]), waveform_data=wf_analysis)
+                        if merged_diag["dirty_data_gate"]["passed"]:
+                            self.db.attach_waveform_to_session(target_s["id"], merged_diag["tier"]["tier"], merged_payload, wf_analysis)
+                            saved_session_id = target_s["id"]
+                            decision = merged_diag["standards"]
+                        else:
+                            save_skipped_reason = "；".join(e["message"] for e in merged_diag["dirty_data_gate"]["errors"])
+                    else:
+                        saved_session_id = self.db.add_session(
+                            athlete_id=athlete_id, test_date=payload["test_date"], channel="B",
+                            tier=diag["tier"]["tier"], payload=payload, waveform=wf_analysis,
+                        )
 
         return {
             "test_type": test_type,
@@ -732,7 +792,8 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                     parts = path.strip("/").split("/")
                     athlete_id = unquote(parts[3])
                     norm_ov = qs.get("norm", [None])[0]
-                    return self._send_json(service.get_athlete_analysis(athlete_id, norm_override=norm_ov))
+                    sid_ov = qs.get("session_id", [None])[0]
+                    return self._send_json(service.get_athlete_analysis(athlete_id, norm_override=norm_ov, session_id=sid_ov))
 
                 if path == "/api/v1/audit/overrides":
                     return self._send_json({"items": service.db.list_override_audit(40)})
@@ -768,8 +829,13 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                         res["athlete"], res["diagnosis"], res["prescription"],
                         (res["waveforms"]["current"] or {}).get("multifractal"), brief=res["coach_brief"],
                         tier=qs.get("tier", ["regular"])[0], focus=qs.get("focus", [""])[0],
+                        waveform=res["waveforms"]["current"],
                     )
                     return self._send_bytes(doc.encode("utf-8"), "text/html; charset=utf-8")
+
+                if path == "/api/v1/export/squad_html":
+                    sq_doc = generate_squad_leaderboard_html(service.get_squad_overview(), tier=qs.get("tier", ["regular"])[0])
+                    return self._send_bytes(sq_doc.encode("utf-8"), "text/html; charset=utf-8")
 
                 # Static frontend assets
                 rel = "index.html" if path in ("/", "") else path.lstrip("/")
@@ -812,7 +878,19 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
 
                 if path == "/api/v1/ingest/csv":
                     csv_text = body.get("csv_text", "")
-                    return self._send_json(service.ingest_csv_batch(csv_text))
+                    dedup = str(body.get("deduplicate", "")).lower() in ("true", "1", "yes")
+                    return self._send_json(service.ingest_csv_batch(csv_text, deduplicate=dedup))
+
+                if path == "/api/v1/sessions/delete":
+                    aid = str(body.get("athlete_id") or "").strip()
+                    sid = body.get("session_id")
+                    if not aid or sid is None:
+                        raise ValueError("请指定要删除的运动员编号和场次编号。")
+                    ok = service.db.delete_session(aid, int(sid))
+                    if not ok:
+                        return self._send_json({"error": "未找到该场次记录。"}, status=404)
+                    rem = len(service.db.get_sessions(aid, with_waveforms=False))
+                    return self._send_json({"deleted": True, "athlete_id": aid, "session_id": int(sid), "remaining_sessions": rem})
 
                 if path == "/api/v1/ingest/waveform":
                     return self._send_json(service.ingest_waveform(body))

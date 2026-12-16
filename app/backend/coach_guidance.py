@@ -269,8 +269,10 @@ def guide(diag, mods, ranked, choices):
         plan = choice["plan"]
         plan["retest_goal"] = " ".join(retest)
         plan["coach_quote"] = action
-        if red or caution or missing:
+        if red or cid == "partial":
             plan.update(days=[], focus_title="复测前先核对 · " + choice["title"])
+        elif caution:
+            plan["focus_title"] = "复测确认状态后执行 · " + plan["focus_title"]
     if red:
         if monitor["flag"] == "RED":
             title = "起跳表现明显回落，先复核今天的状态"

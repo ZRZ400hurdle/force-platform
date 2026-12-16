@@ -223,7 +223,7 @@ def generate_printable_html_report(
     diagnosis: dict[str, Any],
     prescription: dict[str, Any],
     mf_data: dict[str, Any] | None = None,
-    *, brief=None, tier="regular", focus="",
+    *, brief=None, tier="regular", focus="", waveform: dict[str, Any] | None = None,
 ) -> str:
     """Generates a self-contained print/PDF-ready bilingual clinical HTML report."""
     esc = lambda v: html.escape(str("-" if v is None else v))
@@ -295,6 +295,7 @@ def generate_printable_html_report(
 </div>
 
 <section class="coach">{''.join('<p>' + esc(line) + '</p>' for line in coach_lines(diagnosis, prescription, brief, tier, focus))}</section>
+{_render_report_svg_panel(diagnosis, waveform=waveform)}
 <h2>数据标准与当日调整</h2>
 <ul>{''.join('<li>' + esc(line) + '</li>' for line in standard_lines(diagnosis))}</ul>
 <h2>1. 顶层双门控与主耦合画像 (Top-Level Dual Gates &amp; Archetype)</h2>
@@ -339,3 +340,117 @@ def generate_printable_html_report(
 </body>
 </html>
 """
+
+
+def _render_report_svg_panel(diagnosis: dict[str, Any], waveform: dict[str, Any] | None = None) -> str:
+    """#16: Builds zero-JS self-contained vector <svg> visual panels for the printable clinical HTML/PDF report."""
+    tb = diagnosis.get("standards", {}).get("tier_benchmarks", [])
+    measured = [r for r in tb if r.get("value") is not None][:6]
+    bars_svg = ""
+    if measured:
+        rows_y = []
+        for idx, r in enumerate(measured):
+            y = 26 + idx * 28
+            grade = r.get("grade", "")
+            color = "#0f766e" if grade == "elite" else ("#1d4ed8" if grade == "regular" else ("#b91c1c" if grade == "severe" else "#d97706"))
+            pct = 90 if grade == "elite" else (64 if grade == "regular" else (28 if grade == "severe" else 42))
+            w_bar = round(170 * pct / 100.0, 1)
+            lbl = html.escape(str(r.get("plain_label") or r.get("label"))[:11])
+            val_txt = html.escape(f"{r['value']:g} {r.get('unit','')} ({r.get('grade_label','')})".strip())
+            rows_y.append(
+                f'<text x="8" y="{y+11}" font-size="11" fill="#1e293b">{lbl}</text>'
+                f'<rect x="142" y="{y}" width="170" height="13" rx="4" fill="#e2e8f0"/>'
+                f'<rect x="142" y="{y}" width="{w_bar}" height="13" rx="4" fill="{color}"/>'
+                f'<line x1="{142 + 170*0.48:.1f}" y1="{y-2}" x2="{142 + 170*0.48:.1f}" y2="{y+15}" stroke="#475569" stroke-dasharray="2,2"/>'
+                f'<line x1="{142 + 170*0.78:.1f}" y1="{y-2}" x2="{142 + 170*0.78:.1f}" y2="{y+15}" stroke="#0f766e" stroke-dasharray="2,2"/>'
+                f'<text x="320" y="{y+11}" font-size="10.5" fill="{color}" font-weight="600">{val_txt}</text>'
+            )
+        h_left = 34 + len(measured) * 28
+        bars_svg = (
+            f'<svg viewBox="0 0 465 {h_left}" width="100%" style="max-width:465px;border:1px solid #cbd5e1;border-radius:6px;background:#ffffff;">'
+            f'<text x="8" y="16" font-size="11.5" font-weight="700" fill="#0f172a">关键实测指标双档定位（虚线：普通线 / 精英线）</text>'
+            f'{"".join(rows_y)}</svg>'
+        )
+
+    wf_svg = ""
+    series = (waveform or {}).get("series") or {}
+    t_ms = series.get("t_ms") or []
+    fz_l = series.get("fz_l_bw") or []
+    fz_r = series.get("fz_r_bw") or []
+    fz_tot = series.get("fz_bw") or []
+    if len(t_ms) >= 10 and len(fz_tot) == len(t_ms):
+        t0, t1 = float(t_ms[0]), max(float(t_ms[-1]), float(t_ms[0]) + 1.0)
+        ymax = max(max(fz_tot), 2.5) * 1.08
+        def _pts(arr):
+            pts = []
+            for tx, val in zip(t_ms, arr):
+                px = 34 + (float(tx) - t0) / (t1 - t0) * 405.0
+                py = 168 - (max(0.0, float(val)) / ymax) * 134.0
+                pts.append(f"{px:.1f},{py:.1f}")
+            return " ".join(pts)
+        y_bw = 168 - (1.0 / ymax) * 134.0
+        l_poly = f'<polyline fill="none" stroke="#0d9488" stroke-width="1.5" points="{_pts(fz_l)}"/>' if len(fz_l) == len(t_ms) else ""
+        r_poly = f'<polyline fill="none" stroke="#8b5cf6" stroke-width="1.5" points="{_pts(fz_r)}"/>' if len(fz_r) == len(t_ms) else ""
+        wf_svg = (
+            '<svg viewBox="0 0 455 194" width="100%" style="max-width:455px;border:1px solid #cbd5e1;border-radius:6px;background:#ffffff;">'
+            '<text x="10" y="16" font-size="11.5" font-weight="700" fill="#0f172a">实测双板垂直力-时间曲线 (BW) · 总力(蓝) / 左(青) / 右(紫)</text>'
+            f'<line x1="34" y1="{y_bw:.1f}" x2="439" y2="{y_bw:.1f}" stroke="#94a3b8" stroke-dasharray="3,3"/>'
+            f'<text x="6" y="{y_bw+3:.1f}" font-size="9.5" fill="#64748b">1BW</text>'
+            '<line x1="34" y1="168" x2="439" y2="168" stroke="#cbd5e1"/>'
+            f'{l_poly}{r_poly}'
+            f'<polyline fill="none" stroke="#1d4ed8" stroke-width="2.0" points="{_pts(fz_tot)}"/>'
+            f'<text x="34" y="184" font-size="9.5" fill="#64748b">{t0:.0f} ms</text>'
+            f'<text x="398" y="184" font-size="9.5" fill="#64748b">{t1:.0f} ms</text>'
+            '</svg>'
+        )
+    if not bars_svg and not wf_svg:
+        return ""
+    return f'<div style="display:flex;flex-wrap:wrap;gap:12px;margin:12px 0;align-items:flex-start;">{bars_svg}{wf_svg}</div>'
+
+
+def generate_squad_leaderboard_html(squad: dict[str, Any], tier: str = "regular") -> str:
+    """#15/#4: Generates a printable 1-page Team Leaderboard HTML table sorted by jump height / readiness."""
+    esc = lambda v: html.escape(str("—" if v is None else v))
+    tier_label = "精英高水平组" if tier == "elite" else "普通训练组"
+    roster = list(squad.get("roster") or [])
+    roster.sort(key=lambda r: (r["key_metrics"].get("rsi_mod") or -1, r["key_metrics"].get("bw_kg") or 0), reverse=True)
+    rows_html = []
+    for idx, r in enumerate(roster, start=1):
+        a = r["athlete"]
+        km = r["key_metrics"]
+        tinfo = (r.get("coach_tags") or {}).get(tier) or {}
+        light = r["readiness"]["light"]
+        l_txt = {"GREEN": "绿灯正常", "AMBER": "黄灯关注", "RED": "红灯复核"}.get(light, light)
+        l_cls = "pass" if light == "GREEN" else ("veto" if light == "RED" else "")
+        rows_html.append(
+            f"<tr><td>{idx}</td><td><b>{esc(a['name'])}</b> <small>{esc(a.get('jersey',''))}</small></td>"
+            f"<td>{esc(r['test_date'])}</td><td>{esc(km.get('bw_kg'))}</td>"
+            f"<td>{esc(round(km['rsi_mod'], 2) if km.get('rsi_mod') is not None else None)}</td>"
+            f"<td>{esc(round(km['dj30_rsi_ft'], 2) if km.get('dj30_rsi_ft') is not None else None)}</td>"
+            f"<td>{esc(round(km['imtp_rel'], 2) if km.get('imtp_rel') is not None and not km.get('imtp_is_proxy') else None)}</td>"
+            f"<td>{esc(km.get('ila_rsi_pct'))}%</td><td>{esc(km.get('tts_30_ms'))}</td>"
+            f"<td><span class='badge {l_cls}'>{esc(l_txt)}</span></td>"
+            f"<td><b>{esc(tinfo.get('badge', '—'))}</b></td></tr>"
+        )
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><title>全队力台测试横向排名总表</title>
+<style>
+  body {{ font-family:"Microsoft YaHei UI","PingFang SC",sans-serif; color:#0f172a; margin:22px auto; max-width:1060px; font-size:12.5px; }}
+  h1 {{ font-size:19px; margin:0 0 6px 0; border-bottom:2px solid #0f172a; padding-bottom:6px; }}
+  table {{ width:100%; border-collapse:collapse; margin-top:12px; }}
+  th, td {{ border:1px solid #cbd5e1; padding:6px 8px; text-align:left; }}
+  th {{ background:#0f3d68; color:#fff; }}
+  tr:nth-child(even) {{ background:#f8fafc; }}
+  .badge {{ padding:2px 7px; border-radius:4px; font-size:11px; border:1px solid #cbd5e1; }}
+  .pass {{ background:#ecfdf5; color:#0f766e; border-color:#a7f3d0; }}
+  .veto {{ background:#fef2f2; color:#b91c1c; border-color:#fecaca; }}
+  @media print {{ .no-print {{ display:none; }} body {{ margin:0; }} }}
+</style></head><body>
+<div class="no-print" style="margin-bottom:10px;"><button onclick="window.print()" style="padding:6px 14px;cursor:pointer;">打印全队总表 / 另存为 PDF</button></div>
+<h1>全队力台神经肌肉测试横向排名总表（参考档位：{esc(tier_label)}）</h1>
+<div style="color:#475569;font-size:12px;">在册人数：{len(roster)} 人 · 生成时间：{now_str} · 按起跳反应效率排序（空缺项不计零）</div>
+<table>
+  <thead><tr><th>序号</th><th>姓名 / 号码</th><th>最近测试</th><th>体重(kg)</th><th>起跳效率 mRSI</th><th>30cm反弹 RSI</th><th>实测上拉(BW)</th><th>单脚左右差</th><th>落地站稳(ms)</th><th>状态灯</th><th>本档训练重点</th></tr></thead>
+  <tbody>{''.join(rows_html) or '<tr><td colspan="11">暂无队员记录</td></tr>'}</tbody>
+</table></body></html>"""

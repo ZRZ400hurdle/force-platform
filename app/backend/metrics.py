@@ -203,6 +203,66 @@ def diff(left, right):
     return (left - right) * 100 / maximum if maximum > 0 and min(left, right) >= 0 else None
 
 
+def _auto_tare_flight_floor(fs: float, f: np.ndarray, l: np.ndarray | None, r: np.ndarray | None, min_flight_s: float):
+    """#8: Automatically detects and removes small hardware zero-offset drift (-35N..+65N) when flight exceeds 20N."""
+    min_len = max(10, int(round(min_flight_s * fs)))
+    if runs(f < 20.0, min_len):
+        return f, l, r, 0.0
+    win = max(12, int(round(0.10 * fs)))
+    if len(f) < win * 3:
+        return f, l, r, 0.0
+    stride = max(1, win // 4)
+    best_med = None
+    best_slice = None
+    peak_f = float(np.max(f))
+    for i in range(0, len(f) - win + 1, stride):
+        seg = f[i : i + win]
+        sd = float(np.std(seg))
+        med = float(np.median(seg))
+        if sd < 6.0 and -35.0 <= med <= 65.0 and abs(med) >= 6.0 and med < 0.35 * peak_f:
+            if best_med is None or med < best_med:
+                best_med = med
+                best_slice = slice(i, i + win)
+    if best_med is None or best_slice is None:
+        return f, l, r, 0.0
+    f_corr = f - best_med
+    l_corr, r_corr = l, r
+    if l is not None and r is not None:
+        l_off = float(np.median(l[best_slice]))
+        r_off = best_med - l_off
+        l_corr = l - l_off
+        r_corr = r - r_off
+    if not runs(f_corr < 20.0, min_len):
+        return f, l, r, 0.0
+    return f_corr, l_corr, r_corr, round(best_med, 2)
+
+
+def _find_quietest_window(f: np.ndarray, fs: float, limit_idx: int) -> tuple[int, int]:
+    """#9: Finds the most stable 300ms standing window prior to movement when initial samples have foot-adjustment sway."""
+    default_end = min(int(round(0.30 * fs)), max(20, len(f) // 4))
+    first_seg = f[:default_end]
+    if len(first_seg) >= 10 and float(np.std(first_seg)) <= 12.0 and float(np.median(first_seg)) >= 150.0:
+        return 0, default_end
+    win = min(int(round(0.30 * fs)), max(25, limit_idx // 3))
+    if limit_idx <= win + 5:
+        return 0, default_end
+    stride = max(1, int(round(0.01 * fs)))
+    best_sd = float("inf")
+    best_s = 0
+    for s in range(0, limit_idx - win + 1, stride):
+        seg = f[s : s + win]
+        med = float(np.median(seg))
+        if med < 150.0:
+            continue
+        sd = float(np.std(seg))
+        if sd < best_sd:
+            best_sd = sd
+            best_s = s
+    if best_sd < float("inf"):
+        return best_s, best_s + win
+    return 0, default_end
+
+
 class Trial:
     def __init__(self, source):
         if not isinstance(source, dict):
@@ -212,9 +272,19 @@ class Trial:
         self.slot = normalize_slot(raw_slot or "DL-CMJ")
         if self.slot not in SLOTS:
             raise ValueError("未知测试槽位。")
+        self.metrics, self.alerts, self.notes = {}, [], []
+        if self.slot in (*JUMPS, "DJ", "10-HOP"):
+            min_fl = 0.12 if self.slot in JUMPS else 0.06
+            self.f, self.l, self.r, tare_off = _auto_tare_flight_floor(self.fs, self.f, self.l, self.r, min_fl)
+            if abs(tare_off) >= 6.0:
+                self.notes.append(f"检测到传感器空载零偏约 {tare_off:+.1f} N，已自动归零校正。")
         self.n = len(self.f)
-        self.quiet = min(self.at(300), self.n // 4)
-        self.rest = float(np.median(self.f[:self.quiet]))
+        # Preliminary flight search limit for quiet-window calibration
+        prelim_flights = runs(self.f < 20, self.fs * 0.12) if self.slot in JUMPS else []
+        search_lim = prelim_flights[0][0] if prelim_flights else max(self.at(350), self.n // 2)
+        self.q_start, self.q_end = _find_quietest_window(self.f, self.fs, search_lim)
+        self.quiet = max(10, self.q_end - self.q_start)
+        self.rest = float(np.median(self.f[self.q_start:self.q_end]))
         kg = source.get("massKg", source.get("bw_kg", source.get("mass_kg", csv_meta.get("massKg"))))
         if kg == "":
             kg = None
@@ -222,12 +292,24 @@ class Trial:
             raise ValueError("请核对体重，单位为公斤。")
         tail = self.f[-min(self.at(400), self.n//4):]
         self.mass = float(kg) if kg is not None else None
-        self.bw = float(kg)*G if kg is not None else (
-            float(np.median(tail)) if self.slot in ("DJ","10-HOP","LANDING") else self.rest)
-        if kg is None and (not 98 <= self.bw <= 3925 or
-                            (self.slot in ("DJ","10-HOP","LANDING") and np.std(tail) > .06*self.bw)):
+        if kg is not None:
+            self.bw = float(kg) * G
+        elif self.slot in ("DJ", "10-HOP", "LANDING"):
+            self.bw = float(np.median(tail))
+        elif self.slot == "IMTP":
+            # #11: Detect bar pre-tension by checking if post-pull relaxed tail standing is significantly lower & steady
+            tail_med = float(np.median(tail))
+            tail_sd = float(np.std(tail))
+            if 200.0 <= tail_med <= 3925.0 and tail_sd <= 15.0 and self.rest > tail_med * 1.06:
+                self.bw = tail_med
+                self.notes.append("检测到等长拉发力前存在预拉紧载荷，已自动采用松手静站段校准真实体重。")
+            else:
+                self.bw = self.rest
+        else:
+            self.bw = self.rest
+        if kg is None and (not 98 <= (self.bw or 0) <= 3925 or
+                            (self.slot in ("DJ","10-HOP","LANDING") and np.std(tail) > .06*(self.bw or 1))):
             self.bw = None
-        self.metrics, self.alerts, self.notes = {}, [], []
         self.events = []
         self._mark(source.get("markers") or {})
         raw_drop = source.get("dropCm", source.get("drop_cm", csv_meta.get("dropCm")))
@@ -255,14 +337,17 @@ class Trial:
             points[key] = i
             return i
         if self.slot in JUMPS:
-            flights = [(a,b) for a,b in runs(f < 20, fs*.12) if a > self.quiet and b < n]
+            flights = [(a,b) for a,b in runs(f < 20, fs*.12) if a > self.q_start + self.quiet // 2 and b < n]
             off, land = max(flights, key=lambda x:x[1]-x[0], default=(int(.5*n),int(.8*n)))
             if not flights:
                 self.notes.append("未自动识别腾空段，请核对离地和落地标记。")
             off = use("takeoffMs",off)
             land = use("landingMs",land)
-            moving = runs(np.abs(f[:off]-self.rest) > max(15,5*np.std(f[:self.quiet])), .012*fs)
-            start = use("startMs",max(1,moving[0][0]-1) if moving else off//3)
+            q_seg = f[self.q_start:self.q_end]
+            onset_base = self.q_start if self.q_start == 0 else (self.q_start + self.quiet // 2)
+            thresh = max(15.0, 5.0 * float(np.std(q_seg)))
+            moving = runs(np.abs(f[onset_base:off] - self.rest) > thresh, .012 * fs)
+            start = use("startMs", max(1, onset_base + moving[0][0] - 1) if moving else max(1, off // 3))
             if off-start < 4:
                 raise ValueError("动作起点须早于离地。")
             if self.slot != "SJ":
@@ -336,14 +421,15 @@ class Trial:
         if self.l is None or self.slot.startswith("SL-") or b-a < 2:
             return
         def impulse(side):
-            baseline = np.median(side[:self.quiet]) if net else 0
+            baseline = np.median(side[self.q_start:self.q_end]) if net else 0
             return float(trapezoid(side[a:b+1]-baseline, dx=1/self.fs))
         self.metrics[key] = diff(impulse(self.l),impulse(self.r))
         if self.metrics[key] is None:
             self.notes.append("分侧净冲量方向异常，请复核力板归零和动作分段。")
         left, right = self.l[a:b],self.r[a:b]
-        if self.bw and len(left)>self.at(35):
-            active = (left+right) > .6*self.bw
+        ref_bw = self.bw or (float(np.percentile(left + right, 75)) * 0.55 if len(left) else 0.0)
+        if ref_bw > 120.0 and len(left)>self.at(35):
+            active = (left+right) > .6*ref_bw
             separated = active & (abs(left-right) > .15*np.maximum(left,right))
             zones = runs(separated, .03*self.fs)
             smooth = max(1,self.at(12))
@@ -352,7 +438,7 @@ class Trial:
             if zones:
                 lo,hi = max(zones,key=lambda z:z[1]-z[0])
                 self.tag("split","两侧用力分开，注意单腿硬扛",a+lo,a+hi)
-            elif abs(lp-rp)>self.at(25) and min(np.ptp(left),np.ptp(right))>.3*self.bw:
+            elif abs(lp-rp)>self.at(25) and min(np.ptp(left),np.ptp(right))>.3*ref_bw:
                 self.tag("lag","两脚发力高峰不同步",a+min(lp,rp),a+max(lp,rp))
 
     def impact(self, a, b):
@@ -411,6 +497,27 @@ class Trial:
             if min(smooth[i],smooth[j])-np.min(smooth[i:j]) >= .25*self.bw:
                 self.tag("double","起跳发力脱节，中途有泄力",push+i,push+j)
                 break
+        # #10: Cross-check flight-time height against impulse-momentum height to catch knee-tuck landing inflation
+        mass_kg = self.bw / G
+        net_imp = float(trapezoid(self.f[start:off+1] - self.bw, dx=1/fs))
+        v_to = net_imp / mass_kg if mass_kg > 0 else 0.0
+        h_imp_cm = (v_to * v_to / (2.0 * G)) * 100.0 if v_to > 0 else 0.0
+        if h_imp_cm > 3.0:
+            m["impulseHeightCm"] = round(h_imp_cm, 2)
+            if m["heightCm"] - h_imp_cm > 4.5:
+                self.tag("tuck", "疑似空中屈膝收腿，腾空跳高虚高", off, land)
+                self.notes.append(f"腾空法跳高 {m['heightCm']:.1f} cm 明显高于冲量法推算 {h_imp_cm:.1f} cm，请核对落地是否屈膝收腿延迟触地。")
+        # #14: Dual-plate single-leg jump opposite-plate touchdown detection
+        if self.slot in ("SL-CMJ-L", "SL-CMJ-R") and self.l is not None and self.r is not None:
+            stance = self.l if self.slot == "SL-CMJ-L" else self.r
+            free = self.r if self.slot == "SL-CMJ-L" else self.l
+            if float(np.median(stance[self.q_start:self.q_end])) > 180.0 and float(np.median(free[self.q_start:self.q_end])) < 40.0:
+                touch_thresh = max(45.0, 0.08 * self.bw)
+                touches = runs(free[start : p["endMs"] + 1] > touch_thresh, max(3, int(0.015 * fs)))
+                if touches:
+                    ta, tb = max(touches, key=lambda z: z[1] - z[0])
+                    self.tag("touch", "悬空脚触碰另一块力台借力", start + ta, start + tb)
+                    self.notes.append("检测到悬空侧脚触碰另一块力台分担受力，本次单脚落地站稳读数仅供参考，建议重测。")
         self.landing(land,p["endMs"])
 
     def rebound(self):
@@ -442,6 +549,21 @@ class Trial:
         for key in items[0]:
             values = [x[key] for x in items if x.get(key) is not None]
             self.metrics[key] = (max(values,key=abs) if key=="contactAsymPct" else float(np.mean(values))) if values else None
+        if not self.bw:
+            self.notes.append("未检测到静立体重段，建议填入体重以解锁落地硬砸冲击倍数与下肢刚度评估。")
+        # #13: Detect late-stage stiffness / RSI collapse across consecutive hops
+        if self.slot == "10-HOP" and len(items) >= 6:
+            early_slice = items[1:4] if len(items) >= 7 else items[:3]
+            late_slice = items[-3:]
+            early_rsi = float(np.mean([x["rsi"] for x in early_slice]))
+            late_rsi = float(np.mean([x["rsi"] for x in late_slice]))
+            if early_rsi > 0:
+                decay_pct = (early_rsi - late_rsi) / early_rsi * 100.0
+                self.metrics["rsiDecayPct"] = round(decay_pct, 1)
+                if decay_pct >= 20.0:
+                    a_fade = self.p[self.events[-3][0]]
+                    b_fade = self.p[self.events[-1][2]]
+                    self.tag("fade", "后半程触地变慢、连续反弹掉劲", a_fade, b_fade)
         self.metrics.update(jumps=items,count=len(items))
         if self.slot=="10-HOP" and len(items)<10:
             self.notes.append(f"只检出 {len(items)} 次完整反弹，按已测次数汇总，请核对。")

@@ -10,7 +10,7 @@
 </head>
 <body>
 <header>
-  <nav><div class="brand"><img src="/coach.ico" alt="" width="34" height="34">力台工作台 <small id="env"></small></div>
+  <nav><div class="brand"><img src="/coach.ico" alt="" width="34" height="34"><span id="brandName">力台工作台</span> <small id="env"></small></div>
     <div id="gateway" role="status"><i></i><span>确定性生物力学实时引擎 · <b id="connection">连接中</b></span></div>
   </nav>
 </header>
@@ -29,9 +29,18 @@
   <div class="workspace">
     <div class="left">
       <section class="card session">
-        <div class="row"><h2>本次测试</h2><span id="identity"></span><span class="badge" id="mode"></span></div>
+        <div class="row">
+          <h2>本次测试</h2><span id="identity"></span>
+          <select id="repMode" aria-label="多次试跳取值方式" title="同一动作导入 2–3 次试跳时的联合诊断取值口径">
+            <option value="best">代表值：最佳试跳</option>
+            <option value="mean">代表值：多次均值</option>
+            <option value="active">代表值：当前试跳</option>
+          </select>
+          <span class="badge" id="mode"></span>
+        </div>
         <div id="slots" aria-label="测试槽位"></div>
-        <div class="foot"><span>点空位添加，点已测项目切换曲线</span><button id="remove" class="link">移除当前曲线</button></div>
+        <div id="trialBar" class="trial-bar" hidden aria-label="同动作多次试跳切换"></div>
+        <div class="foot"><span>点空位添加，已测项可追加最多 3 次试跳对比</span><button id="remove" class="link">移除当前曲线</button></div>
       </section>
       <section class="card chart">
         <div class="row"><h2 id="chartName">力与时间</h2><span id="duration"></span>
@@ -65,6 +74,10 @@
           <div class="row issues"><h2>动作观察</h2><small>点标签定位曲线</small></div>
           <div id="issues"></div>
           <div class="advice"><b>训练方向</b><p id="tip">导入曲线后实时生成调整建议。</p></div>
+          <div class="report-actions">
+            <button type="button" id="saveCard" class="primary" disabled>保存诊断长图</button>
+            <button type="button" id="printCard" disabled>打印 / 存为 PDF</button>
+          </div>
           <details id="details"><summary>查看底层数据</summary><div id="metrics"></div></details>
           <small>训练筛查仅提示需要复核的表现，不能用于确诊伤病。</small>
         </div>
@@ -80,6 +93,10 @@
     </div>
     <div id="dataFields">
       <label>测试动作<select id="type"></select></label>
+      <div id="slotAction" class="slot-action" hidden>
+        <label><input type="radio" name="trialAct" value="append" checked> 追加为新一次试跳（最多 3 次）</label>
+        <label><input type="radio" name="trialAct" value="replace"> 替换当前选中的试跳</label>
+      </div>
       <div class="pair">
         <label>采样率（Hz）<input type="number" id="fs" min="100" max="5000" value="1000" required></label>
         <label>体重（公斤）<input type="number" id="mass" min="10" max="400" step="any" placeholder="静站段可自动识别"></label>

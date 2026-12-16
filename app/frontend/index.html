@@ -44,6 +44,7 @@
       </select>
         <button type="button" class="btn btn-dark" id="btn-offline" title="将当前队员或全队的测试结果保存为独立网页">导出离线网页</button>
       <button type="button" class="btn btn-dark" id="btn-open-ingest">录入测试</button>
+      <button type="button" class="btn btn-dark" id="btn-export-squad" title="打开全队横向排名与短板汇总打印表">全队排名表</button>
       <button type="button" class="btn btn-dark" id="btn-export-html">专业报告 (PDF)</button>
       <button type="button" class="btn btn-dark" id="btn-export-latex">导出 LaTeX</button>
       <button type="button" class="btn btn-dark" id="btn-theme-toggle" title="切换颜色模式">深色模式</button>
@@ -89,6 +90,8 @@
               <div id="coach-meta"></div>
             </div>
             <div class="coach-tools">
+              <select id="coach-session-select" class="topbar-select" title="切换该队员的历史测试场次" aria-label="切换历史测试场次" hidden></select>
+              <button type="button" class="btn" id="btn-delete-session" title="删除当前误录的测试场次" hidden>删除本场</button>
               <button type="button" class="btn" id="btn-coach-retest">录入复测</button>
               <button type="button" class="btn" id="btn-sibling">查看数据图表 →</button>
               <button type="button" class="btn" id="btn-coach-to-lab">专业依据</button>
@@ -653,6 +656,7 @@
               <button type="button" class="btn btn-sm" id="btn-wf-demo-elite">加载演示：健康精英同步波形</button>
               <button type="button" class="btn btn-sm btn-danger" id="btn-wf-demo-sjcheat">加载演示：SJ 预蹲作弊波形拦截</button>
                 <label class="panel-subtitle"><input id="wf-save" type="checkbox"> 将有效 CSV 保存为当前运动员的新场次</label>
+                <label class="panel-subtitle" title="将本次 1000Hz 波形合并到该运动员最新场次，保留已录入的深蹲/高翻/等长拉等重训数据"><input id="wf-merge" type="checkbox"> 合并至最新场次（保留深蹲/等长拉）</label>
               <label class="btn btn-sm" style="margin:0;">
                 上传 1000Hz CSV
                 <input type="file" id="wf-csv-input" accept=".csv,.txt" style="display:none;">
@@ -796,7 +800,8 @@
           </select>
         </div>
 
-          <div class="field"><label>体重（公斤，必填）</label><input name="bw_kg" type="number" step="any" placeholder="79.0" required></div>
+          <div class="field"><label>体重（公斤，20–180）</label><input name="bw_kg" type="number" min="20" max="180" step="any" placeholder="79.0" required></div>
+          <div class="field"><label>性别常模</label><select name="sex"><option value="male">男子常模（默认）</option><option value="female">女子常模</option></select></div>
         </div>
         <h3>下蹲后起跳（CMJ）</h3>
         <div id="quick-fields" class="form-grid"></div>
@@ -860,6 +865,7 @@
     <div id="form-csv-ingest" class="hidden">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
         <span class="panel-subtitle">选择文件或粘贴表格内容，提交后可查看每行的导入结果。</span>
+        <label class="panel-subtitle" style="cursor:pointer; display:inline-flex; align-items:center; gap:4px;"><input type="checkbox" id="batch-csv-dedup" checked> 自动跳过同日重复记录</label>
         <label class="btn btn-sm" style="margin:0;">
           选择 CSV 文件
           <input type="file" id="batch-csv-file" accept=".csv,.txt" style="display:none;">

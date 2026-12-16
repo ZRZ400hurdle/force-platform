@@ -12,7 +12,7 @@ METRICS = {"heightCm":("跳高","cm"),"flightMs":("腾空时间","ms"),"peakBW":
            "ttsMs":("落地站稳时间","ms"),"landingPeakBW":("落地峰值力","倍体重"),
            "rsiMod":("修正反应力量指数","m/s"),"rsi":("反应力量指数（腾空/触地）",""),
            "rsiHeight":("反弹高度/触地","m/s"),"gctMs":("触地时间","ms"),
-           "count":("有效反弹","次"),"at250Pct":("前 250 毫秒力量兑现","%"),"peakN":("峰值力","N")}
+           "count":("有效反弹","次"),"rsiDecayPct":("后程反弹衰减","%"),"impulseHeightCm":("冲量推算跳高","cm"),"at250Pct":("前 250 毫秒力量兑现","%"),"peakN":("峰值力","N")}
 
 
 def report(trials):
@@ -126,12 +126,27 @@ def report(trials):
         elif is_cmj:
             if eur is None:
                 grade(1,0 if weak else 2 if m["rsiMod"]>=.69 else 1)
-            finding(22,"CMJ","起跳偏慢或跳高不足，先复核发力节奏" if weak else "起跳效率尚可，单次跳不能区分力量和借力",
-                    chain,"用同样的叉腰姿势补测静蹲跳和单腿跳，再调整训练重点。")
+            slow_squat = m["takeoffMs"] > 820
+            fast_snap = m["takeoffMs"] <= 720 and not weak
+            cmj_head = (
+                "起跳偏慢或跳高不足，先复核下蹲转换节奏" if weak else
+                "跳高够用但下蹲蓄能偏慢，偏向深蹲慢发力节奏" if slow_squat else
+                "起跳干脆连贯，可补测静蹲跳细分力量与弹性比例" if fast_snap else
+                "起跳效率尚可，单次跳不能区分力量和借力"
+            )
+            finding(22,"CMJ",cmj_head,
+                    chain,"用同样的叉腰姿势补测静蹲跳和左右单腿跳，再精确锁定力量或借力重点。")
         else:
-            grade(2,1 if weak or gct>250 else 2)
-            finding(38,"REBOUND","反弹偏弱，需对照跳高和触地节奏" if weak else "反弹表现尚可，继续保持落地控制",
-                    chain,"先稳定每次落地和反弹的节奏，再比较相同条件的测试。")
+            decay = m.get("rsiDecayPct")
+            if slot == "10-HOP" and decay is not None and decay >= 20.0:
+                grade(2, 0 if decay >= 32.0 else 1)
+                finding(72, "B_FADE", "前段反弹够快，后半程明显掉劲变黏",
+                        chain + [f"后程衰减 {decay:.0f}%"],
+                        "将连续弹跳拆成每组 4–6 次的短簇组练习，触地变慢前即停组休息，提升连续回弹耐力。")
+            else:
+                grade(2,1 if weak or gct>250 else 2)
+                finding(38,"REBOUND","反弹偏弱，需对照跳高和触地节奏" if weak else "反弹表现尚可，继续保持落地控制",
+                        chain,"先稳定每次落地和反弹的节奏，再比较相同条件的测试。")
 
     if pull:
         peak, early = pull["peakBW"], pull["at250Pct"]
@@ -176,8 +191,8 @@ def report(trials):
                 [f"站稳用时 {tts:.0f} 毫秒" if tts is not None else "缺少稳定段"],
                 "增加落地缓冲与平衡控制，复核站稳过程。")
     for alert in alerts:
-        if alert["code"] in ("impact","flat","double","lag","split"):
-            safety = alert["code"] in ("impact","lag","split")
+        if alert["code"] in ("impact","flat","double","lag","split","touch","tuck","fade"):
+            safety = alert["code"] in ("impact","lag","split","touch")
             if safety:
                 grade(3,1)
                 risks.append(dict(level="yellow",slot=alert["slot"],label=alert["label"]+"，复核膝踝承重。"))
@@ -225,4 +240,24 @@ def diagnose(body):
     trials = [Trial(r) for r in records]
     if len({t.slot for t in trials})!=len(trials):
         raise ValueError("每个测试槽只能关联一条记录。")
+    # #11 & #12: Inherit verified standing body mass across slots in the same multi-slot session
+    ref_kg = next((t.mass for t in trials if t.mass is not None), None)
+    if ref_kg is None:
+        ref_bw = next((t.bw for t in trials if t.slot in ("DL-CMJ", "SJ") and t.bw is not None), None)
+        if ref_bw is not None:
+            ref_kg = round(ref_bw / 9.80665, 3)
+    if ref_kg is not None and len(trials) > 1:
+        rebuilt = []
+        for r, t in zip(records, trials):
+            has_explicit_mass = any(r.get(k) not in (None, "") for k in ("massKg", "bw_kg", "mass_kg"))
+            needs_mass = (not has_explicit_mass) and (
+                t.bw is None or (t.slot == "IMTP" and t.bw > ref_kg * 9.80665 * 1.06)
+            )
+            if needs_mass:
+                t_new = Trial({**r, "massKg": ref_kg})
+                t_new.notes.append(f"已自动沿用本场次校准体重 {ref_kg:.1f} kg 计算冲击与相对力量。")
+                rebuilt.append(t_new)
+            else:
+                rebuilt.append(t)
+        trials = rebuilt
     return report([t.measure() for t in trials])

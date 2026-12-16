@@ -376,8 +376,11 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
     )
     if not isinstance(raw_pos or "general", str):
         raise ValueError("专项位置应为文本。")
+    raw_sex = str(raw.get("sex") or raw.get("gender") or "male").strip().lower()
+    sex = "female" if raw_sex in ("female", "f", "女", "女子", "女生") else "male"
     normalized = {
         "vendor": vendor,
+        "sex": sex,
         **extra,
         "test_date": test_date.isoformat(),
         "sport_position": (raw_pos or "general").strip() or "general",
@@ -451,11 +454,17 @@ def validate_dirty_data(norm: dict[str, Any]) -> dict[str, Any]:
     bw_n = norm["bw_n"]
 
     errors.extend(standards.validate(norm))
-    if bw_kg < 35.0 or bw_kg > 165.0:
+    if bw_kg < 20.0 or bw_kg > 180.0:
         errors.append({
             "code": "GATE_BW_RANGE",
             "field": "bw_kg",
-            "message": f"体重 {bw_kg:.1f}kg 超出竞技人群生理区间 [35, 165]kg，请核查力台归零标定。",
+            "message": f"体重 {bw_kg:.1f}kg 超出有效测量区间 [20, 180]kg，请核查力台归零标定。",
+        })
+    elif bw_kg < 35.0 or bw_kg > 165.0:
+        warnings.append({
+            "code": "WARN_BW_EXTREME",
+            "field": "bw_kg",
+            "message": f"体重 {bw_kg:.1f}kg 处于青少年或大级别运动员区间，请结合年龄段解读常模。",
         })
 
     # Rule 1: SJ height > CMJ height + 1.5 cm tolerance -> Pre-dip cheat
@@ -664,7 +673,7 @@ def derive_metrics(norm, tier_info, alignment_log):
     ssi = (sj_h_cm / (sq_rel * 20.0)) if (sj_h_cm is not None and sq_rel and sq_rel > 0) else None
 
     # --- Derived Group 4: Slow SSC (EUR, RSI_mod) ---
-    eur = (norm["cmj_h_m"] / norm["sj_h_m"]) if (norm["cmj_protocol"] != "single" and norm["cmj_h_m"] and norm["sj_h_m"] and norm["sj_h_m"] > 0) else None
+    eur = (norm["cmj_h_m"] / norm["sj_h_m"]) if (norm["cmj_protocol"] not in ("single", "arms") and norm["cmj_h_m"] and norm["sj_h_m"] and norm["sj_h_m"] > 0) else None
     cmj_ttt_s = norm["cmj_ttt_s"]
     rsi_mod = standards.mrsi(norm)
 

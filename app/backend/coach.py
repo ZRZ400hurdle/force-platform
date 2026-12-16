@@ -97,19 +97,33 @@ CONVERSION_JUMP_CM = 60.0
 CONVERSION_POOR_CM = 47.0
 
 
-def conversion_check(sq_rel: float | None, cmj_h: float | None, sj_h: float | None = None) -> dict[str, Any] | None:
-    if sq_rel is None or cmj_h is None or sq_rel < STRONG_SQUAT_BW or cmj_h >= CONVERSION_JUMP_CM:
+def conversion_check(
+    sq_rel: float | None,
+    cmj_h: float | None,
+    sj_h: float | None = None,
+    *,
+    height_method: str = "unspecified",
+    sex: str = "male",
+) -> dict[str, Any] | None:
+    is_female = sex == "female"
+    req_sq = 1.60 if is_female else STRONG_SQUAT_BW
+    # #6: Impulse-momentum jump height is systematically ~12-14% lower than flight-time height
+    base_target = 52.0 if height_method == "impulse" else CONVERSION_JUMP_CM
+    base_poor = 42.0 if height_method == "impulse" else CONVERSION_POOR_CM
+    target_cm = round(base_target * (0.78 if is_female else 1.0), 1)
+    poor_cm = round(base_poor * (0.78 if is_female else 1.0), 1)
+    if sq_rel is None or cmj_h is None or sq_rel < req_sq or cmj_h >= target_cm:
         return None
-    poor = cmj_h < CONVERSION_POOR_CM
-    gap = round(CONVERSION_JUMP_CM - cmj_h, 1)
-    penalty = (70.0 + min(20.0, (CONVERSION_POOR_CM - cmj_h) * 1.5)) if poor else (40.0 + min(28.0, gap * 1.6))
+    poor = cmj_h < poor_cm
+    gap = round(target_cm - cmj_h, 1)
+    penalty = (70.0 + min(20.0, (poor_cm - cmj_h) * 1.5)) if poor else (40.0 + min(28.0, gap * 1.6))
     sj_txt = f"，停稳起跳 {sj_h:g} 厘米" if sj_h is not None else ""
     grade = "力量转化差" if poor else "力量转化一般"
     note = (
         f"深蹲达到体重的 {sq_rel:.2f} 倍，原地下蹲跳 {cmj_h:g} 厘米{sj_txt}，"
-        f"距队内 60 厘米目标还差 {gap:g} 厘米，{grade}"
+        f"距队内 {target_cm:g} 厘米目标还差 {gap:g} 厘米，{grade}"
     )
-    sc = _ruler_higher(cmj_h, CONVERSION_POOR_CM, CONVERSION_JUMP_CM, 70.0)
+    sc = _ruler_higher(cmj_h, poor_cm, target_cm, target_cm + 10.0)
     return {
         "grade": grade,
         "penalty": penalty,
@@ -119,8 +133,8 @@ def conversion_check(sq_rel: float | None, cmj_h: float | None, sj_h: float | No
             "current": f"深蹲 {sq_rel:.2f} 倍体重 · 原地跳 {cmj_h:g} 厘米",
             "score": sc,
             "zone": _zone_tag(sc),
-            "regular_ref": "合格线 47厘米",
-            "elite_ref": "力量匹配线 60厘米",
+            "regular_ref": f"合格线 {poor_cm:g}厘米",
+            "elite_ref": f"力量匹配线 {target_cm:g}厘米",
             "note": f"{grade}：力量够但跳不够高",
         },
     }
@@ -649,11 +663,13 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
     mismatch_flag = False
     mismatch_banner = ""
 
-    sq_target = 1.95 if is_elite_mode else 1.40
-    pc_target = 1.28 if is_elite_mode else 0.95
-    fc_target = 1.38 if is_elite_mode else 1.05
-    dl_target = 2.20 if is_elite_mode else 1.70
-    imtp_target = 4.60 if is_elite_mode else 3.60
+    f_str = 0.80 if n.get("sex") == "female" else 1.0
+    f_imtp = 0.84 if n.get("sex") == "female" else 1.0
+    sq_target = round((1.95 if is_elite_mode else 1.40) * f_str, 2)
+    pc_target = round((1.28 if is_elite_mode else 0.95) * f_str, 2)
+    fc_target = round((1.38 if is_elite_mode else 1.05) * f_str, 2)
+    dl_target = round((2.20 if is_elite_mode else 1.70) * (0.82 if n.get("sex") == "female" else 1.0), 2)
+    imtp_target = round((4.60 if is_elite_mode else 3.60) * f_imtp, 2)
 
     tests = [
         dict(label=label, value=value, reference=reference, kg=kg)
@@ -695,16 +711,17 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
         evidence_notes.append(f"固定杠铃全力上拉峰值仅 {imtp_rel:.2f} 倍体重，低于 {imtp_target:.1f} 倍体重底盘线")
 
     # Cross-metric rule: High Jump Score (CMJ or SJ) + Lagging Squat / Clean / Max Pull
+    f_jmp = 0.78 if n.get("sex") == "female" else 1.0
     jump_scores = []
     if cmj_h is not None:
-        jump_scores.append(_ruler_higher(cmj_h, 36.0, 47.0, 60.0))
+        jump_scores.append(_ruler_higher(cmj_h, 36.0 * f_jmp, 47.0 * f_jmp, 60.0 * f_jmp))
     if sj_h is not None:
-        jump_scores.append(_ruler_higher(sj_h, 32.0, 42.0, 54.0))
+        jump_scores.append(_ruler_higher(sj_h, 32.0 * f_jmp, 42.0 * f_jmp, 54.0 * f_jmp))
     best_jump_sc = max(jump_scores) if jump_scores else None
 
-    sq_sc = _ruler_higher(sq_rel, 1.40, 1.95, 2.50) if sq_rel is not None else None
-    pc_sc = _ruler_higher(clean_eff, 0.95, 1.28, 1.58) if clean_eff is not None else None
-    imtp_sc = _ruler_higher(imtp_rel, 3.60, 4.60, 6.00) if imtp_rel is not None else None
+    sq_sc = _ruler_higher(sq_rel, 1.40 * f_str, 1.95 * f_str, 2.50 * f_str) if sq_rel is not None else None
+    pc_sc = _ruler_higher(clean_eff, 0.95 * f_str, 1.28 * f_str, 1.58 * f_str) if clean_eff is not None else None
+    imtp_sc = _ruler_higher(imtp_rel, 3.60 * f_imtp, 4.60 * f_imtp, 6.00 * f_imtp) if imtp_rel is not None else None
 
     sq_weak_vs_jump = (best_jump_sc is not None and sq_sc is not None
                        and best_jump_sc >= 55.0 and sq_sc < 54.0 and (best_jump_sc - sq_sc) >= 22.0)
@@ -771,7 +788,7 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
             parts.append(f"硬拉 {dl_rel:.2f}倍体重")
         if fc_rel is not None:
             parts.append(f"地面高翻 {fc_rel:.2f}倍体重")
-        conv = conversion_check(sq_rel, cmj_h, sj_h)
+        conv = conversion_check(sq_rel, cmj_h, sj_h, height_method=n.get("cmj_height_method", "unspecified"), sex=n.get("sex", "male"))
         if conv:
             summary = f"已测力量达到本档参考线（{' · '.join(parts)}）。双脚跳高触发「{conv['grade']}」提示，重点看起跳速度和跳高。"
         else:
@@ -906,7 +923,7 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
     # 0) Strength-to-jump conversion (力量转化): squat >= 2x body weight is a "strength reserve"
     #    (Suchomel et al. 2016/2018). Such athletes are expected to jump >= 60 cm; below that the
     #    strength is not being converted into elastic/explosive output (team rule, coach-defined).
-    conv = conversion_check(sq_rel, cmj_h, sj_h)
+    conv = conversion_check(sq_rel, cmj_h, sj_h, height_method=n.get("cmj_height_method", "unspecified"), sex=n.get("sex", "male"))
     if conv:
         meters.append(conv["meter"])
         penalties.append(conv["penalty"])
@@ -1295,11 +1312,11 @@ def describe_conversion(d, n):
         if jump is None:
             missing.append("双脚下蹲跳高度")
         return {"grade": "待补测", "note": "补录" + "和".join(missing) + "后，再判断深蹲力量能否转成起跳表现。"}
-    result = conversion_check(strength, jump)
+    result = conversion_check(strength, jump, height_method=n.get("cmj_height_method", "unspecified"), sex=n.get("sex", "male"))
     if result:
         return {"grade": result["grade"], "note": result["note"] + "。"}
     evidence = f"深蹲达到体重的 {strength:.2f} 倍，双脚下蹲跳 {jump:g} 厘米。"
-    if strength < STRONG_SQUAT_BW:
+    if strength < (1.60 if n.get("sex") == "female" else STRONG_SQUAT_BW):
         return {"grade": "暂不分档", "note": evidence + "还未达到这条队内规则的力量前提，结合实测力量和反弹表现分别判断。"}
     return {"grade": "达到转化目标", "note": evidence + "已达到队内的跳高目标。短触地回弹能力还要看反弹测试。"}
 

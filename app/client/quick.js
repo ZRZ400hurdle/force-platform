@@ -8,12 +8,123 @@
   const types = Object.keys(slots);
   const lines = {Fz:"#225bda", Fz_left:"#078b80", Fz_right:"#9158ce"};
   const visible = new Set(Object.keys(lines));
+  const brandParam = new URLSearchParams(location.search).get("brand");
+  const brandTitle = brandParam && brandParam.trim() ? brandParam.trim().slice(0, 32) : "力台工作台";
   const state = {
-    athleteId:"", sessionId:"", trials:new Map(), slot:null, selected:null, highlight:null,
+    athleteId:"", sessionId:"",
+    slotTrials:new Map(), // slot -> Array<record> (max 3)
+    slotIdx:new Map(),    // slot -> active trial index
+    repMode:"best",       // "best" | "mean" | "active"
+    slot:null, selected:null, highlight:null, lastReport:null,
     revision:0, fetching:0, pending:false, timer:0, busy:false, preparing:false,
     online:true, demo:false, drag:null
   };
-  const current = () => state.trials.get(state.slot);
+
+  if ($("brandName")) $("brandName").textContent = brandTitle;
+  if (brandParam && brandParam.trim()) document.title = `${brandTitle} · 实时联合诊断`;
+
+  const trialsOf = (slot = state.slot) => state.slotTrials.get(slot) || [];
+  const current = () => {
+    const list = trialsOf(state.slot);
+    if (!list.length) return undefined;
+    const idx = Math.min(list.length - 1, Math.max(0, state.slotIdx.get(state.slot) ?? 0));
+    return list[idx];
+  };
+  const hasAnyTrial = () => state.slotTrials.size > 0;
+
+  function trialScore(rec) {
+    if (!rec || !rec.Fz || !rec.Fz.length) return 0;
+    const m = rec.markers || {};
+    if (rec.slot === "IMTP") {
+      let pk = 0;
+      for (const v of rec.Fz) if (v > pk) pk = v;
+      return pk;
+    }
+    if (rec.slot === "LANDING") {
+      const span = (m.endMs ?? 2000) - (m.contactMs ?? 0);
+      return -Math.max(1, span);
+    }
+    if (rec.slot === "DJ") {
+      const ct = Math.max(1, (m.takeoffMs ?? 200) - (m.contactMs ?? 0));
+      const ft = Math.max(0, (m.landingMs ?? 0) - (m.takeoffMs ?? 0));
+      return ft / ct;
+    }
+    if (rec.slot === "10-HOP") {
+      let sum = 0, n = 0;
+      for (let i = 1; i <= 10; i++) {
+        const cKey = i === 1 ? "contactMs" : (i === 2 ? "landingMs" : `landingMs${i - 1}`);
+        const toKey = i === 1 ? "takeoffMs" : `takeoffMs${i}`;
+        const ldKey = i === 1 ? "landingMs" : `landingMs${i}`;
+        const c = m[cKey], to = m[toKey], ld = m[ldKey];
+        if (c != null && to != null && ld != null && to > c && ld > to) {
+          sum += (ld - to) / Math.max(1, to - c);
+          n++;
+        }
+      }
+      if (n) return sum / n;
+    }
+    if (m.landingMs != null && m.takeoffMs != null && m.landingMs > m.takeoffMs) {
+      return m.landingMs - m.takeoffMs;
+    }
+    let pk = 0;
+    for (const v of rec.Fz) if (v > pk) pk = v;
+    return pk;
+  }
+
+  function bestTrialIndex(slot) {
+    const list = trialsOf(slot);
+    if (list.length <= 1) return 0;
+    let bestI = 0, bestS = -Infinity;
+    list.forEach((rec, idx) => {
+      const s = trialScore(rec);
+      if (s > bestS) { bestS = s; bestI = idx; }
+    });
+    return bestI;
+  }
+
+  function sessionKnownMass() {
+    for (const list of state.slotTrials.values()) {
+      for (const rec of list) {
+        if (Number.isFinite(rec.massKg) && rec.massKg >= 15) return rec.massKg;
+      }
+    }
+    return undefined;
+  }
+
+  function stripClientFields(rec, fallbackMass) {
+    const {original, labels, ...entry} = rec;
+    if (!entry.massKg && fallbackMass) entry.massKg = fallbackMass;
+    return entry;
+  }
+
+  function representativeRecords() {
+    const inheritedMass = sessionKnownMass();
+    const out = [];
+    for (const [slot, list] of state.slotTrials.entries()) {
+      if (!list.length) continue;
+      let chosen = list[0];
+      if (list.length > 1) {
+        if (state.repMode === "active") {
+          const idx = Math.min(list.length - 1, Math.max(0, state.slotIdx.get(slot) ?? 0));
+          chosen = list[idx];
+        } else if (state.repMode === "mean") {
+          const scores = list.map(trialScore);
+          const avg = scores.reduce((a, b) => a + b, 0) / scores.length;
+          let closest = 0, minDiff = Infinity;
+          scores.forEach((s, idx) => {
+            const d = Math.abs(s - avg);
+            if (d < minDiff) { minDiff = d; closest = idx; }
+          });
+          chosen = list[closest];
+        } else {
+          chosen = list[bestTrialIndex(slot)];
+        }
+      }
+      out.push(stripClientFields(chosen, inheritedMass));
+    }
+    return out;
+  }
+
   const node = (tag,text,cls="") => {
     const el=document.createElement(tag);
     el.textContent=text;
@@ -49,6 +160,7 @@
     $("run").textContent=state.busy?"正在解算…":"立即重算";
     for(const el of [$("example"),$("import"),$("new"),$("remove")]) el.disabled=state.preparing;
     $("remove").disabled=state.preparing || !current();
+    $("saveCard").disabled=$("printCard").disabled=!state.lastReport || state.busy;
   }
   async function checkHealth() {
     try {
@@ -62,6 +174,7 @@
   document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!state.busy) checkHealth();});
 
   function report(r=null){
+    state.lastReport = r;
     $("headline").textContent=r?.headline || (current()?"正在实时解算曲线…":"请先导入一条测试曲线");
     $("reportState").textContent=r?(r.mode==="combined"?"联合分析":"单项分析"):"待诊断";
     $("chain").replaceChildren();
@@ -101,6 +214,7 @@
     $("tip").textContent=r?.direction||"导入曲线后实时查看调整建议。";
     $("details").hidden=!r;
     $("metrics").replaceChildren();
+    buttons();
     if(!r){$("details").open=false;return;}
     for(const note of r.notes) $("metrics").append(node("p",note,"yellow"));
     for(const item of warnings.slice(2)) $("metrics").append(node("p",item.label,item.level));
@@ -114,6 +228,7 @@
       $("metrics").append(node("p",`触地 ${hop.gctMs.toFixed(1)} ms · 反弹指数 ${hop.rsi.toFixed(2)} · 跳高 ${hop.heightCm.toFixed(1)} cm`));
     }
   }
+
   function invalidate(){
     ++state.revision;
     clearTimeout(state.timer);
@@ -135,15 +250,45 @@
     const revision=state.revision;
     message("正在实时解算曲线…");
     try{
-      const res=await request("biomech/diagnose",{
-        athleteId:state.athleteId,sessionId:state.sessionId,
-        records:Array.from(state.trials.values(),t=>{
-          const {original,labels,...entry}=t;
-          return entry;
-        }),
+      const records = representativeRecords();
+      const res = await request("biomech/diagnose",{
+        athleteId:state.athleteId, sessionId:state.sessionId, records,
       });
+      // Multi-trial summary & arithmetic mean aggregation when repMode === "mean"
+      const multiSlots = Array.from(state.slotTrials.entries()).filter(([, list]) => list.length > 1);
+      if (multiSlots.length) {
+        if (state.repMode === "mean") {
+          const inheritedMass = sessionKnownMass();
+          for (const [mSlot, list] of multiSlots) {
+            const perTrial = await Promise.all(list.map(t =>
+              request("biomech/diagnose", {
+                athleteId:state.athleteId, sessionId:state.sessionId,
+                records:[stripClientFields(t, inheritedMass)],
+              })
+            ));
+            for (const mItem of res.metrics) {
+              if (mItem.slot !== mSlot) continue;
+              const nums = perTrial.map(pr => {
+                const hit = pr.metrics.find(x => x.slot === mSlot && x.name === mItem.name);
+                return hit ? Number(hit.value) : NaN;
+              }).filter(Number.isFinite);
+              if (nums.length === list.length) {
+                const mean = nums.reduce((a, b) => a + b, 0) / nums.length;
+                const decimals = (String(mItem.value).split(".")[1] || "").length;
+                mItem.value = mean.toFixed(Math.min(2, Math.max(1, decimals)));
+                if (!mItem.name.endsWith("均值)")) mItem.name += ` (${list.length}跳均值)`;
+              }
+            }
+          }
+          res.notes = [`多次均值模式：已对 ${multiSlots.map(([s, l]) => `${slots[s]}(${l.length}次)`).join("、")} 计算多次平均指标。`, ...(res.notes || [])];
+        } else if (state.repMode === "best") {
+          const desc = multiSlots.map(([s, l]) => `${slots[s]} 取第 ${bestTrialIndex(s) + 1}/${l.length} 次最佳`).join("；");
+          res.notes = [`最佳试跳模式：${desc}。`, ...(res.notes || [])];
+        }
+      }
       if(revision!==state.revision) return;
       state.highlight=null;
+      slotList();
       report(res);
       draw();
       if(window.matchMedia("(max-width:1040px)").matches)
@@ -159,25 +304,72 @@
     }
   }
   $("run").onclick=compute;
+  $("repMode").onchange=e=>{
+    state.repMode=e.target.value;
+    if (state.repMode === "best" && state.slot && trialsOf(state.slot).length > 1) {
+      state.slotIdx.set(state.slot, bestTrialIndex(state.slot));
+      select(state.slot);
+    }
+    if (current()) { invalidate(); schedule(40); }
+  };
+
+  function renderTrialBar(){
+    const bar = $("trialBar");
+    const list = trialsOf(state.slot);
+    if (!state.slot || !list.length) {
+      bar.hidden = true;
+      bar.replaceChildren();
+      return;
+    }
+    bar.hidden = false;
+    bar.replaceChildren(node("span", `${slots[state.slot]}试跳：`));
+    const activeIdx = state.slotIdx.get(state.slot) ?? 0;
+    const bestIdx = bestTrialIndex(state.slot);
+    list.forEach((_, idx) => {
+      const star = list.length > 1 && idx === bestIdx ? " ★最佳" : "";
+      const btn = node("button", `第 ${idx + 1} 次${star}`, idx === activeIdx ? "active" : "");
+      btn.type = "button";
+      btn.onclick = () => {
+        state.slotIdx.set(state.slot, idx);
+        select(state.slot);
+        if (state.repMode === "active") { invalidate(); schedule(40); }
+      };
+      bar.append(btn);
+    });
+    if (list.length < 3) {
+      const addBtn = node("button", `＋ 追加第 ${list.length + 1} 次试跳`, "add");
+      addBtn.type = "button";
+      addBtn.onclick = () => openInput(state.slot, false, true);
+      bar.append(addBtn);
+    }
+  }
 
   function slotList(){
     $("identity").textContent=[state.athleteId,state.sessionId].filter(Boolean).join(" · ");
-    $("mode").textContent=state.trials.size>1?`联合 ${state.trials.size} 项`:current()?"单曲线":"等待导入";
+    const totalSlots = state.slotTrials.size;
+    $("mode").textContent=totalSlots>1?`联合 ${totalSlots} 项`:current()?"单曲线":"等待导入";
     $("slots").replaceChildren(...types.map(id=>{
-      const present=state.trials.has(id);
-      const item=node("button",(present?"✓ ":"＋ ")+slots[id],id===state.slot?"current":present?"filled":"");
+      const list = trialsOf(id);
+      const present = list.length > 0;
+      const countTag = list.length > 1 ? ` (${list.length})` : "";
+      const item=node("button",(present?"✓ ":"＋ ")+slots[id]+countTag,id===state.slot?"current":present?"filled":"");
       item.setAttribute("aria-pressed",String(id===state.slot));
       item.onclick=()=>present?select(id):openInput(id);
       return item;
     }));
+    renderTrialBar();
     buttons();
   }
+
   function select(slot,issue=null){
     state.slot=slot; state.highlight=issue; state.drag=null;
     document.querySelectorAll("#issues .chosen").forEach(b=>b.classList.remove("chosen"));
     const t=current();
     slotList();
-    $("chartName").textContent=t?slots[slot]+" · 力与时间":"力与时间";
+    const list = trialsOf(slot);
+    const idx = (state.slotIdx.get(slot) ?? 0) + 1;
+    const trialSuffix = list.length > 1 ? `（第 ${idx}/${list.length} 次）` : "";
+    $("chartName").textContent=t?slots[slot]+trialSuffix+" · 力与时间":"力与时间";
     $("duration").textContent=t?`${t.fs} Hz · ${t.Fz.length} 点`:"";
     $("point").replaceChildren();
     if(t) for(const [key,label] of Object.entries(t.labels)) $("point").add(new Option(label,key));
@@ -187,10 +379,26 @@
     $("readout").hidden=true;
     handles(); draw();
   }
-  function storeTrial(record){
+
+  function storeTrial(record, mode="replace"){
     record.original={...record.markers};
-    state.trials.set(record.slot,record);
+    const slot = record.slot;
+    const list = state.slotTrials.get(slot) ? [...state.slotTrials.get(slot)] : [];
+    if (mode === "append" && list.length < 3) {
+      list.push(record);
+      state.slotTrials.set(slot, list);
+      state.slotIdx.set(slot, state.repMode === "best" ? bestTrialIndex(slot) : list.length - 1);
+    } else if (mode === "replace" && list.length > 0) {
+      const idx = Math.min(list.length - 1, Math.max(0, state.slotIdx.get(slot) ?? 0));
+      list[idx] = record;
+      state.slotTrials.set(slot, list);
+      state.slotIdx.set(slot, idx);
+    } else {
+      state.slotTrials.set(slot, [record]);
+      state.slotIdx.set(slot, 0);
+    }
   }
+
   async function loadDemo(id){
     if(state.preparing) return;
     state.preparing=true;
@@ -199,10 +407,11 @@
     try{
       const data=await request("biomech/demos/"+id);
       invalidate();
-      state.trials.clear();
+      state.slotTrials.clear();
+      state.slotIdx.clear();
       state.demo=true;
       state.athleteId=data.athleteId; state.sessionId=data.sessionId;
-      data.records.forEach(storeTrial);
+      data.records.forEach(r => storeTrial(r, "reset"));
       select(data.records[0].slot);
       report();
       ready=true;
@@ -214,52 +423,90 @@
     const id=e.target.value;
     e.target.value="";
     if(!id) return;
-    if(!state.demo&&current()&&!confirm("加载演示会清空本场关联，继续吗？")) return;
+    if(!state.demo&&hasAnyTrial()&&!confirm("加载演示会清空本场关联，继续吗？")) return;
     loadDemo(id);
   };
   $("remove").onclick=()=>{
     if(!current()) return;
-    state.trials.delete(state.slot);
-    select(state.trials.keys().next().value||null);
+    const list = trialsOf(state.slot);
+    if (list.length > 1) {
+      const idx = state.slotIdx.get(state.slot) ?? 0;
+      list.splice(idx, 1);
+      state.slotTrials.set(state.slot, list);
+      state.slotIdx.set(state.slot, Math.max(0, idx - 1));
+      select(state.slot);
+    } else {
+      state.slotTrials.delete(state.slot);
+      state.slotIdx.delete(state.slot);
+      select(state.slotTrials.keys().next().value||null);
+    }
     invalidate();
     if(current()) schedule();
     else message("本场已清空，可导入新的测试曲线。");
   };
+
   for(const id of types) $("type").add(new Option(slots[id],id));
-  $("type").onchange=()=>{
-    $("dropLabel").hidden=!["DJ","LANDING"].includes($("type").value);
+  function syncSlotDialogFields(preferAppend=false) {
+    const chosenSlot = $("type").value;
+    $("dropLabel").hidden=!["DJ","LANDING"].includes(chosenSlot);
     $("drop").disabled=$("dropLabel").hidden;
-  };
+    const existing = !state.demo ? trialsOf(chosenSlot).length : 0;
+    const box = $("slotAction");
+    if (existing > 0 && existing < 3) {
+      box.hidden = false;
+      const appendRadio = box.querySelector('input[value="append"]');
+      const replaceRadio = box.querySelector('input[value="replace"]');
+      if (preferAppend || existing < 3) appendRadio.checked = true;
+      else replaceRadio.checked = true;
+    } else {
+      box.hidden = true;
+    }
+    const known = !state.demo ? sessionKnownMass() : undefined;
+    $("mass").placeholder = known ? `默认继承本场体重 ${known.toFixed(1)} kg` : "静站段可自动识别";
+  }
+  $("type").onchange=()=>syncSlotDialogFields(false);
+
   let createOnly=false;
-  function openInput(slot=null,create=false){
+  function openInput(slot=null,create=false,preferAppend=false){
     if(state.preparing) return;
     createOnly=create;
     const fresh=create||state.demo||!state.athleteId;
-    $("inputTitle").textContent=create?"新建场次":"导入测试曲线";
+    $("inputTitle").textContent=create?"新建场次":preferAppend?"追加同动作试跳":"导入测试曲线";
     $("submitRecord").textContent=create?"创建场次":"导入并分析";
     $("dataFields").hidden=create;
     $("athlete").value=fresh?"":state.athleteId;
     $("session").value=fresh?new Date().toLocaleDateString("sv-SE"):state.sessionId;
     $("athlete").readOnly=$("session").readOnly=!fresh;
-    $("type").value=slot||types.find(k=>!state.trials.has(k))||types[0];
-    $("type").onchange();
+    $("type").value=slot||types.find(k=>!state.slotTrials.has(k))||types[0];
+    syncSlotDialogFields(preferAppend);
     $("drop").disabled=create||$("dropLabel").hidden;
     $("file").value=""; $("mass").value="";
     $("file").required=!create; $("fs").disabled=create;
     $("inputError").textContent="";
-    $("inputInfo").textContent=create?"新场次会清空当前槽位。":state.demo?"首次导入会替换演示数据，不与模拟曲线合并。":"同一场次的不同动作会自动联合分析。";
+    $("inputInfo").textContent=create?"新场次会清空当前槽位。":state.demo?"首次导入会替换演示数据，不与模拟曲线合并。":"同一动作最多可导入 3 次试跳优选/取均值；不同动作自动联合分析。";
     $("input").showModal();
   }
   $("import").onclick=()=>openInput(state.demo?"DL-CMJ":null);
   $("new").onclick=()=>openInput(null,true);
+
   $("recordForm").onsubmit=async e=>{
     e.preventDefault();
     const athleteId=$("athlete").value.trim(),sessionId=$("session").value.trim();
     const slot=$("type").value;
     if(!athleteId||!sessionId){$("inputError").textContent="请填队员和场次编号。";return;}
-    if(!createOnly&&!state.demo&&state.trials.has(slot)&&!confirm("要替换该动作的已有曲线吗？")) return;
-    const clear=()=>{state.trials.clear();state.demo=false;state.athleteId=athleteId;state.sessionId=sessionId;};
+    const clear=()=>{state.slotTrials.clear();state.slotIdx.clear();state.demo=false;state.athleteId=athleteId;state.sessionId=sessionId;};
     if(createOnly){clear();select(null);invalidate();$("input").close();message("点击动作槽位开始导入。");return;}
+
+    const existingCount = !state.demo ? trialsOf(slot).length : 0;
+    let writeMode = "reset";
+    if (existingCount > 0 && existingCount < 3) {
+      const checked = document.querySelector('input[name="trialAct"]:checked');
+      writeMode = checked ? checked.value : "append";
+    } else if (existingCount >= 3) {
+      if (!confirm("该动作已满 3 次试跳，要替换当前选中的这次试跳吗？")) return;
+      writeMode = "replace";
+    }
+
     const file=$("file").files[0];
     if(!file||file.size>16000000){$("inputError").textContent="请提供 16 MB 以内的曲线文件。";return;}
     const seq=++state.fetching;
@@ -281,18 +528,218 @@
         if(actual!=null&&(field==="slot"?normSlot(actual)!==normSlot(expected):String(actual).trim()!==expected))
           throw Error("文件中的队员、场次或动作与所选信息不符。");
       }
+      const fallbackMass = !state.demo ? sessionKnownMass() : undefined;
+      const explicitMass = $("mass").value ? Number($("mass").value) : (payload.massKg ?? fallbackMass);
       const record=await request("biomech/prepare",{...payload,athleteId,sessionId,slot,fs:payload.fs??Number($("fs").value),
-        massKg:$("mass").value?Number($("mass").value):payload.massKg,
+        massKg:explicitMass,
         dropCm:$("drop").disabled?undefined:payload.dropCm??Number($("drop").value)});
       if(seq!==state.fetching||!$("input").open)return;
-      if(state.demo||!state.athleteId) clear();
-      storeTrial({...record,athleteId,sessionId});
+      if(state.demo||!state.athleteId) { clear(); writeMode = "reset"; }
+      storeTrial({...record,athleteId,sessionId}, writeMode);
       select(slot); invalidate();
       $("input").close();
       compute();
     }catch(error){$("inputError").textContent=error.message;}
     finally{$("submitRecord").disabled=false;}
   };
+
+  // =========================================================================
+  // #3A: Print & 1-Click High-DPI PNG Diagnostic Report Card Export
+  // =========================================================================
+  $("printCard").onclick = () => window.print();
+
+  function wrapLines(ctx2, text, maxW) {
+    const chars = Array.from(String(text || ""));
+    const linesOut = [];
+    let cur = "";
+    for (const ch of chars) {
+      const test = cur + ch;
+      if (ctx2.measureText(test).width > maxW && cur) {
+        linesOut.push(cur);
+        cur = ch;
+      } else {
+        cur = test;
+      }
+    }
+    if (cur) linesOut.push(cur);
+    return linesOut.length ? linesOut : ["—"];
+  }
+
+  $("saveCard").onclick = () => {
+    const r = state.lastReport;
+    const t = current();
+    if (!r || !t) return;
+    const W = 920;
+    const tmp = document.createElement("canvas").getContext("2d");
+    tmp.font = "700 26px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+    const headLines = wrapLines(tmp, r.headline, W - 96);
+    tmp.font = "15px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+    const dirLines = wrapLines(tmp, r.direction, W - 116);
+    const topMetrics = (r.metrics || []).slice(0, 6);
+    const metricRows = Math.ceil(topMetrics.length / 2);
+    const H = 175 + headLines.length * 36 + 300 + 215 + dirLines.length * 24 + metricRows * 42 + 95;
+
+    const out = document.createElement("canvas");
+    const dpr = 2;
+    out.width = W * dpr;
+    out.height = H * dpr;
+    const g = out.getContext("2d");
+    g.scale(dpr, dpr);
+
+    // Background
+    g.fillStyle = "#f4f7fc";
+    g.fillRect(0, 0, W, H);
+
+    // Header Banner
+    const grad = g.createLinearGradient(0, 0, W, 150);
+    grad.addColorStop(0, "#102445");
+    grad.addColorStop(1, "#1d4472");
+    const headerH = 128 + headLines.length * 36;
+    g.fillStyle = grad;
+    g.fillRect(0, 0, W, headerH);
+
+    g.fillStyle = "#a9d4ff";
+    g.font = "600 14px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+    const modeTxt = r.mode === "combined" ? `联合分析 (${state.slotTrials.size} 项)` : "单项分析";
+    g.fillText(`${brandTitle} · ${modeTxt}`, 44, 38);
+
+    const riskText = ({green:"已测项未预警",yellow:"黄灯 · 请复核",red:"红灯 · 优先复核",unknown:"风险待测"})[r.risk] || "待测";
+    const riskColors = {green:"#0b8768", yellow:"#c26700", red:"#c92a37", unknown:"#4a607a"};
+    g.fillStyle = riskColors[r.risk] || "#4a607a";
+    const rw = g.measureText(riskText).width + 26;
+    g.beginPath();
+    g.roundRect(W - 44 - rw, 20, rw, 28, 14);
+    g.fill();
+    g.fillStyle = "#ffffff";
+    g.font = "700 13px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+    g.fillText(riskText, W - 44 - rw + 13, 39);
+
+    g.fillStyle = "#dcebff";
+    g.font = "13px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+    g.fillText(`队员：${state.athleteId || "—"}   场次：${state.sessionId || "—"}`, 44, 64);
+
+    g.fillStyle = "#ffffff";
+    g.font = "700 26px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+    headLines.forEach((ln, i) => g.fillText(ln, 44, 102 + i * 36));
+
+    const evTxt = (r.evidence || []).join("  ＋  ");
+    if (evTxt) {
+      g.fillStyle = "#b9dcff";
+      g.font = "13px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+      g.fillText(evTxt.slice(0, 74), 44, 108 + headLines.length * 36);
+    }
+
+    let y = headerH + 22;
+    // Force-Time Curve Snapshot Card
+    g.fillStyle = "#ffffff";
+    g.strokeStyle = "#dce5ef";
+    g.lineWidth = 1;
+    g.beginPath();
+    g.roundRect(32, y, W - 64, 276, 14);
+    g.fill();
+    g.stroke();
+
+    g.fillStyle = "#14253d";
+    g.font = "700 15px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+    g.fillText($("chartName").textContent || "力与时间曲线", 52, y + 30);
+    g.fillStyle = "#52647c";
+    g.font = "12.5px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+    g.fillText(`${t.fs} Hz · 总力(蓝) / 左板(青) / 右板(紫)`, W - 310, y + 30);
+
+    if (canvas.width > 0 && canvas.height > 0) {
+      g.drawImage(canvas, 44, y + 40, W - 88, 224);
+    }
+    y += 296;
+
+    // 4 Capability Bars Card
+    g.fillStyle = "#ffffff";
+    g.beginPath();
+    g.roundRect(32, y, W - 64, 192, 14);
+    g.fill();
+    g.stroke();
+    g.fillStyle = "#14253d";
+    g.font = "700 15px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+    g.fillText("四项能力表现评估", 52, y + 30);
+
+    const dims = r.dimensions || [];
+    const gradeColor = ["#bd3039", "#ad5700", "#08785e"];
+    const gradePct = [0.27, 0.60, 0.95];
+    dims.forEach((d, idx) => {
+      const ry = y + 58 + idx * 33;
+      g.fillStyle = "#243752";
+      g.font = "13.5px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+      g.fillText(d.label, 52, ry);
+      g.fillStyle = "#edf2f7";
+      g.beginPath();
+      g.roundRect(220, ry - 11, W - 350, 10, 5);
+      g.fill();
+      const fillW = (W - 350) * (gradePct[d.grade] || 0.06);
+      const col = gradeColor[d.grade] || "#8a99ad";
+      g.fillStyle = col;
+      g.beginPath();
+      g.roundRect(220, ry - 11, fillW, 10, 5);
+      g.fill();
+      g.font = "700 13px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+      g.fillText(d.level || "待测", W - 110, ry);
+    });
+    y += 210;
+
+    // Training Direction Box
+    const boxH = 54 + dirLines.length * 24;
+    g.fillStyle = "#e9f7f4";
+    g.beginPath();
+    g.roundRect(32, y, W - 64, boxH, 12);
+    g.fill();
+    g.fillStyle = "#0b9078";
+    g.fillRect(32, y, 5, boxH);
+    g.fillStyle = "#0d4f45";
+    g.font = "700 15px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+    g.fillText("训练调整方向", 52, y + 27);
+    g.font = "14.5px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+    dirLines.forEach((ln, i) => g.fillText(ln, 52, y + 52 + i * 24));
+    y += boxH + 16;
+
+    // Key Measured Metrics Grid
+    if (topMetrics.length) {
+      const mH = 40 + metricRows * 38;
+      g.fillStyle = "#ffffff";
+      g.strokeStyle = "#dce5ef";
+      g.beginPath();
+      g.roundRect(32, y, W - 64, mH, 12);
+      g.fill();
+      g.stroke();
+      g.fillStyle = "#14253d";
+      g.font = "700 14px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+      g.fillText("核心实测指标摘要", 52, y + 26);
+      topMetrics.forEach((m, idx) => {
+        const colIdx = idx % 2, rowIdx = Math.floor(idx / 2);
+        const mx = 52 + colIdx * ((W - 104) / 2);
+        const my = y + 54 + rowIdx * 34;
+        g.fillStyle = "#52647c";
+        g.font = "13px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+        g.fillText(`${slots[m.slot] || m.slot} · ${m.name}`, mx, my);
+        g.fillStyle = "#14253d";
+        g.font = "700 13.5px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+        g.fillText(`${m.value} ${m.unit}`, mx + 250, my);
+      });
+      y += mH + 14;
+    }
+
+    // Disclaimer Footer
+    g.fillStyle = "#6a7991";
+    g.font = "12px 'Microsoft YaHei UI','PingFang SC',sans-serif";
+    g.fillText("说明：训练筛查报告仅提示需要现场复核的运动表现特征，不能用于临床伤病确诊。", 36, H - 16);
+
+    const a = document.createElement("a");
+    a.href = out.toDataURL("image/png");
+    const safeName = [state.athleteId || "队员", state.sessionId || "本场", "力台诊断报告"].join("_").replace(/[\\/:*?"<>|]/g, "_");
+    a.download = safeName + ".png";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    message("高清诊断长图已保存，可直接发送给教练或队员。");
+  };
+
   document.querySelectorAll("[data-series]").forEach(b=>b.onclick=()=>{
     const key=b.dataset.series;
     if(visible.has(key)) {
@@ -352,6 +799,9 @@
     const index=Math.min(b,Math.max(a,Math.round(value*t.fs/1000)));
     if(index===sample(key))return draw();
     t.markers[key]=+(index*1000/t.fs).toFixed(5);
+    if (trialsOf(state.slot).length > 1 && state.repMode === "best" && (state.slotIdx.get(state.slot) ?? 0) !== bestTrialIndex(state.slot)) {
+      state.repMode = $("repMode").value = "active";
+    }
     if(!state.drag||!state.drag.changed) invalidate();
     if(state.drag) state.drag.changed=true;
     draw();
@@ -372,6 +822,7 @@
     $("bubble").hidden=true;
     if(!width||!height||!t) return;
     canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr);ctx.scale(dpr,dpr);
+    ctx.fillStyle="#ffffff";ctx.fillRect(0,0,width,height);
     const x0=46,y0=55,w=width-x0-26,h=height-y0-37;
     const max=(t.Fz.length-1)*1000/t.fs;
     frame={x0,y0,w,h,max};
@@ -444,8 +895,7 @@
     el.hidden=idx<0||idx>=t.Fz.length||e.offsetY<frame.y0;
     if(el.hidden)return;
     el.textContent=`${(idx*1000/t.fs).toFixed(1)} 毫秒 · ${t.Fz[idx].toFixed(1)} N`+
-      (t.Fz_left?`
-左 ${t.Fz_left[idx].toFixed(1)} N  右 ${t.Fz_right[idx].toFixed(1)} N`:"");
+      (t.Fz_left?`\n左 ${t.Fz_left[idx].toFixed(1)} N  右 ${t.Fz_right[idx].toFixed(1)} N`:"");
     el.style.left=Math.max(0,Math.min(frame.x0+frame.w-el.offsetWidth,e.offsetX+12))+"px";
     el.style.top=Math.max(92,e.offsetY-54)+"px";
   };
