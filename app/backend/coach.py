@@ -21,11 +21,11 @@ from .coach_guidance import build_dimension_advice, comparisons, decision_sectio
 
 
 def _has_results(d, n):
-    keys = ("cmj_h_cm", "rsi_mod", "cmj_pf_bw", "sj_h_cm", "sq_rel", "dl_rel", "pc_rel",
+    keys = ("cmj_h_cm", "cmja_h_cm", "rsi_mod", "cmj_pf_bw", "sj_h_cm", "sq_rel", "dl_rel", "pc_rel",
             "imtp_rel", "floor_clean_rel", "sdi_10_pct", "dj30_rsi_ft", "dj45_rsi_ft", "ila_rsi_pct",
-            "ila_h_pct", "tts_30_ms", "cmj_asym_ecc", "cmj_asym_con", "hop10_asym_pct", "tts_asym",
-            "dj30_asym_pct", "sl_cmj_asym_pct", "dj30_ct_ms", "eta_250", "cmj_peak_power_w_kg",
-            "cmj_ttt_ms", "cmj_epf_bw", "straight10_rsi_ft", "sl_cmj_l_h_cm", "sl_cmj_r_h_cm",
+            "ila_h_pct", "tts_30_ms", "tts_l_ms", "tts_r_ms", "cmj_asym_ecc", "cmj_asym_power", "cmj_asym_con",
+            "hop10_asym_pct", "tts_asym", "dj30_asym_pct", "sl_cmj_asym_pct", "dj30_ct_ms", "eta_250",
+            "cmj_peak_power_w_kg", "cmj_ttt_ms", "cmj_epf_bw", "straight10_rsi_ft", "sl_cmj_l_h_cm", "sl_cmj_r_h_cm",
             "rfd_bw_s", "sl_l_rsi", "sl_r_rsi", "land_pf_bw", "sldj_l_h_m", "sldj_r_h_m")
     return any(d.get(k) is not None or n.get(k) is not None for k in keys)
 CAPABILITY_ORDER = ("asymmetry", "strength", "elasticity")
@@ -162,6 +162,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
     sl_ct_diff = d.get("sl_ct_diff_ms")
     hop_asym = d.get("hop10_asym_pct")
     ecc_asym = d.get("cmj_asym_ecc")
+    power_asym = d.get("cmj_asym_power")
     con_asym = d.get("cmj_asym_con")
     tts_asym = d.get("tts_asym")
     tts_ms = d.get("tts_30_ms")
@@ -173,7 +174,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
     dj30_asym = d.get('dj30_asym_pct')
     sl_cmj_l = n.get('sl_cmj_l_h_cm')
     sl_cmj_r = n.get('sl_cmj_r_h_cm')
-    measurable = any(v is not None for v in (ila_rsi, ila_h, sl_cmj_asym, sl_dl_ratio, dj30_asym, hop_asym, ecc_asym, con_asym, tts_asym))
+    measurable = any(v is not None for v in (ila_rsi, ila_h, sl_cmj_asym, sl_dl_ratio, dj30_asym, hop_asym, ecc_asym, power_asym, con_asym, tts_asym))
 
     # Determine weak leg vs overburdened strong leg in plain Chinese
     weak_leg = "弱侧腿"
@@ -187,7 +188,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
         weak_leg, strong_leg = ("左腿", "右腿") if sl_l_h < sl_r_h else ("右腿", "左腿")
     else:
         candidates = [
-            v for v in (sl_cmj_signed, hop_asym, dj30_asym, ecc_asym, con_asym)
+            v for v in (sl_cmj_signed, hop_asym, dj30_asym, ecc_asym, power_asym, con_asym)
             if v is not None and abs(v) >= 1.0
         ]
         if not candidates and tts_asym is not None and abs(tts_asym) >= 1.0:
@@ -205,7 +206,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
     evidence_notes: list[str] = []
 
     def _share_from_signed(signed_pct: float) -> tuple[float, float]:
-        # diff = (L - R) / max(L, R) * 100
+        # Unilateral max-normalized diff = (L - R) / max(L, R) * 100
         g = min(75.0, abs(signed_pct))
         if signed_pct >= 0:
             l_u, r_u = 100.0, max(15.0, 100.0 - g)
@@ -213,6 +214,12 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             r_u, l_u = 100.0, max(15.0, 100.0 - g)
         tot = l_u + r_u
         return round(l_u / tot * 100.0, 1), round(r_u / tot * 100.0, 1)
+
+    def _share_from_mean_asym(signed_pct: float) -> tuple[float, float]:
+        # Bilateral dual-plate formula: signed = (L - R) / ((L + R) / 2) * 100 => L_share = 50 + signed / 4
+        s_l = max(5.0, min(95.0, 50.0 + float(signed_pct) / 4.0))
+        l_round = round(s_l, 1)
+        return l_round, round(100.0 - l_round, 1)
 
     if ila_rsi is not None:
         gap = round(float(ila_rsi), 1)
@@ -281,7 +288,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
 
     if dj30_asym is not None:
         gap = round(abs(float(dj30_asym)), 1)
-        l_share, r_share = _share_from_signed(float(dj30_asym))
+        l_share, r_share = _share_from_mean_asym(float(dj30_asym))
         st = "danger" if gap > danger_pct else ("warn" if gap > limit_pct else "ok")
         bars.append({
             "label": "落台反跳左右支撑",
@@ -308,7 +315,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
 
     if hop_asym is not None:
         gap = round(abs(float(hop_asym)), 1)
-        l_share, r_share = _share_from_signed(float(hop_asym))
+        l_share, r_share = _share_from_mean_asym(float(hop_asym))
         st = "danger" if gap > danger_pct else ("warn" if gap > limit_pct else "ok")
         bars.append({
             "label": "连续快跳左右支撑",
@@ -328,7 +335,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
 
     if ecc_asym is not None:
         gap = round(abs(float(ecc_asym)), 1)
-        l_share, r_share = _share_from_signed(float(ecc_asym))
+        l_share, r_share = _share_from_mean_asym(float(ecc_asym))
         st = "danger" if gap > danger_pct else ("warn" if gap > limit_pct else "ok")
         bars.append({
             "label": "双脚下蹲刹住受力",
@@ -348,9 +355,29 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
         elif gap >= limit_pct * 0.75:
             penalties.append(18.0)
 
+    if power_asym is not None:
+        gap = round(abs(float(power_asym)), 1)
+        l_share, r_share = _share_from_mean_asym(float(power_asym))
+        st = "danger" if gap > danger_pct else ("warn" if gap > limit_pct else "ok")
+        bars.append({
+            "label": "双脚蹬地爆发功率",
+            "left_share": l_share,
+            "right_share": r_share,
+            "diff_pct": gap,
+            "weaker_side": "右腿偏弱" if power_asym > 0 else ("左腿偏弱" if power_asym < 0 else "两侧均衡"),
+            "detail": f"起跳爆发功率峰值时左腿占 {l_share:g}%、右腿占 {r_share:g}%（差 {gap:g}%）",
+            "status": st, "limit_pct": limit_pct,
+        })
+        if gap > danger_pct:
+            penalties.append(70.0 + min(22.0, (gap - danger_pct) * 2.2))
+            evidence_notes.append(f"双脚蹬地爆发功率峰值时左右腿贡献相差 {gap:g}%")
+        elif gap > limit_pct:
+            penalties.append(40.0 + (gap - limit_pct) * 5.0)
+            evidence_notes.append(f"双脚蹬地爆发功率左右差 {gap:g}%（高于 {limit_pct:g}% 标准线）")
+
     if con_asym is not None:
         gap = round(abs(float(con_asym)), 1)
-        l_share, r_share = _share_from_signed(float(con_asym))
+        l_share, r_share = _share_from_mean_asym(float(con_asym))
         st = "danger" if gap > 14.0 else ("warn" if gap > con_limit else "ok")
         bars.append({
             "label": "双脚向上蹬地发力",
@@ -771,7 +798,20 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
     is_shortcoming = measurable and severity >= 38
 
     if not measurable:
-        summary = "本次未录入深蹲、高翻、硬拉或全力上拉成绩，补测后可对照弹跳高度判断底盘力量够不够。"
+        pf_bw = d.get("cmj_pf_bw")
+        pp_w = d.get("cmj_peak_power_w_kg")
+        if cmj_h is not None and (pf_bw is not None or pp_w is not None):
+            extra_bits = []
+            if pf_bw is not None:
+                extra_bits.append(f"蹬地峰值力 {pf_bw:.2f} 倍体重")
+            if pp_w is not None:
+                extra_bits.append(f"爆发功率 {pp_w:.1f} 瓦/公斤")
+            summary = (
+                f"已记录原地下蹲跳 {cmj_h:g} 厘米（{'、'.join(extra_bits)}）；"
+                "本次暂未录入深蹲、高翻、硬拉或固定杆全力上拉成绩，补录后即可对照弹跳表现判断底盘绝对力量储备。"
+            )
+        else:
+            summary = "本次未录入深蹲、高翻、硬拉或全力上拉成绩，补测后可对照弹跳高度判断底盘力量够不够。"
     elif mismatch_flag:
         summary = mismatch_banner
     elif is_shortcoming:
@@ -1144,15 +1184,29 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
         else ("弹性借力与快速回弹转化偏弱" if is_shortcoming else "下蹲借力与地面快速回弹表现良好")
     )
 
+    sj_qc_status = n.get("sj_qc_status") or ""
+    eur_ft_ref = d.get("eur_ft_ref")
+    sj_qc_note = ""
+    if eur is None and sj_qc_status == "all_pre_dip":
+        sj_qc_note = "静蹲跳均存在明显预下沉，暂不评估弹性利用率，建议指导运动员蹲稳停顿 2 秒后直接发力重测。"
+        if eur_ft_ref is not None:
+            sj_qc_note += f"（腾空时间估算参考借力比 {eur_ft_ref:.2f}，仅供动作回看，未纳入正式评分）"
+    elif eur is None and sj_qc_status == "insufficient_quiet":
+        sj_qc_note = "静蹲跳起跳前静止停顿不足 2 秒，暂不评估弹性利用率，建议指导运动员蹲稳停顿满 2 秒后直接发力重测。"
+        if eur_ft_ref is not None:
+            sj_qc_note += f"（腾空时间估算参考借力比 {eur_ft_ref:.2f}，仅供动作回看，未纳入正式评分）"
+
     if not measurable:
-        summary = "本次尚未录入停稳起跳、跳箱反弹或瞬间发力指标，补测后即可评估弹性借力效率。"
+        summary = sj_qc_note or "本次尚未录入停稳起跳、跳箱反弹或瞬间发力指标，补测后即可评估弹性借力效率。"
     elif is_shortcoming:
         prefix = "绝对力量底子不错，但存在“有劲使不出”：" if has_strong_base else "弹性与快速反弹偏弱："
         summary = prefix + evidence_notes[0] + "。"
+        if sj_qc_note:
+            summary += "此外，" + sj_qc_note
     else:
-        summary = f"{meters[0]['label']}达到本档参考水平。其他能力还需结合对应测试。"
+        summary = f"{meters[0]['label']}达到本档参考水平。" + (sj_qc_note if sj_qc_note else "其他能力还需结合对应测试。")
 
-    why_lines = evidence_notes[:3] if evidence_notes else [summary]
+    why_lines = (evidence_notes[:2] + ([sj_qc_note] if sj_qc_note else [])) if evidence_notes else [summary]
     coaching_tips = [
         "看下蹲和起跳能不能连起来，蹲到底不要多停一下。",
         "比较前后两次时，保持手臂姿势、下蹲幅度和起跳要求一致。",
@@ -1548,6 +1602,8 @@ def coach_brief(diag: dict[str, Any], plan: dict[str, Any] | None = None, histor
         val = d.get(key) if d.get(key) is not None else n.get(key)
         if val is not None:
             facts.append([label, f"{abs(val) if key == 'cmj_asym_con' else val:g} {unit}".strip()])
+    if d.get("arm_swing_gain_cm") is not None and d.get("arm_swing_gain_pct") is not None:
+        facts.append(["摆臂起跳增益", f"{d['arm_swing_gain_cm']:+.1f} 厘米（{d['arm_swing_gain_pct']:+.1f}%）"])
     return {
         "valid": True,
         "status": reg_bundle["primary_status"],

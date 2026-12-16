@@ -1,0 +1,4 @@
+# Partner Dual-Plate Force-Time Standard CSV Template (UTF-8 / UTF-8-BOM / GBK supported)
+# Units: time_left_s / time_right_s in seconds (s, reset per trial); fz_left_n / fz_right_n in Newtons (N)
+# Supported test_type: SJ | CMJ | CMJA | SL_CMJ | POGO | TTS | DJ
+athlete_id,athlete_name,test_date,test_time,test_type,trial_index,leg,hand_position,drop_cm,bw_kg,is_prefiltered,time_left_s,fz_left_n,time_right_s,fz_right_n

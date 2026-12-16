@@ -363,8 +363,10 @@ window.WorkbenchCharts = (function () {
     const pw = w - pad.l - pad.r;
     const ph = h - pad.t - pad.b;
 
-    const maxTo = Math.max(cur.phases_ms.takeoff, pb?.phases_ms?.takeoff || 0) + 120;
-    const xMin = -80, xMax = Math.max(900, maxTo);
+    const curTo = cur.phases_ms?.takeoff;
+    const seriesLastT = cur.series.t_ms?.length ? cur.series.t_ms[cur.series.t_ms.length - 1] : 900;
+    const maxTo = Math.max(curTo ?? seriesLastT, pb?.phases_ms?.takeoff || 0) + 120;
+    const xMin = Math.min(-80, cur.series.t_ms?.length ? cur.series.t_ms[0] : -80), xMax = Math.max(900, maxTo);
     const fMin = 0, fMax = 4.2;
     const vMin = -2.2, vMax = 3.8;
 
@@ -385,9 +387,9 @@ window.WorkbenchCharts = (function () {
         ctx.fillText(lbl, (x1 + x2) / 2, pad.t + 12);
       }
     };
-    drawBand(0, phm.unweighting_end, alpha(t.slate, 0.08), "卸载期");
-    drawBand(phm.unweighting_end, phm.braking_end, alpha(t.amber, 0.11), "离心制动");
-    drawBand(phm.braking_end, phm.takeoff, alpha(t.teal, 0.10), "向心推进");
+    if (phm.unweighting_end != null && phm.unweighting_end > 0) drawBand(0, phm.unweighting_end, alpha(t.slate, 0.08), "卸载期");
+    if (phm.unweighting_end != null && phm.braking_end != null && phm.braking_end > phm.unweighting_end) drawBand(phm.unweighting_end, phm.braking_end, alpha(t.amber, 0.11), "离心制动");
+    if (phm.braking_end != null && phm.takeoff != null && phm.takeoff > phm.braking_end) drawBand(phm.braking_end, phm.takeoff, alpha(t.teal, 0.10), "向心推进");
 
     ctx.strokeStyle = t.grid; ctx.setLineDash([4, 4]);
     ctx.beginPath(); ctx.moveTo(pad.l, syF(1.0)); ctx.lineTo(pad.l + pw, syF(1.0)); ctx.stroke();
@@ -421,11 +423,13 @@ window.WorkbenchCharts = (function () {
       });
     }
 
-    ctx.strokeStyle = t.crimson; ctx.lineWidth = 1.2; ctx.setLineDash([2, 2]);
-    ctx.beginPath(); ctx.moveTo(sx(phm.takeoff), pad.t); ctx.lineTo(sx(phm.takeoff), pad.t + ph); ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle = t.crimson; ctx.font = `600 10px ${t.mono}`; ctx.textAlign = "left";
-    ctx.fillText(`TO ${phm.takeoff.toFixed(0)}ms`, sx(phm.takeoff) + 4, pad.t + 26);
+    if (phm.takeoff != null) {
+      ctx.strokeStyle = t.crimson; ctx.lineWidth = 1.2; ctx.setLineDash([2, 2]);
+      ctx.beginPath(); ctx.moveTo(sx(phm.takeoff), pad.t); ctx.lineTo(sx(phm.takeoff), pad.t + ph); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = t.crimson; ctx.font = `600 10px ${t.mono}`; ctx.textAlign = "left";
+      ctx.fillText(`TO ${phm.takeoff.toFixed(0)}ms`, sx(phm.takeoff) + 4, pad.t + 26);
+    }
     ctx.restore();
 
     ctx.strokeStyle = t.axis; ctx.lineWidth = 1;

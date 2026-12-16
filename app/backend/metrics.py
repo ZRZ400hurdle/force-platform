@@ -507,10 +507,11 @@ class Trial:
             if m["heightCm"] - h_imp_cm > 4.5:
                 self.tag("tuck", "疑似空中屈膝收腿，腾空跳高虚高", off, land)
                 self.notes.append(f"腾空法跳高 {m['heightCm']:.1f} cm 明显高于冲量法推算 {h_imp_cm:.1f} cm，请核对落地是否屈膝收腿延迟触地。")
-        # #14: Dual-plate single-leg jump opposite-plate touchdown detection
+        # #14: Dual-plate single-leg jump opposite-plate touchdown detection (auto-detect physical active plate)
         if self.slot in ("SL-CMJ-L", "SL-CMJ-R") and self.l is not None and self.r is not None:
-            stance = self.l if self.slot == "SL-CMJ-L" else self.r
-            free = self.r if self.slot == "SL-CMJ-L" else self.l
+            l_active = float(np.percentile(self.l[self.q_start:off], 90)) >= float(np.percentile(self.r[self.q_start:off], 90))
+            stance = self.l if l_active else self.r
+            free = self.r if l_active else self.l
             if float(np.median(stance[self.q_start:self.q_end])) > 180.0 and float(np.median(free[self.q_start:self.q_end])) < 40.0:
                 touch_thresh = max(45.0, 0.08 * self.bw)
                 touches = runs(free[start : p["endMs"] + 1] > touch_thresh, max(3, int(0.015 * fs)))

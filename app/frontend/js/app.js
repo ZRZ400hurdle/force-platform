@@ -35,6 +35,7 @@
     waveRequest: 0,
     activeWf: null,       // Active Lab Pro waveform analysis
     ingestMode: "manual", // 'manual' | 'csv'
+    batchCsvFilename: "",
     pendingRejectRule: null,
   };
 
@@ -1255,13 +1256,14 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       alertBox.classList.add("hidden");
     }
 
+    const asymTxt = (v) => (v == null ? "—" : `${fmt(Math.abs(v), 2)}%`);
     const cards = [
-      { k: "静立基线校准体重", v: `${cal.bw_kg} kg (${cal.bw_n} N)`, tag: `σ_quiet ${cal.sigma_quiet_n}N` },
-      { k: "腾空法 / 冲量法跳高", v: `${fmt(em.cmj_h_ft_cm)} / ${fmt(em.cmj_h_imp_cm)} cm`, tag: `TTT ${em.cmj_ttt_ms}ms` },
-      { k: "P1 / P2 净冲量", v: `${fmt(em.cmj_p1_ns,1)} / ${fmt(em.cmj_p2_ns,1)} N·s`, tag: `前 100 ms ${fmt(em.cmj_con_impulse_100ms_ns,1)}` },
-      { k: "离心 / 向心峰值功率", v: `${fmt(em.cmj_ecc_peak_power_w_kg,1)} / ${fmt(em.cmj_peak_power_w_kg,1)} W/kg`, tag: `EPF ${fmt(em.cmj_epf_bw,2)} BW` },
-      { k: "双侧分时相冲量差", v: `推进 ${fmt(Math.abs(em.cmj_asym_con_pct),2)}% · 制动 ${fmt(Math.abs(em.cmj_asym_ecc_pct),2)}%`, tag: `落地 ${Math.abs(em.land_asym_pct)}%` },
-      { k: "RB-YMFDXA / MBDI 协同风险", v: mf.available ? `${mf.mbdi_score} / 100` : "-", tag: mf.risk_level || "-", alert: mf.risk_level === "HIGH" },
+      { k: "静立基线校准体重", v: cal.bw_kg == null ? "—" : `${fmt(cal.bw_kg, 2)} kg (${fmt(cal.bw_n, 1)} N)`, tag: cal.sigma_quiet_n == null ? "—" : `σ_quiet ${cal.sigma_quiet_n}N` },
+      { k: "腾空法 / 冲量法跳高", v: `${fmt(em.cmj_h_ft_cm, 2)} / ${fmt(em.cmj_h_imp_cm, 2)} cm`, tag: em.cmj_ttt_ms == null ? "TTT —" : `TTT ${fmt(em.cmj_ttt_ms, 0)}ms` },
+      { k: "P1 / P2 净冲量", v: `${fmt(em.cmj_p1_ns, 1)} / ${fmt(em.cmj_p2_ns, 1)} N·s`, tag: `前 100 ms ${fmt(em.cmj_con_impulse_100ms_ns, 1)}` },
+      { k: "离心 / 向心峰值功率", v: `${fmt(em.cmj_ecc_peak_power_w_kg, 1)} / ${fmt(em.cmj_peak_power_w_kg, 1)} W/kg`, tag: `EPF ${fmt(em.cmj_epf_bw, 2)} BW` },
+      { k: "双侧分时相不对称度", v: `推进 ${asymTxt(em.cmj_asym_con_pct)} · 制动 ${asymTxt(em.cmj_asym_ecc_pct)}`, tag: `落地 ${asymTxt(em.land_asym_pct)}` },
+      { k: "RB-YMFDXA / MBDI 协同风险", v: mf.available ? `${mf.mbdi_score} / 100` : "—", tag: mf.risk_level || "—", alert: mf.risk_level === "HIGH" },
     ];
     $("wf-summary-grid").innerHTML = cards.map((c) => `
       <div class="metric-card ${c.alert ? "is-alert" : ""}">
@@ -1548,6 +1550,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       $("form-manual-ingest").reset();
       $("batch-csv-text").value = "";
       $("batch-csv-file").value = "";
+      state.batchCsvFilename = "";
       state.ingestMode = mode;
       $("ingest-dirty-box").classList.add("hidden");
       $("batch-csv-report").innerHTML = "";
@@ -1629,6 +1632,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     $("batch-csv-file").addEventListener("change", async (e) => {
       const f = e.target.files[0];
       if (!f) return;
+      state.batchCsvFilename = f.name || "";
       $("batch-csv-text").value = await readTextFile(f);
     });
 
@@ -1682,7 +1686,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
         } else {
           const csvText = $("batch-csv-text").value.trim();
           const dedup = Boolean($("batch-csv-dedup") && $("batch-csv-dedup").checked);
-          const res = await API.ingestCsv(csvText, dedup);
+          const res = await API.ingestCsv(csvText, dedup, state.batchCsvFilename || "");
           if (!res.ok) throw new Error(res.data.error || "请检查文件格式。");
           committed = res.data.imported > 0;
           if (res.ok) {

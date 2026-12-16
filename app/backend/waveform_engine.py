@@ -185,6 +185,7 @@ def analyze_cmj_waveform(
     fz_r: np.ndarray,
     fs: int = 1000,
     test_type: str = "CMJ",
+    is_prefiltered: bool = True,
 ) -> dict[str, Any]:
     """
     Channel B deterministic signal processing on 1000Hz dual-plate vertical GRF:
@@ -400,6 +401,31 @@ def analyze_cmj_waveform(
     asym_ecc_signed, _ = _asym_pct(imp_brake_l, imp_brake_r)
     asym_con_signed, _ = _asym_pct(imp_prop_l, imp_prop_r)
 
+    # Partner dual-plate 3-metric bilateral contributions using |L - R| / ((L + R) / 2) * 100%
+    def _mean_asym(lv: float, rv: float) -> dict[str, float | None]:
+        tot_lr = lv + rv
+        if tot_lr <= 1e-9 or lv < 0.0 or rv < 0.0:
+            return {"left_pct": None, "right_pct": None, "asym_pct": None, "signed_asym_pct": None}
+        s_pct = ((lv - rv) / (tot_lr / 2.0)) * 100.0
+        return {
+            "left_pct": round(lv / tot_lr * 100.0, 1),
+            "right_pct": round(rv / tot_lr * 100.0, 1),
+            "asym_pct": round(abs(s_pct), 1),
+            "signed_asym_pct": round(s_pct, 2),
+        }
+
+    idx_bpf_abs = idx_unw_end + int(np.argmax(fz_tot[idx_unw_end : idx_brake_end + 1]))
+    prop_power_tot = fz_tot[idx_brake_end : idx_to + 1] * vel[rel_brake_end:]
+    idx_pp_abs = idx_brake_end + int(np.argmax(prop_power_tot))
+    v_pp_val = max(1e-6, float(vel[idx_pp_abs - idx_onset]))
+    j_con_half_l = float(trapezoid(fz_l[idx_brake_end : idx_to + 1] - 0.5 * bw_n, dx=dt))
+    j_con_half_r = float(trapezoid(fz_r[idx_brake_end : idx_to + 1] - 0.5 * bw_n, dx=dt))
+    bilateral_partner = {
+        "braking_peak_force": _mean_asym(float(fz_l[idx_bpf_abs]), float(fz_r[idx_bpf_abs])),
+        "propulsive_peak_power": _mean_asym(float(fz_l[idx_pp_abs]) * v_pp_val, float(fz_r[idx_pp_abs]) * v_pp_val),
+        "concentric_net_impulse": _mean_asym(j_con_half_l, j_con_half_r),
+    }
+
     # 6. Landing Impact & TTS Stabilization ([0.95*BW, 1.05*BW] sustained for 500ms)
     land_seg = fz_tot[idx_land:]
     land_l = fz_l[idx_land:]
@@ -453,6 +479,8 @@ def analyze_cmj_waveform(
 
     return {
         "fs": fs,
+        "is_prefiltered": bool(is_prefiltered),
+        "bilateral_partner": bilateral_partner,
         "calibration": {
             "bw_kg": round(bw_kg, 2),
             "bw_n": round(bw_n, 1),

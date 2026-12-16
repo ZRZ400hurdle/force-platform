@@ -454,6 +454,15 @@ FIELDS = {
     "imtp_f250_n": "IMTP 250 ms 力 (N)", "sj_rfd": "SJ 峰值 RFD (N/s)",
     "run_vertical_pf_bw": "跑姿等长蹬伸 (BW)", "run_vertical_rfd50": "跑姿蹬伸 50 ms RFD (N/s)",
     "run_horizontal_pf_bw": "跑姿等长伸髋 (BW)",
+    "cmj_asym_power": "CMJ 蹬伸峰值功率左右差 (%)",
+    "cmja_h_cm": "摆臂反向跳高度 (cm)",
+    "arm_swing_gain_cm": "摆臂增高 (cm)",
+    "arm_swing_gain_pct": "摆臂增益率 (%)",
+    "eur_ft_ref": "腾空法参考借力比",
+    "sj_ref_h_cm": "静蹲跳参考高度 (cm)",
+    "sl_cmj_lsi_pct": "单腿跳高对称指数 LSI (%)",
+    "tts_l_ms": "左脚落地稳定时间 (ms)",
+    "tts_r_ms": "右脚落地稳定时间 (ms)",
 }
 EXTRA = set(FIELDS) - {"dj45_rsi_jh", "imtp_f100_n", "imtp_f250_n", "sj_rfd"}
 
@@ -471,6 +480,8 @@ def extra_inputs(raw, pick):
     values["cmj_con_impulse_ns"] = pick("cmj_con_impulse_ns", "propulsive_impulse_ns")
     values["cmj_protocol"] = str(raw.get("cmj_protocol") or "akimbo")
     values["cmj_height_method"] = str(raw.get("cmj_height_method") or "unspecified")
+    values["sj_qc_status"] = str(raw.get("sj_qc_status") or "").strip().lower()
+    values["tts_qc_status"] = str(raw.get("tts_qc_status") or "").strip().lower()
     values["baseline_session"] = str(raw.get("baseline_session", "")).lower() in ("1", "true", "yes")
     values["reported_rsi_mod"] = pick("reported_rsi_mod", "cmj_rsi_mod", "rsi_mod")
     return values
@@ -493,13 +504,14 @@ def validate(norm):
               "sq_1rm", "dl_1rm", "pc_1rm", "floor_clean_kg", "cmj_h_imp_cm", "sl_cmj_l_h_cm", "sl_cmj_r_h_cm",
               "sldj_l_h_m", "sldj_r_h_m", "sldj_l_ct_s", "sldj_r_ct_s", "sldj_l_ft_s", "sldj_r_ft_s",
               "tts_30_s", "land_pf_bw", "dj30_h_m", "dj45_h_m", "dj30_ft_s", "dj45_ft_s", "dj30_rsi_jh",
-              "dj20_ct_s", "dj60_ct_s", "dj20_rsi_ft", "dj60_rsi_ft"):
+              "dj20_ct_s", "dj60_ct_s", "dj20_rsi_ft", "dj60_rsi_ft",
+              "cmja_h_cm", "eur_ft_ref", "sj_ref_h_cm", "sl_cmj_lsi_pct", "tts_l_ms", "tts_r_ms"):
         if norm.get(k) is not None and norm[k] <= 0:
             errors.append({"code": "GATE_NONPOSITIVE", "field": k, "message": f"{k} 必须为正数"})
     # Input unit guardrails only. These limits never assign a performance grade.
     for keys, limit, unit in (
         (("cmj_h_m", "sj_h_m", "sldj_l_h_m", "sldj_r_h_m", "dj30_h_m", "dj45_h_m"), 2.5, "米"),
-        (("cmj_h_ft_cm", "cmj_h_imp_cm", "sl_cmj_l_h_cm", "sl_cmj_r_h_cm"), 250, "厘米"),
+        (("cmj_h_ft_cm", "cmj_h_imp_cm", "sl_cmj_l_h_cm", "sl_cmj_r_h_cm", "cmja_h_cm", "sj_ref_h_cm"), 250, "厘米"),
         (("cmj_ttt_s", "sldj_l_ct_s", "sldj_r_ct_s", "dj45_ct_s", "dj20_ct_s", "dj60_ct_s"), 5, "秒"),
         (("sq_1rm", "dl_1rm", "pc_1rm", "floor_clean_kg"), 1000, "公斤"),
     ):
@@ -508,7 +520,7 @@ def validate(norm):
             if value is not None and value > limit:
                 errors.append({"code": "GATE_UNIT", "field": key,
                                "message": f"{key} 换算后为 {value:g} {unit}，请核对单位和小数点。"})
-    for k in ("cmj_asym_ecc", "cmj_asym_con", "baseline_asym_pct", "hop10_asym_pct", "dj30_asym_pct",
+    for k in ("cmj_asym_ecc", "cmj_asym_con", "cmj_asym_power", "baseline_asym_pct", "hop10_asym_pct", "dj30_asym_pct",
               "tts_asym", "sl_asym_override"):
         if norm.get(k) is not None and abs(norm[k]) > 100:
             errors.append({"code": "GATE_ASYM", "field": k, "message": "侧差请按百分数输入，幅值不超过 100。"})
@@ -574,7 +586,7 @@ def apply_readiness(f, result, safety, bayes, quality):
 
 
 def extend_metrics(d, n):
-    d.update({k: n[k] for k in EXTRA | {"cmj_h_imp_cm", "cmj_fv0_n", "imtp_f100_n", "imtp_f250_n", "sj_rfd"}})
+    d.update({k: n[k] for k in EXTRA | {"cmj_h_imp_cm", "cmj_fv0_n", "imtp_f100_n", "imtp_f250_n", "sj_rfd", "sj_qc_status", "tts_qc_status"}})
     mass = n["bw_kg"]
     bw_n = n["bw_n"]
     if n["floor_clean_kg"]:
@@ -618,6 +630,9 @@ def extend_metrics(d, n):
     if sl_l and sl_r and max(sl_l, sl_r) > 0:
         d["sl_cmj_asym_pct"] = round(abs(sl_l - sl_r) / max(sl_l, sl_r) * 100.0, 2)
         d["sl_cmj_signed_pct"] = round((sl_l - sl_r) / max(sl_l, sl_r) * 100.0, 2)
+        d["sl_cmj_bilateral_asym_pct"] = round(abs(sl_l - sl_r) / ((sl_l + sl_r) / 2.0) * 100.0, 2)
+        if d.get("sl_cmj_lsi_pct") is None:
+            d["sl_cmj_lsi_pct"] = round(min(sl_l, sl_r) / max(sl_l, sl_r) * 100.0, 2)
         if n["cmj_protocol"] != "single" and d.get("cmj_h_cm") and d["cmj_h_cm"] > 0:
             d["sl_dl_ratio"] = round(min(sl_l, sl_r) / d["cmj_h_cm"], 3)
             d["sl_l_dl_ratio"] = round(sl_l / d["cmj_h_cm"], 3)
@@ -626,7 +641,13 @@ def extend_metrics(d, n):
             d["sl_dl_ratio"] = d["sl_l_dl_ratio"] = d["sl_r_dl_ratio"] = None
     else:
         d["sl_cmj_asym_pct"] = d["sl_cmj_signed_pct"] = d["sl_dl_ratio"] = None
+        d["sl_cmj_bilateral_asym_pct"] = None
         d["sl_l_dl_ratio"] = d["sl_r_dl_ratio"] = None
+    if d.get("cmja_h_cm") is not None and d.get("cmj_h_cm") is not None and d["cmj_h_cm"] > 0 and n["cmj_protocol"] == "akimbo":
+        if d.get("arm_swing_gain_cm") is None:
+            d["arm_swing_gain_cm"] = round(d["cmja_h_cm"] - d["cmj_h_cm"], 2)
+        if d.get("arm_swing_gain_pct") is None:
+            d["arm_swing_gain_pct"] = round((d["cmja_h_cm"] - d["cmj_h_cm"]) / d["cmj_h_cm"] * 100.0, 2)
 
 
 def _extract_tier_value(d: dict[str, Any], key: str) -> float | None:

@@ -46,6 +46,7 @@ from .coach import coach_brief, coach_squad_tags, coach_status
 from .biomechanics_engine import (normalize_vendor_payload, parse_flexible_date, run_full_diagnosis,
                                    validate_dirty_data, derive_metrics, determine_fallback_tier)
 from .metrics import _channels, parse_waveform_csv
+from .partner_csv import decode_partner_csv_bytes, is_partner_waveform_csv, process_partner_csv
 from .constants import ARCHETYPE_CATALOG, NORM_LIBRARIES, SUBTYPE_CATALOG
 from .database import WorkbenchDB
 from .prescription_engine import generate_prescription_diff
@@ -434,8 +435,207 @@ class WorkbenchService:
             "alignment_log": align_log,
         }
 
-    def ingest_csv_batch(self, csv_text: str, *, deduplicate: bool = False) -> dict[str, Any]:
-        """Channel A batch CSV import with row-by-row Dirty Data Gate enforcement."""
+    def ingest_partner_csv(
+        self,
+        raw_csv: bytes | str,
+        *,
+        filename: str | None = None,
+        bw_kg_override: float | None = None,
+        is_prefiltered: bool = True,
+        allow_light_smooth: bool = False,
+        deduplicate: bool = False,
+        save_to_db: bool = True,
+        overrides: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """
+        Partner Dual-Plate Force-Time CSV Ingestion -> Trial-Level QC -> Core Kinetics -> Coach Decision Engine.
+        Returns both Channel-A compatible batch import summary (`rows`, `imported`, `blocked`)
+        and rich per-athlete reports (`athlete_reports`) with `diagnosis` and `coach_brief`.
+        """
+        processed = process_partner_csv(
+            raw_csv,
+            filename=filename,
+            bw_kg_override=bw_kg_override,
+            default_is_prefiltered=is_prefiltered,
+            allow_light_smooth=allow_light_smooth,
+            overrides=overrides,
+        )
+        rows_out: list[dict[str, Any]] = []
+        athlete_reports: list[dict[str, Any]] = []
+        imported = 0
+        skipped_duplicates = 0
+        blocked = 0
+
+        for idx, sess in enumerate(processed["athlete_sessions"], start=1):
+            aid = sess["athlete_id"]
+            aname = sess["athlete_name"]
+            payload = dict(sess["workbench_payload"])
+            wf = sess["primary_waveform"]
+            summary = sess["summary"]
+            align_notes: list[str] = [
+                f"解析试次 {summary['trial_counts']['total']} 条（有效 {summary['trial_counts']['valid']} / "
+                f"参考 {summary['trial_counts']['reference_only']} / 拦截 {summary['trial_counts']['invalid_for_scoring']}）"
+            ]
+            if summary["best_jumps"]["sj_qc_status"] == "all_pre_dip":
+                align_notes.append("静蹲跳均存在预下沉，标准 EUR 置空并启用优雅降级")
+            elif summary["best_jumps"]["sj_qc_status"] == "insufficient_quiet":
+                align_notes.append("静蹲跳静止起点不足 2s，标准 EUR 置空并启用优雅降级")
+            align_notes.extend(summary["mass_qc"]["drift_warnings"])
+
+            if payload.get("bw_kg") is None:
+                blocked += 1
+                err_msg = "缺少静站体质量试次（如 CMJ/SJ），请同日导入静站跳跃或传入参考体重 bw_kg。"
+                rows_out.append({
+                    "row": idx,
+                    "athlete_id": aid,
+                    "athlete_name": aname,
+                    "accepted": False,
+                    "tier": "-",
+                    "errors": [err_msg],
+                    "alignment_notes": align_notes,
+                })
+                athlete_reports.append({
+                    "athlete_id": aid,
+                    "athlete_name": aname,
+                    "test_date": sess["test_date"],
+                    "accepted": False,
+                    "errors": [err_msg],
+                    "summary": summary,
+                    "trials": sess["trials"],
+                    "diagnosis": None,
+                    "coach_brief": None,
+                })
+                continue
+
+            try:
+                norm, norm_log = normalize_vendor_payload(payload)
+                dirty = validate_dirty_data(norm)
+                if not dirty["passed"]:
+                    blocked += 1
+                    errs = [e["message"] for e in dirty["errors"]]
+                    rows_out.append({
+                        "row": idx,
+                        "athlete_id": aid,
+                        "athlete_name": aname,
+                        "accepted": False,
+                        "tier": "-",
+                        "errors": errs,
+                        "alignment_notes": align_notes + norm_log,
+                    })
+                    athlete_reports.append({
+                        "athlete_id": aid,
+                        "athlete_name": aname,
+                        "test_date": sess["test_date"],
+                        "accepted": False,
+                        "errors": errs,
+                        "summary": summary,
+                        "trials": sess["trials"],
+                        "diagnosis": None,
+                        "coach_brief": None,
+                    })
+                    continue
+
+                hist_sessions = self._usable_sessions(aid)[0] if self.db.get_athlete(aid) else []
+                prior = [s for s in hist_sessions if s["test_date"] <= norm["test_date"]]
+                hist_metrics = self._extract_history_metrics(prior)
+                diag = run_full_diagnosis(payload, history_sessions=hist_metrics, waveform_data=wf)
+                presc = generate_prescription_diff(diag)
+                brief = coach_brief(diag, presc, hist_metrics)
+
+                sid = None
+                is_dup = False
+                if save_to_db:
+                    if deduplicate and self.db.get_athlete(aid):
+                        existing = self.db.get_sessions(aid, with_waveforms=False)
+                        for ex in existing:
+                            if ex["test_date"] == norm["test_date"]:
+                                ex_n, _ = normalize_vendor_payload(ex["payload"])
+                                if ex_n.get("cmj_h_m") == norm.get("cmj_h_m") and ex_n.get("sj_h_m") == norm.get("sj_h_m"):
+                                    sid = ex["id"]
+                                    is_dup = True
+                                    break
+                    if not is_dup:
+                        sid = self.db.add_session(
+                            athlete_id=aid,
+                            test_date=norm["test_date"],
+                            channel="B" if wf else "A",
+                            tier=diag["tier"]["tier"],
+                            payload=payload,
+                            waveform=wf,
+                            profile=payload,
+                        )
+                if is_dup:
+                    skipped_duplicates += 1
+                else:
+                    imported += 1
+
+                rows_out.append({
+                    "row": idx,
+                    "athlete_id": aid,
+                    "athlete_name": aname,
+                    "accepted": True,
+                    "session_id": sid,
+                    "tier": diag["tier"]["tier"],
+                    "errors": [],
+                    "alignment_notes": align_notes + norm_log,
+                })
+                athlete_reports.append({
+                    "athlete_id": aid,
+                    "athlete_name": aname,
+                    "test_date": norm["test_date"],
+                    "accepted": True,
+                    "session_id": sid,
+                    "summary": summary,
+                    "workbench_payload": payload,
+                    "primary_waveform": wf,
+                    "trials": sess["trials"],
+                    "diagnosis": diag,
+                    "coach_brief": brief,
+                    "prescription": presc,
+                })
+            except (ValueError, TypeError, OverflowError) as exc:
+                blocked += 1
+                rows_out.append({
+                    "row": idx,
+                    "athlete_id": aid,
+                    "athlete_name": aname,
+                    "accepted": False,
+                    "tier": "-",
+                    "errors": [str(exc)],
+                    "alignment_notes": align_notes,
+                })
+
+        return {
+            "mode": "partner_dual_plate_waveform",
+            "encoding": processed["encoding"],
+            "total_trials": processed["total_trials"],
+            "total_rows": len(rows_out),
+            "imported": imported,
+            "skipped_duplicates": skipped_duplicates,
+            "blocked": blocked,
+            "rows": rows_out,
+            "athlete_reports": athlete_reports,
+        }
+
+    def ingest_csv_batch(
+        self,
+        csv_text: str | bytes,
+        *,
+        deduplicate: bool = False,
+        filename: str | None = None,
+        bw_kg_override: float | None = None,
+    ) -> dict[str, Any]:
+        """Channel A batch CSV import + seamless auto-dispatch for Partner Dual-Plate force-time CSVs."""
+        decoded_text, _ = decode_partner_csv_bytes(csv_text)
+        if is_partner_waveform_csv(decoded_text):
+            return self.ingest_partner_csv(
+                decoded_text,
+                filename=filename,
+                bw_kg_override=bw_kg_override,
+                deduplicate=deduplicate,
+                save_to_db=True,
+            )
+        csv_text = decoded_text
         cleaned = str(csv_text or "").lstrip("\ufeff")
         raw_lines = cleaned.splitlines()
         active_lines: list[tuple[int, str]] = []
@@ -721,10 +921,7 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
             raw = self.rfile.read(length) if length > 0 else b"{}"
             ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
             if ctype in ("text/csv", "application/csv", "text/tab-separated-values"):
-                try:
-                    csv_text = raw.decode("utf-8-sig")
-                except UnicodeDecodeError:
-                    csv_text = raw.decode("gb18030")
+                csv_text, _ = decode_partner_csv_bytes(raw)
                 qs = parse_qs(urlparse(self.path).query)
                 params: dict[str, Any] = {k: v[-1] for k, v in qs.items() if v}
                 for num_key in ("fs", "massKg", "bw_kg", "dropCm", "drop_cm"):
@@ -879,7 +1076,35 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                 if path == "/api/v1/ingest/csv":
                     csv_text = body.get("csv_text", "")
                     dedup = str(body.get("deduplicate", "")).lower() in ("true", "1", "yes")
-                    return self._send_json(service.ingest_csv_batch(csv_text, deduplicate=dedup))
+                    fn = body.get("filename")
+                    bw_ov = float(body["bw_kg"]) if body.get("bw_kg") not in (None, "") else None
+                    return self._send_json(service.ingest_csv_batch(csv_text, deduplicate=dedup, filename=fn, bw_kg_override=bw_ov))
+
+                if path == "/api/v1/ingest/partner_csv":
+                    csv_text = body.get("csv_text", "")
+                    dedup = str(body.get("deduplicate", "")).lower() in ("true", "1", "yes")
+                    save_db = str(body.get("save_to_db", "true")).lower() not in ("false", "0", "no")
+                    is_pref = str(body.get("is_prefiltered", "true")).lower() not in ("false", "0", "no")
+                    light_sm = str(body.get("allow_light_smooth", "false")).lower() in ("true", "1", "yes")
+                    bw_raw = body.get("bw_kg_override", body.get("bw_kg"))
+                    bw_ov = float(bw_raw) if bw_raw not in (None, "") else None
+                    ov = {
+                        k: body[k]
+                        for k in ("athlete_id", "athlete_name", "test_type", "trial_index", "leg", "test_date", "sport_position", "team", "sex", "drop_cm")
+                        if body.get(k) not in (None, "")
+                    }
+                    return self._send_json(
+                        service.ingest_partner_csv(
+                            csv_text,
+                            filename=body.get("filename"),
+                            bw_kg_override=bw_ov,
+                            is_prefiltered=is_pref,
+                            allow_light_smooth=light_sm,
+                            deduplicate=dedup,
+                            save_to_db=save_db,
+                            overrides=ov,
+                        )
+                    )
 
                 if path == "/api/v1/sessions/delete":
                     aid = str(body.get("athlete_id") or "").strip()

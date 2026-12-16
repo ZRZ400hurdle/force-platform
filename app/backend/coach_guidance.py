@@ -56,6 +56,12 @@ def comparisons(d, n, history):
 def next_test(d, n, missing):
     if n["cmj_protocol"] == "single":
         return "补测双脚叉腰下蹲跳，单脚跳高不套用双脚跳的标准。"
+    if d.get("eur") is None and n.get("sj_qc_status") == "all_pre_dip":
+        return "静蹲跳均存在明显预下沉，暂不评估弹性利用率，建议指导运动员蹲稳停顿 2 秒后直接发力重测。"
+    if d.get("eur") is None and n.get("sj_qc_status") == "insufficient_quiet":
+        return "静蹲跳起跳前静止停顿不足 2 秒，暂不评估弹性利用率，建议指导运动员蹲稳停顿满 2 秒后直接发力重测。"
+    if d.get("tts_30_ms") is None and n.get("tts_qc_status") == "releft_plate":
+        return "单脚落地测试在站稳前再次离板，暂未取得有效站稳时间，建议指导运动员落地后稳住单脚满 1 秒重测。"
     if n.get("sl_cmj_l_h_cm") is not None and n.get("sl_cmj_r_h_cm") is None:
         return "补测右脚单脚跳高度，和左脚用同样的动作。"
     if n.get("sl_cmj_r_h_cm") is not None and n.get("sl_cmj_l_h_cm") is None:
@@ -441,7 +447,7 @@ def build_dimension_advice(key, dim, d, n, tier_mode="regular", review="none"):
                 "确认当天睡眠、场地鞋具和测力台归零无误，留意脚踝、跟腱与膝前是否有酸痛或僵硬。",
                 "小幅垫步时落地声音必须轻快，一旦出现脚跟沉重砸地或发软立即停练。",
             ],
-            "next_step": "复核门槛：同条件复测落地站稳回到 1300 毫秒以内且起跳效率回升至个人基线附近，下一课先从低幅原地跳开始恢复。",
+            "next_step": ("静蹲跳均存在明显预下沉，暂不评估弹性利用率，建议指导运动员蹲稳停顿 2 秒后直接发力重测；" if (d.get("eur") is None and n.get("sj_qc_status") == "all_pre_dip") else "") + "复核门槛：同条件复测落地站稳回到 1300 毫秒以内且起跳效率回升至个人基线附近，下一课先从低幅原地跳开始恢复。",
         }
 
     # 2. Missing / unmeasured dimension: how to test + safe baseline drills
@@ -476,10 +482,20 @@ def build_dimension_advice(key, dim, d, n, tier_mode="regular", review="none"):
                 ],
                 "next_step": "补录有效力量数据后，系统将自动评估底盘力量档位，并判断已有力量能否顺利转成跳高。",
             }
+        sj_st = n.get("sj_qc_status") or ""
+        miss_head = (
+            "静蹲跳均存在明显预下沉，暂不评估弹性利用率，建议指导运动员蹲稳停顿 2 秒后直接发力重测。"
+            if sj_st == "all_pre_dip"
+            else (
+                "静蹲跳起跳前静止停顿不足 2 秒，暂不评估弹性利用率，建议指导运动员蹲稳停顿满 2 秒后直接发力重测。"
+                if sj_st == "insufficient_quiet"
+                else "本次暂缺起跳速度或快速反弹记录，补记下蹲跳起跳用时或 30 厘米跳下反弹即可解锁完整分析。"
+            )
+        )
         return {
             "mode": "missing",
             "mode_tag": "暂缺数据 · 补测与打底方案",
-            "headline": "本次暂缺起跳速度或快速反弹记录，补记下蹲跳起跳用时或 30 厘米跳下反弹即可解锁完整分析。",
+            "headline": miss_head,
             "drills": [
                 "优先补测：记录同一次双脚叉腰下蹲跳的跳高和从开始下蹲到离地的用时；有条件时加测 30 厘米跳箱反弹的触地时间与跳高。",
                 "日常打底：热身末尾加入双脚原地下蹲跳（3 组，每组 4 次，充分休息）+ 轻快原地脚踝弹性垫步（3 组，每组 10 次）。",
@@ -557,10 +573,15 @@ def build_dimension_advice(key, dim, d, n, tier_mode="regular", review="none"):
         if tier_mode == "regular"
         else "已达精英高水平组弹性标准，严控跳跃总量、保持高神经清晰度是维持顶尖弹跳的关键。"
     )
+    sj_st_bal = n.get("sj_qc_status") or ""
+    if d.get("eur") is None and sj_st_bal == "all_pre_dip":
+        next_hint = "静蹲跳均存在明显预下沉，暂不评估弹性利用率，建议指导运动员蹲稳停顿 2 秒后直接发力重测。"
+    elif d.get("eur") is None and sj_st_bal == "insufficient_quiet":
+        next_hint = "静蹲跳起跳前静止停顿不足 2 秒，暂不评估弹性利用率，建议指导运动员蹲稳停顿满 2 秒后直接发力重测。"
     return {
         "mode": "maintain",
         "mode_tag": f"本项达标 · {tier_name}巩固与进阶",
-        "headline": "力量转化与快速反弹表现达标，通过“低量高质”的快速弹跳维持脚踝弹簧敏锐度。",
+        "headline": "已测起跳节奏与快速反弹表现达标，通过“低量高质”的快速弹跳维持脚踝弹簧敏锐度。" if (d.get("eur") is None and sj_st_bal in ("all_pre_dip", "insufficient_quiet")) else "力量转化与快速反弹表现达标，通过“低量高质”的快速弹跳维持脚踝弹簧敏锐度。",
         "drills": [
             "高质量弹跳维持（每周 1 至 2 次）：30 厘米跳箱快速反弹跳 3 至 4 组，每组 4 至 5 次（触地干脆、跳高不掉，组休 2 分钟），安排在热身后体力最充沛时段。",
             f"爆发衔接进阶：连续低栏快跳 3 组，每组 5 至 6 次，或膝上快速高翻 3 组，每组 3 次（70% 至 75%{pc_hint}），保持全身快速蹬伸协同。",
