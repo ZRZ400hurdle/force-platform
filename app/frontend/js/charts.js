@@ -317,7 +317,7 @@ window.WorkbenchCharts = (function () {
     const entries = [
       ["静立", 1], ["100 ms", d.imtp_f100_n == null ? null : d.imtp_f100_n / d.bw_n],
       ["250 ms", d.imtp_f250_n == null ? null : d.imtp_f250_n / d.bw_n], ["峰值", d.imtp_rel],
-    ];
+    ].filter(([, value]) => value != null);
     if (d.imtp_rel == null || d.imtp_is_proxy) {
       drawEmptyNotice(ctx, w, h, t, "待补 IMTP 实测峰值力");
       return;
@@ -335,11 +335,7 @@ window.WorkbenchCharts = (function () {
       const x = 44 + col * (i + .5);
       ctx.textAlign = "center"; ctx.fillStyle = t.muted;
       ctx.fillText(label, x, h - 15);
-      if (val == null) {
-        ctx.fillText("未测", x, sy(.5));
-        return;
-      }
-      ctx.fillStyle = i === 3 ? t.teal : t.cobalt;
+      ctx.fillStyle = label === "峰值" ? t.teal : t.cobalt;
       ctx.fillRect(x - col * .23, sy(val), col * .46, sy(0) - sy(val));
       ctx.fillText(val.toFixed(2), x, sy(val) - 8);
     });
@@ -465,7 +461,7 @@ window.WorkbenchCharts = (function () {
     const d = diagnosis.derived;
     const gateA = diagnosis.gates.safety_mahalanobis;
 
-    const splitX = Math.round(w * 0.68);
+    const splitX = gateA.complete ? Math.round(w * 0.68) : w;
     const pad = { l: 112, r: 16, t: 28, b: 32 };
     const bwArea = splitX - pad.l - 12;
     const midX = pad.l + bwArea / 2;
@@ -477,7 +473,8 @@ window.WorkbenchCharts = (function () {
       { label: "2. CMJ 离心制动", val: d.cmj_asym_ecc, desc: "双腿下蹲急停阶段左右冲量差（易藏伤后代偿）" },
       { label: "3. 30cm 落地缓冲", val: d.tts_asym, desc: "30cm 跳箱着地峰值/冲量左右偏载" },
       { label: "4. 单腿叉腰 DJ", val: d.ila_rsi_signed ?? d.ila_rsi_pct, desc: "去摆臂单腿跌落跳 RSI 左右真实失衡" },
-    ];
+    ].filter(row => row.val != null);
+    if (!rows.length) return;
 
     const plotTop = pad.t;
     const plotH = h - pad.t - pad.b;
@@ -514,10 +511,6 @@ window.WorkbenchCharts = (function () {
 
       ctx.fillStyle = t.ink; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "right"; ctx.textBaseline = "middle";
       ctx.fillText(row.label, pad.l - 10, cy);
-      if (row.val == null) {
-        ctx.fillStyle = t.muted; ctx.textAlign = "left"; ctx.fillText("未测", midX + 8, cy);
-        return;
-      }
 
       const bx = clamped >= 0 ? midX : midX + clamped * pxPerPct;
       const bw = Math.max(3, Math.abs(clamped) * pxPerPct);
@@ -535,6 +528,7 @@ window.WorkbenchCharts = (function () {
     });
 
     // Right Panel: Mahalanobis D_M^2 Chi-Square Gauge
+    if (!gateA.complete) return;
     const gx = splitX + 10;
     const gw = w - gx - 12;
     ctx.strokeStyle = t.grid;
@@ -544,10 +538,6 @@ window.WorkbenchCharts = (function () {
     ctx.fillText("马氏距离风控仪", gx + gw / 2, 24);
     ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`;
     ctx.fillText("4D χ²(df=4) 联合分布", gx + gw / 2, 39);
-    if (!gateA.complete) {
-      ctx.fillText("四项待补齐", gx + gw / 2, h / 2);
-      return;
-    }
 
     const cx = gx + gw / 2;
     const cyGauge = h * 0.56;
@@ -681,7 +671,9 @@ window.WorkbenchCharts = (function () {
     ctx.font = `600 10.5px ${t.sans}`; ctx.textAlign = "left";
     ctx.fillStyle = t.cobalt; ctx.fillText("■/— RSI_FT (左轴)", pad.l + 6, 15);
     ctx.fillStyle = t.amber; ctx.fillText("-- 触地时间 CT (右轴)", pad.l + 125, 15);
-    ctx.fillStyle = t.teal; ctx.fillText(bc.optimal_box_cm == null ? "待补测" : `候选 ${bc.optimal_box_cm}cm`, pad.l + 265, 15);
+    if (bc.optimal_box_cm != null) {
+      ctx.fillStyle = t.teal; ctx.fillText(`候选 ${bc.optimal_box_cm}cm`, pad.l + 265, 15);
+    }
   }
 
   // =========================================================================
@@ -1070,35 +1062,37 @@ window.WorkbenchCharts = (function () {
     const { ctx, w, h, t, hits } = env;
     const d = diagnosis.derived;
 
-    const mid = Math.round(w * 0.52);
-    // --- Left: Barbell Relative Strength vs Benchmarks + APR Balance Bar ---
-    const padL = { l: 74, r: 18, t: 28, b: 64 };
-    const lw = mid - padL.l - padL.r;
-    const lh = h - padL.t - padL.b;
+    const haveStrength = [d.sq_rel, d.dl_rel, d.pc_rel].some(value => value != null);
+    const haveRebound = [d.dj30_rsi_ft, d.sl_l_rsi, d.sl_r_rsi, d.bld_h_pct].some(value => value != null);
+    const mid = haveStrength && haveRebound ? Math.round(w * 0.52) : haveStrength ? w : 0;
+    if (haveStrength) {
+      // --- Left: Barbell Relative Strength vs Benchmarks + APR Balance Bar ---
+      const padL = { l: 74, r: 18, t: 28, b: 64 };
+      const lw = mid - padL.l - padL.r;
+      const lh = h - padL.t - padL.b;
 
-    ctx.fillStyle = t.ink; ctx.font = `700 11px ${t.sans}`; ctx.textAlign = "left";
-    ctx.fillText("前后动力链相对力量与 APR 平衡", 12, 15);
+      ctx.fillStyle = t.ink; ctx.font = `700 11px ${t.sans}`; ctx.textAlign = "left";
+      ctx.fillText("前后动力链相对力量与 APR 平衡", 12, 15);
 
-    const bars = [
-      { lbl: "深蹲 SQ", val: d.sq_rel, bench: 2.0, min: 1.6, max: 2.8, unit: "BW" },
-      { lbl: "硬拉 DL", val: d.dl_rel, bench: 2.3, min: 1.9, max: 2.8, unit: "BW" },
-      { lbl: "膝上高翻", val: d.pc_rel, bench: 1.3, min: 1.05, max: 2.8, unit: "BW" },
-    ];
-    const rH = lh / bars.length;
-    bars.forEach((b, i) => {
-      const cy = padL.t + i * rH + rH / 2;
-      ctx.fillStyle = t.ink2; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "right"; ctx.textBaseline = "middle";
-      ctx.fillText(b.lbl, padL.l - 8, cy);
+      const bars = [
+        { lbl: "深蹲 SQ", val: d.sq_rel, bench: 2.0, min: 1.6, max: 2.8, unit: "BW" },
+        { lbl: "硬拉 DL", val: d.dl_rel, bench: 2.3, min: 1.9, max: 2.8, unit: "BW" },
+        { lbl: "膝上高翻", val: d.pc_rel, bench: 1.3, min: 1.05, max: 2.8, unit: "BW" },
+      ].filter(bar => bar.val != null);
+      const rH = lh / bars.length;
+      bars.forEach((b, i) => {
+        const cy = padL.t + i * rH + rH / 2;
+        ctx.fillStyle = t.ink2; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+        ctx.fillText(b.lbl, padL.l - 8, cy);
 
-      // Track & benchmark marker
-      ctx.fillStyle = alpha(t.slate, 0.08);
-      ctx.fillRect(padL.l, cy - 9, lw, 18);
-      const bxBench = padL.l + (b.bench / b.max) * lw;
-      ctx.strokeStyle = t.teal; ctx.lineWidth = 1.5; ctx.setLineDash([3, 2]);
-      ctx.beginPath(); ctx.moveTo(bxBench, cy - 13); ctx.lineTo(bxBench, cy + 13); ctx.stroke();
-      ctx.setLineDash([]);
+        // Track & benchmark marker
+        ctx.fillStyle = alpha(t.slate, 0.08);
+        ctx.fillRect(padL.l, cy - 9, lw, 18);
+        const bxBench = padL.l + (b.bench / b.max) * lw;
+        ctx.strokeStyle = t.teal; ctx.lineWidth = 1.5; ctx.setLineDash([3, 2]);
+        ctx.beginPath(); ctx.moveTo(bxBench, cy - 13); ctx.lineTo(bxBench, cy + 13); ctx.stroke();
+        ctx.setLineDash([]);
 
-      if (b.val != null) {
         const bw = Math.min(lw, (b.val / b.max) * lw);
         const col = b.val < b.min ? t.crimson : (b.val >= b.bench ? t.teal : t.cobalt);
         ctx.fillStyle = alpha(col, 0.84);
@@ -1109,26 +1103,27 @@ window.WorkbenchCharts = (function () {
           type: "rect", x: padL.l, y: cy - 12, w: lw, h: 24,
           html: `<b>${b.lbl} 相对力量</b><br>实测: <b>${b.val.toFixed(2)} BW</b><br>竞技下限: ${b.min} BW · 精英标尺: ${b.bench} BW`,
         });
-      }
-    });
+      });
 
-    // APR Gauge Bar at Bottom-Left (0.65 .. 1.05, golden 0.78..0.90)
-    const gy = h - 32;
-    const gx = 16, gw = mid - 32;
-    const mapApr = (v) => gx + ((Math.min(1.06, Math.max(0.64, v)) - 0.64) / 0.42) * gw;
-    ctx.fillStyle = alpha(t.slate, 0.12); ctx.fillRect(gx, gy - 5, gw, 10);
-    ctx.fillStyle = alpha(t.teal, 0.35); ctx.fillRect(mapApr(0.78), gy - 5, mapApr(0.90) - mapApr(0.78), 10);
-    ctx.fillStyle = t.muted; ctx.font = `9.5px ${t.sans}`;
-    ctx.textAlign = "left"; ctx.fillText("后强前弱(<0.74)", gx, gy + 16);
-    ctx.textAlign = "center"; ctx.fillText("APR均衡 0.78-0.90", mapApr(0.84), gy + 16);
-    ctx.textAlign = "right"; ctx.fillText("前强后弱(>0.93)", gx + gw, gy + 16);
-    if (d.apr != null) {
-      const px = mapApr(d.apr);
-      ctx.beginPath(); ctx.arc(px, gy, 5.5, 0, Math.PI * 2);
-      ctx.fillStyle = (d.apr > 0.93 || d.apr < 0.74) ? t.crimson : t.cobalt; ctx.fill();
-      ctx.fillStyle = t.ink; ctx.font = `700 10px ${t.mono}`; ctx.textAlign = "center";
-      ctx.fillText(`APR=${d.apr.toFixed(2)}`, px, gy - 12);
+      if (d.apr != null) {
+        // APR Gauge Bar at Bottom-Left (0.65 .. 1.05, golden 0.78..0.90)
+        const gy = h - 32;
+        const gx = 16, gw = mid - 32;
+        const mapApr = (v) => gx + ((Math.min(1.06, Math.max(0.64, v)) - 0.64) / 0.42) * gw;
+        ctx.fillStyle = alpha(t.slate, 0.12); ctx.fillRect(gx, gy - 5, gw, 10);
+        ctx.fillStyle = alpha(t.teal, 0.35); ctx.fillRect(mapApr(0.78), gy - 5, mapApr(0.90) - mapApr(0.78), 10);
+        ctx.fillStyle = t.muted; ctx.font = `9.5px ${t.sans}`;
+        ctx.textAlign = "left"; ctx.fillText("后强前弱(<0.74)", gx, gy + 16);
+        ctx.textAlign = "center"; ctx.fillText("APR均衡 0.78-0.90", mapApr(0.84), gy + 16);
+        ctx.textAlign = "right"; ctx.fillText("前强后弱(>0.93)", gx + gw, gy + 16);
+        const px = mapApr(d.apr);
+        ctx.beginPath(); ctx.arc(px, gy, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = (d.apr > 0.93 || d.apr < 0.74) ? t.crimson : t.cobalt; ctx.fill();
+        ctx.fillStyle = t.ink; ctx.font = `700 10px ${t.mono}`; ctx.textAlign = "center";
+        ctx.fillText(`APR=${d.apr.toFixed(2)}`, px, gy - 12);
+      }
     }
+    if (!haveRebound) return;
 
     // Divider
     ctx.strokeStyle = t.grid;
@@ -1146,24 +1141,22 @@ window.WorkbenchCharts = (function () {
       { lbl: "左腿单跳", val: d.sl_l_rsi, col: t.sky },
       { lbl: "右腿单跳", val: d.sl_r_rsi, col: (d.ila_rsi_pct || 0) > 15 ? t.crimson : t.teal },
       { lbl: "左+右和", val: (d.sl_l_rsi && d.sl_r_rsi) ? +(d.sl_l_rsi + d.sl_r_rsi).toFixed(2) : null, col: t.violet },
-    ];
+    ].filter(item => item.val != null);
     const maxR = Math.max(3.5, ...itemsR.map((x) => x.val || 0)) * 1.12;
-    const bwR = Math.min(34, (rw / itemsR.length) * 0.56);
+    const bwR = Math.min(34, (rw / Math.max(1, itemsR.length)) * 0.56);
 
     itemsR.forEach((it, i) => {
       const cx = padR.l + ((i + 0.5) / itemsR.length) * rw;
-      if (it.val != null) {
-        const bh = (it.val / maxR) * rh;
-        const y = padR.t + rh - bh;
-        ctx.fillStyle = alpha(it.col, 0.85);
-        ctx.fillRect(cx - bwR / 2, y, bwR, bh);
-        ctx.fillStyle = it.col; ctx.font = `700 10px ${t.mono}`; ctx.textAlign = "center";
-        ctx.fillText(it.val.toFixed(2), cx, y - 6);
-        hits.push({
-          type: "rect", x: cx - bwR / 2, y, w: bwR, h: bh,
-          html: `<b>${it.lbl}</b><br>RSI: <b>${it.val.toFixed(2)}</b><br>USR保有率: ${d.usr ?? "-"} · 双侧赤字 BLD: ${d.bld_h_pct ?? "-"}%`,
-        });
-      }
+      const bh = (it.val / maxR) * rh;
+      const y = padR.t + rh - bh;
+      ctx.fillStyle = alpha(it.col, 0.85);
+      ctx.fillRect(cx - bwR / 2, y, bwR, bh);
+      ctx.fillStyle = it.col; ctx.font = `700 10px ${t.mono}`; ctx.textAlign = "center";
+      ctx.fillText(it.val.toFixed(2), cx, y - 6);
+      hits.push({
+        type: "rect", x: cx - bwR / 2, y, w: bwR, h: bh,
+        html: `<b>${it.lbl}</b><br>RSI: <b>${it.val.toFixed(2)}</b>`,
+      });
       ctx.fillStyle = t.muted; ctx.font = `10px ${t.sans}`; ctx.textAlign = "center";
       ctx.fillText(it.lbl, cx, padR.t + rh + 13);
     });
@@ -1171,7 +1164,9 @@ window.WorkbenchCharts = (function () {
     ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(padR.l, padR.t); ctx.lineTo(padR.l, padR.t + rh); ctx.lineTo(padR.l + rw, padR.t + rh); ctx.stroke();
     ctx.fillStyle = t.ink2; ctx.font = `600 10px ${t.mono}`; ctx.textAlign = "center";
-    ctx.fillText(`USR=${d.usr ?? "-"} (红线<0.45) | BLD_H=${d.bld_h_pct ?? "-"}%`, padR.l + rw / 2, h - 12);
+    const metrics = [d.usr != null ? `USR=${d.usr} (红线<0.45)` : "",
+      d.bld_h_pct != null ? `BLD_H=${d.bld_h_pct}%` : ""].filter(Boolean);
+    ctx.fillText(metrics.join(" | "), padR.l + rw / 2, h - 12);
   }
 
   // =========================================================================
@@ -1181,7 +1176,7 @@ window.WorkbenchCharts = (function () {
     const env = setupCanvas(canvasId);
     if (!env) return;
     const { ctx, w, h, t, hits } = env;
-    const items = (diagnosis.z_profile && diagnosis.z_profile.items) || [];
+    const items = (diagnosis.z_profile?.items || []).filter(item => item.z_score != null);
     if (!items.length) return;
 
     const pad = { l: 148, r: 58, t: 26, b: 30 };
@@ -1203,7 +1198,7 @@ window.WorkbenchCharts = (function () {
     });
 
     ctx.fillStyle = t.muted; ctx.font = `10px ${t.sans}`; ctx.textAlign = "center";
-    ctx.fillText("灰带 = 个人中位数 ± 1 MAD · 空白项缺测或历史不足", sx(0), 14);
+    ctx.fillText("灰带 = 个人中位数 ± 1 MAD", sx(0), 14);
 
     items.forEach((it, idx) => {
       const cy = pad.t + idx * rowH + rowH / 2;
@@ -1224,14 +1219,11 @@ window.WorkbenchCharts = (function () {
 
         ctx.fillStyle = col; ctx.font = `700 10.5px ${t.mono}`; ctx.textAlign = "left";
         ctx.fillText(`${zc >= 0 ? "+" : ""}${zc.toFixed(2)}`, pad.l + pw + 6, cy);
-      } else {
-        ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`; ctx.textAlign = "left";
-        ctx.fillText("缺省", pad.l + pw + 6, cy);
       }
 
       hits.push({
         type: "rect", x: 0, y: cy - rowH / 2, w, h: rowH,
-        html: `<b>${it.label}</b><br>实测值: <b>${it.value ?? "未测"} ${it.unit}</b><br>个人中位 (n=${it.n}): ${it.median ?? "-"} (IQR: ${it.p25 ?? "-"}–${it.p75 ?? "-"})<br>修正 Z-Score: <b>${it.z_score ?? "-"}</b>`,
+        html: `<b>${it.label}</b><br>实测值: <b>${it.value} ${it.unit}</b><br>个人中位 (n=${it.n}): ${it.median ?? "-"} (IQR: ${it.p25 ?? "-"}–${it.p75 ?? "-"})<br>修正 Z-Score: <b>${it.z_score ?? "-"}</b>`,
       });
     });
   }
@@ -2163,15 +2155,21 @@ window.WorkbenchCharts = (function () {
     ctx.fillText(visual.base_tag || "对比停稳起跳、快速下蹲、0.25秒快速发力与落地回弹速度", pad.l + pw / 2, h - 7);
   }
 
+  function hasVisualData(dim) {
+    const visual = dim?.visual;
+    return Boolean(visual && (visual.bars?.length || visual.gauges?.length
+      || visual.meters?.length || visual.jump_compare));
+  }
+
   // Build from the selected session, never from stale or hidden DOM pixels.
-  function exportCoachPng(record, bundle, choice, view = "coach") {
+  function exportVisualPng(record, bundle) {
     const sheet = document.createElement("canvas");
     const width = 760;
     const drawings = [];
     const scratch = sheet.getContext("2d");
     let y = 28;
     const ink = "#11263c", gray = "#415469";
-    const accent = bundle.review === "stop" ? "#ae2637" : "#125b90";
+    const accent = "#125b90";
     function paragraph(text, size = 15, color = ink, bold = false) {
       if (!text) return;
       const font = (bold ? "700 " : "400 ") + size + 'px "Microsoft YaHei", sans-serif';
@@ -2190,45 +2188,24 @@ window.WorkbenchCharts = (function () {
       y += 6;
     }
     paragraph([record.athlete.name, record.test_date, bundle.tier_label, "测试 #" + record.session_id].join("    ·    "), 16, gray, true);
-    if (view === "coach") {
-      paragraph(choice.recommended || bundle.review === "stop" ? bundle.headline : "本阶段选择 · " + choice.title, 24, accent, true);
-      paragraph(choice.action || bundle.priority_advice, 17);
-      if (bundle.conversion) {
-        paragraph("力量转化 · " + bundle.conversion.grade, 16, accent, true);
-        paragraph(bundle.conversion.note, 15);
-      }
-      for (const dim of bundle.dimensions) {
-        if (dim.measurable) paragraph(dim.title + " · " + dim.summary, 15);
-      }
-      const sections = choice.decision || [
-        { title: "为什么这么判", lines: choice.why_lines || [] },
-        { title: "现场观察", lines: choice.coaching_tips || [] },
-        { title: "下次复测", lines: [choice.plan.retest_goal] },
-      ];
-      for (const {title, lines} of sections) {
-        paragraph(title, 16, accent, true);
-        for (const line of lines) paragraph(line, 15);
-      }
-    } else {
-      paragraph("数据可视化", 24, "#125b90", true);
-      const cmp = record.coach_brief.comparison;
-      if (cmp?.pairs.length) paragraph("对比 " + cmp.date + "    " + cmp.pairs.map(p =>
-        p.label + " " + p.before + " → " + p.now + "（" + p.change + "）").join("    "), 14, gray);
-      paragraph(record.coach_brief.facts.map(pair => pair.join(" ")).join("    "), 14, gray);
-      const render = { asymmetry: drawCoachAsymmetryChart, strength: drawCoachStrengthChart, elasticity: drawCoachElasticityChart };
-      for (const dim of bundle.dimensions) {
-        if (!Object.values(dim.visual).some(v => Array.isArray(v) && v.length)) continue;
-        y += 12;
-        paragraph(dim.title + "    ·    " + dim.level_label, 17, dim.is_shortcoming ? "#a44b12" : ink, true);
-        const frame = document.createElement("div");
-        const canvas = document.createElement("canvas");
-        frame.appendChild(canvas);
-        render[dim.key](canvas, {visual: dim.visual, tierMode: bundle.tier_mode});
-        drawings.push({canvas, y});
-        y += canvas.height / 2 + 6;
-      }
+    paragraph("数据可视化", 24, "#125b90", true);
+    const cmp = record.coach_brief.comparison;
+    if (cmp?.pairs.length) paragraph("对比 " + cmp.date + "    " + cmp.pairs.map(p =>
+      p.label + " " + p.before + " → " + p.now + "（" + p.change + "）").join("    "), 14, gray);
+    paragraph(record.coach_brief.facts.map(pair => pair.join(" ")).join("    "), 14, gray);
+    const render = { asymmetry: drawCoachAsymmetryChart, strength: drawCoachStrengthChart, elasticity: drawCoachElasticityChart };
+    for (const dim of bundle.dimensions) {
+      if (!hasVisualData(dim)) continue;
+      y += 12;
+      paragraph(dim.title + (dim.measurable ? "    ·    " + dim.level_label : ""), 17, dim.is_shortcoming ? "#a44b12" : ink, true);
+      const frame = document.createElement("div");
+      const canvas = document.createElement("canvas");
+      frame.appendChild(canvas);
+      render[dim.key](canvas, {visual: dim.visual, tierMode: bundle.tier_mode});
+      drawings.push({canvas, y});
+      y += canvas.height / 2 + 6;
     }
-    paragraph("力台数据解读工作台    ·    已测项目用于训练观察，缺测项目未计为达标。", 12, gray);
+    paragraph("力台数据解读工作台", 12, gray);
     sheet.width = width * 2;
     sheet.height = Math.ceil(y + 20) * 2;
     const ctx = sheet.getContext("2d");
@@ -2247,7 +2224,7 @@ window.WorkbenchCharts = (function () {
       }
     }
     const link = document.createElement("a");
-    link.download = [record.athlete.name, record.test_date, record.session_id, bundle.tier_label, view === "visual" ? "数据可视化" : "教练决策"]
+    link.download = [record.athlete.name, record.test_date, record.session_id, bundle.tier_label, "数据可视化"]
       .join("_").replace(/[\\/:*?"<>|]/g, "_").slice(0, 140) + ".png";
     link.href = sheet.toDataURL("image/png");
     if (!link.href.startsWith("data:image/png")) throw new Error("图片未生成");
@@ -2283,7 +2260,8 @@ window.WorkbenchCharts = (function () {
     drawCoachAsymmetryChart,
     drawCoachStrengthChart,
     drawCoachElasticityChart,
-    exportCoachPng,
+    exportVisualPng,
+    hasVisualData,
     exportCanvasPng,
   };
 })();

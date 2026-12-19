@@ -40,14 +40,10 @@ for (const width of [320, 850]) {
   for (const rec of records) {
     const { diagnosis, waveforms, trajectory_3, coach_brief, athlete } = rec;
     for (const info of Object.values(coach_brief.tiers)) {
-      for (const choice of info.choices) {
-        lastDownload = null;
-        charts.exportCoachPng(rec, info, choice, "coach");
-        assert(lastDownload.includes("教练决策"));
-        charts.exportCoachPng(rec, info, choice, "visual");
-        assert(lastDownload.includes("数据可视化"));
-        assert(lastDownload.endsWith(".png") && lastDownload.includes(rec.test_date));
-      }
+      lastDownload = null;
+      charts.exportVisualPng(rec, info);
+      assert(lastDownload.includes("数据可视化"));
+      assert(lastDownload.endsWith(".png") && lastDownload.includes(rec.test_date));
     }
     const opts = { diagnosis, trajectory: trajectory_3, squadPoints: rec.points, ellipse: null,
       activeAthleteId: athlete.id, waveforms, wf: waveforms.current, mf: waveforms.current?.multifractal,

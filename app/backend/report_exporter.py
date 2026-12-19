@@ -45,7 +45,8 @@ def coach_lines(diagnosis, prescription, brief=None, tier="regular", focus=""):
     yield f"{bundle['tier_label']} · {title}"
     yield "本次安排 · " + selected["action"]
     for item in bundle["dimensions"]:
-        yield item["title"] + " · " + item["summary"]
+        if item["measurable"]:
+            yield item["title"] + " · " + item["summary"]
     conversion = bundle.get("conversion")
     if conversion:
         yield "力量转化 · " + conversion["note"]
@@ -63,9 +64,18 @@ def coach_lines(diagnosis, prescription, brief=None, tier="regular", focus=""):
 def standard_lines(diagnosis):
     f = diagnosis["standards"]
     m, p = f["monitoring"], f["phase"]
-    yield f"CMJ · {f['label']} / 当日 {f['today_label']} · {diagnosis['readiness']['light_label']} · {f['version']}"
-    yield " / ".join(f["trace"])
-    yield f"个人监测 {m['flag']} · 基线 {m['baseline'] or '待测'} · {m['note']}"
+    groups = {"GOLD", "PURPLE", "WHITE"}
+    labels = [f["label"]] if f["group"] in groups else []
+    if f["today"] in groups:
+        labels.append("当日 " + f["today_label"])
+    if labels:
+        yield "CMJ · " + " / ".join(labels) + " · " + f["version"]
+    if f["group"] in groups:
+        yield " / ".join(step for step in f["trace"] if "未测" not in step)
+    if m["flag"] != "INSUFFICIENT":
+        status = "mRSI 下降" if m["flag"] == "REVIEW" else m["flag"]
+        baseline = f" · 基线 {m['baseline']}" if m["baseline"] is not None else ""
+        yield f"个人监测 {status}{baseline} · {m['note']}"
     if m["drop_pct"] is not None:
         yield f"本次较基线下降 {m['drop_pct']:.2f}% · 高负荷容量系数 {diagnosis['readiness']['volume_coeff']:.2f}"
     if diagnosis["derived"]["imtp_is_proxy"]:
@@ -78,6 +88,10 @@ def standard_lines(diagnosis):
             yield f"{r['label']} {r['value']:.5g} {r['unit']} · {r['result']} · {r['reference']}（{r['source']}）"
     if not diagnosis["waveform_attached"]:
         yield "本次只有汇总成绩，没有原始双板曲线，不作波形或 MBDI 判读。"
+
+
+def _plan_exercise(slot):
+    return "暂缓高冲击训练" if slot["exercise"] == "待复核" else slot["exercise"]
 
 
 def generate_latex_report(
@@ -127,7 +141,7 @@ def generate_latex_report(
 """
 
     standards_text = "\n".join(_tex_escape(line) + r"\par" for line in standard_lines(diagnosis))
-    plan_text = "\n".join(_tex_escape(slot["day"] + " · " + slot["exercise"] + " · " + slot["prescription"]) + r"\par"
+    plan_text = "\n".join(_tex_escape(slot["day"] + " · " + _plan_exercise(slot) + " · " + slot["prescription"]) + r"\par"
                           for slot in prescription["final_weekly_plan"])
     return f"""% !TEX program = xelatex
 \\documentclass[10pt,a4paper]{{article}}
@@ -331,7 +345,7 @@ def generate_printable_html_report(
 
 <h3>当日调整后的训练计划</h3>
 <table><tr><th>日程</th><th>模块</th><th>动作</th><th>执行说明</th></tr>
-{''.join('<tr>' + ''.join('<td>' + esc(slot[k]) + '</td>' for k in ('day','slot','exercise','prescription')) + '</tr>' for slot in prescription["final_weekly_plan"]) or '<tr><td colspan="4">当前信息不足，先补测，再确定训练负荷。</td></tr>'}
+{''.join('<tr>' + ''.join('<td>' + esc(_plan_exercise(slot) if k == 'exercise' else slot[k]) + '</td>' for k in ('day','slot','exercise','prescription')) + '</tr>' for slot in prescription["final_weekly_plan"]) or '<tr><td colspan="4">当前信息不足，先补测，再确定训练负荷。</td></tr>'}
 </table>
 {mf_html}
 
@@ -420,8 +434,12 @@ def generate_squad_leaderboard_html(squad: dict[str, Any], tier: str = "regular"
         km = r["key_metrics"]
         tinfo = (r.get("coach_tags") or {}).get(tier) or {}
         light = r["readiness"]["light"]
-        l_txt = {"GREEN": "绿灯正常", "AMBER": "黄灯关注", "RED": "红灯复核"}.get(light, light)
+        l_txt = {"GREEN": "已测指标正常", "RED": "暂缓高负荷"}.get(light, "")
         l_cls = "pass" if light == "GREEN" else ("veto" if light == "RED" else "")
+        focus = {
+            "asymmetry": "左右不均衡", "strength": "绝对力量弱",
+            "elasticity": "力量转化与弹性弱", "balanced": "三项达标",
+        }.get(tinfo.get("primary"), "")
         rows_html.append(
             f"<tr><td>{idx}</td><td><b>{esc(a['name'])}</b> <small>{esc(a.get('jersey',''))}</small></td>"
             f"<td>{esc(r['test_date'])}</td><td>{esc(km.get('bw_kg'))}</td>"
@@ -430,7 +448,7 @@ def generate_squad_leaderboard_html(squad: dict[str, Any], tier: str = "regular"
             f"<td>{esc(round(km['imtp_rel'], 2) if km.get('imtp_rel') is not None and not km.get('imtp_is_proxy') else None)}</td>"
             f"<td>{esc(km.get('ila_rsi_pct'))}%</td><td>{esc(km.get('tts_30_ms'))}</td>"
             f"<td><span class='badge {l_cls}'>{esc(l_txt)}</span></td>"
-            f"<td><b>{esc(tinfo.get('badge', '—'))}</b></td></tr>"
+            f"<td><b>{esc(focus)}</b></td></tr>"
         )
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
     return f"""<!DOCTYPE html>

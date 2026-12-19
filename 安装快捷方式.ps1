@@ -32,10 +32,10 @@ function Write-WorkbenchShortcut($path, $options, $description) {
     Write-Host "已更新 $path"
 }
 if (-not $WebOnly) {
-    Write-WorkbenchShortcut $lnkPath '--coach' '教练看板 · 训练安排、详细解读与专业分析'
+    Write-WorkbenchShortcut $lnkPath '--visual' '力台数据可视化与专业分析'
 }
-Write-WorkbenchShortcut (Join-Path $root '打开离线网页.lnk') '--web --coach' '浏览器打开教练看板与详细解读'
+Write-WorkbenchShortcut (Join-Path $root '打开离线网页.lnk') '--web --visual' '浏览器打开力台数据可视化'
 
 if (-not $WebOnly) {
-    Write-WorkbenchShortcut (Join-Path $root '科研工作台.lnk') '--research --web --lab' '内部版 · 原教练看板、科研分析、队员档案及离线导出'
+    Write-WorkbenchShortcut (Join-Path $root '科研工作台.lnk') '--research --web --lab' '内部版 · 科研分析、队员档案及离线导出'
 }

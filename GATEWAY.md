@@ -16,7 +16,7 @@
 $env:PYTHONPATH = "app"
 python -m backend.server 18768
 ```
-- 完整科研工作台与教练看板模式：`python -m backend.server 18769 --research`（Docker 默认启动此完整模式）。
+- 完整科研工作台与数据可视化模式：`python -m backend.server 18769 --research`（Docker 默认启动此完整模式）。
 - 独立客户页公开静态资源仅包含 `app/client/index.html`、`quick.css`、`quick.js` 和图标 `app/frontend/coach.ico`。服务器采用显式静态资源白名单，外部无法通过客户页模式读取服务端源码或内部队员库。
 - 对外公网反向代理部署时可设置 `FP_ORIGIN` 为对外 HTTPS 源（或 `*` 允许平台代理访问），请求体最大 32 MiB。
 

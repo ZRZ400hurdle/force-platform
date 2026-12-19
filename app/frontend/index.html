@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light" data-view="coach">
+<html lang="zh-CN" data-theme="light" data-view="visual">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>力台数据解读工作台 · 教练看板</title>
+  <title>力台数据解读工作台 · 数据可视化</title>
   <link rel="icon" href="/coach.ico">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/coach.css">
@@ -25,10 +25,9 @@
         <span class="brand-sub" id="build-label">v3.6</span>
     </div>
 
-    <!-- Three views share the selected session. -->
+    <!-- Both views share the selected session. -->
     <div class="role-switch" role="tablist" aria-label="视图模式切换">
-        <button type="button" class="role-btn" id="btn-role-coach" role="tab" aria-selected="true" aria-controls="view-coach">教练看板</button>
-        <button type="button" class="role-btn" id="btn-role-visual" role="tab" aria-selected="false" aria-controls="view-visual">数据可视化</button>
+        <button type="button" class="role-btn" id="btn-role-visual" role="tab" aria-selected="true" aria-controls="view-visual">数据可视化</button>
         <button type="button" class="role-btn" id="btn-role-lab" role="tab" aria-selected="false" aria-controls="view-lab">专业分析</button>
     </div>
 
@@ -45,8 +44,8 @@
         <button type="button" class="btn btn-dark" id="btn-offline" title="将当前队员或全队的测试结果保存为独立网页">导出离线网页</button>
       <button type="button" class="btn btn-dark" id="btn-open-ingest">录入测试</button>
       <button type="button" class="btn btn-dark" id="btn-export-squad" title="打开全队横向排名与短板汇总打印表">全队排名表</button>
-      <button type="button" class="btn btn-dark" id="btn-export-html">专业报告 (PDF)</button>
-      <button type="button" class="btn btn-dark" id="btn-export-latex">导出 LaTeX</button>
+      <button type="button" class="btn btn-dark" id="btn-export-html" disabled>专业报告 (PDF)</button>
+      <button type="button" class="btn btn-dark" id="btn-export-latex" disabled>导出 LaTeX</button>
       <button type="button" class="btn btn-dark" id="btn-theme-toggle" title="切换颜色模式">深色模式</button>
     </div>
   </header>
@@ -55,8 +54,8 @@
     <main id="team-workspace" class="coach-view" aria-label="队员测试">
       <div class="coach-top-bar">
         <div class="coach-heading">
-          <h1 id="team-title">教练决策</h1>
-          <span id="team-subtitle">先看今天能练什么，再选训练重点和复测目标。</span>
+          <h1 id="team-title">数据可视化</h1>
+          <span id="team-subtitle">对照本人上次成绩，查看左右出力、力量和起跳表现。</span>
         </div>
         <div class="coach-tier-box" role="group" aria-label="选择评判参考档位">
           <span>参考标准</span>
@@ -71,8 +70,6 @@
         <button type="button" data-filter="strength" aria-pressed="false">绝对力量偏弱 <b id="count-strength">—</b></button>
         <button type="button" data-filter="elasticity" aria-pressed="false">转化与弹性偏弱 <b id="count-elasticity">—</b></button>
         <button type="button" data-filter="balanced" aria-pressed="false">三项达标 <b id="count-balanced">—</b></button>
-        <button type="button" data-filter="review" aria-pressed="false">待复核 <b id="count-review">—</b></button>
-        <button type="button" data-filter="partial" aria-pressed="false">待补测 <b id="count-partial">—</b></button>
       </nav>
 
       <div class="coach-layout">
@@ -93,76 +90,16 @@
               <select id="coach-session-select" class="topbar-select" title="切换该队员的历史测试场次" aria-label="切换历史测试场次" hidden></select>
               <button type="button" class="btn" id="btn-delete-session" title="删除当前误录的测试场次" hidden>删除本场</button>
               <button type="button" class="btn" id="btn-coach-retest">录入复测</button>
-              <button type="button" class="btn" id="btn-sibling">查看数据图表 →</button>
               <button type="button" class="btn" id="btn-coach-to-lab">专业依据</button>
             </div>
           </header>
 
 
-          <section id="view-coach" class="team-pane" role="tabpanel" aria-labelledby="btn-role-coach">
-            <section class="coach-priority-box" aria-live="polite">
-              <span class="coach-priority-tag" id="coach-tier-tag">当前对照：普通训练组标准</span>
-              <h2 id="coach-headline"></h2>
-              <p id="coach-action"></p>
-              <p id="coach-next" hidden></p>
-            </section>
-            <section class="conversion-row" id="coach-conversion" hidden>
-              <h3>深蹲力量能否转成跳高</h3>
-              <strong id="conversion-grade"></strong>
-              <p id="conversion-note"></p>
-            </section>
-            <section class="coach-capabilities" aria-label="能力指标与训练重点">
-              <div class="coach-dim-grid" id="coach-dim-cards"></div>
-              <section class="coach-metrics" id="coach-metrics" aria-labelledby="coach-metrics-title" hidden>
-                <h3 id="coach-metrics-title"></h3>
-                <p id="coach-metrics-note" hidden></p>
-                <div class="ref-table" id="coach-metrics-table" tabindex="0" role="region" aria-labelledby="coach-metrics-title">
-                  <table class="data-table">
-                    <thead><tr><th>专业指标</th><th>本次结果</th><th>普通组参考</th><th>精英组参考</th><th>指标判定</th></tr></thead>
-                    <tbody id="coach-metrics-rows"></tbody>
-                  </table>
-                </div>
-                <div class="coach-domain-advice" id="coach-domain-advice" hidden></div>
-              </section>
-              <div class="coach-choice-wrap" id="coach-choice-wrap">
-                <div class="coach-choice-head">
-                <span>选择本阶段的训练重点</span>
-                  <span id="coach-active-choice-badge" style="color:var(--cobalt);"></span>
-                </div>
-                <div class="coach-choice-buttons" id="coach-choice-buttons"></div>
-              </div>
-            </section>
-
-            <section class="coach-guidance-grid" id="coach-guidance-grid" aria-label="训练决策说明"></section>
-
-            <!-- Actionable Training Schedule Tied Directly to Chosen Shortcoming -->
-            <section class="coach-plan-panel" id="coach-plan-panel">
-              <div class="coach-plan-top">
-                <div>
-                  <h3 id="coach-plan-title">本周针对性补强训练课表</h3>
-                </div>
-              </div>
-              <div id="coach-retest-preview" class="coach-retest-bar"><b>下次复测看什么　</b><span id="coach-retest"></span></div>
-              <details id="coach-program"><summary>展开参考练习，训练量由教练结合当日状态确认</summary>
-                <div id="coach-schedule"></div>
-              </details>
-            </section>
-
-            <footer class="coach-footer">
-              <div>训练建议供现场复核，不能替代伤病诊断。<div id="coach-sync-receipt" role="status"></div></div>
-              <div class="coach-tools">
-                <button type="button" class="btn" id="btn-coach-image">保存决策图</button>
-                <button type="button" class="btn" id="btn-coach-print">打印决策 / 存为 PDF</button>
-                <button type="button" class="btn btn-primary" id="btn-coach-sync">保存所选训练安排</button>
-              </div>
-            </footer>
-          </section>
-          <section id="view-visual" class="team-pane" role="tabpanel" aria-labelledby="btn-role-visual" hidden>
+          <section id="view-visual" class="team-pane" role="tabpanel" aria-labelledby="btn-role-visual">
             <h3 id="visual-tier">本次成绩</h3>
             <div id="coach-comparison" hidden></div>
             <dl id="coach-facts" aria-label="本次实测速览"></dl>
 
-            <p id="visual-empty" class="decision-caption" hidden>本次没有可绘制的成绩。补测跳高、负重或左右出力后，可在这里查看对比。</p>
             <!-- 3 Plain-Language Visual Charts -->
             <section class="coach-vis-section" id="coach-vis-section" aria-label="三大能力直观数据图">
               <div class="coach-vis-head">
@@ -184,7 +121,7 @@
                   <div class="coach-vis-card-top">
                     <div>
                       <h4>弹跳高度与下肢力量</h4>
-                    <span class="coach-vis-sub">跳高和负重分开看。只测了跳高时，还不能判断腿部力量。</span>
+                    <span class="coach-vis-sub">跳高和负重分开看。</span>
                     </div>
                     <span class="coach-rank-pill" id="vis-badge-strength"></span>
                   </div>
@@ -205,7 +142,6 @@
             </section>
 
             <footer class="coach-footer">
-              <span>只显示本次可绘制的项目。空缺成绩不计为零。</span>
               <div class="coach-tools">
                 <button type="button" class="btn" id="btn-visual-print">打印图表 / 存为 PDF</button>
                 <button type="button" class="btn btn-primary" id="btn-visual-image">保存图表长图</button>
@@ -219,7 +155,7 @@
   <!-- ====================================================================
        VIEW 2: S&C COACH / RESEARCH DEEP WORKBENCH (体能师与科研深度工作台)
        ==================================================================== -->
-  <div id="view-lab" class="lab-shell hidden" role="tabpanel" aria-labelledby="btn-role-lab">
+  <div id="view-lab" class="lab-shell hidden" data-wait="正在读取测试记录…" role="tabpanel" aria-labelledby="btn-role-lab">
     <!-- Left Roster Sidebar -->
     <aside class="roster-rail" aria-label="运动员队列">
       <div class="rail-head">
@@ -261,7 +197,7 @@
 
       <!-- Workspace Navigation Tabs -->
       <nav class="tab-nav" role="tablist" aria-label="分析工作区标签页">
-        <button type="button" class="tab-btn" data-tab="charts" role="tab" aria-selected="true">决策级诊断图表 (10大核心视图)</button>
+        <button type="button" class="tab-btn" data-tab="charts" role="tab" aria-selected="true">决策级诊断图表</button>
         <button type="button" class="tab-btn" data-tab="norms" role="tab" aria-selected="false">数据标准 · 个人趋势 · 审计</button>
         <button type="button" class="tab-btn" data-tab="prescription" role="tab" aria-selected="false">P0–P3 确定性课表 Diff · 贝叶斯疲劳</button>
         <button type="button" class="tab-btn" data-tab="labpro" role="tab" aria-selected="false">Lab Pro · 1000Hz波形 / 多重分形 / ODE减量</button>
@@ -318,7 +254,7 @@
 
         <!-- Row 1: Chart 1 (DSI Quadrant) + Chart 2 (IMTP Ignition Ladder) -->
         <div class="chart-grid-2">
-          <article class="panel">
+          <article data-chart-panel hidden class="panel">
             <div class="panel-head">
               <div>
                 <h3 class="panel-title">1. DSI × IMTP × BCR 双轨靶向图与近 3 次轨迹</h3>
@@ -330,7 +266,7 @@
             <div class="decision-caption" id="cap-dsi">-</div>
           </article>
 
-          <article class="panel">
+          <article data-chart-panel hidden class="panel">
             <div class="panel-head">
               <div>
                   <h3 class="panel-title">2. IMTP 时点力与峰值力</h3>
@@ -345,7 +281,7 @@
 
         <!-- Row 2: Chart 3 (Phase-Aligned F-t & v-t) + Chart 4 (4-Layer Asymmetry Butterfly + Mahalanobis) -->
         <div class="chart-grid-2">
-          <article class="panel">
+          <article data-chart-panel hidden class="panel">
             <div class="panel-head">
               <div>
                 <h3 class="panel-title">3. 时相对齐双波形叠加图 (Phase-Aligned F-t &amp; v-t)</h3>
@@ -357,7 +293,7 @@
             <div class="decision-caption" id="cap-waveform">-</div>
           </article>
 
-          <article class="panel">
+          <article data-chart-panel hidden class="panel">
             <div class="panel-head">
               <div>
                 <h3 class="panel-title">4. 跨任务四层双侧不对称蝴蝶图 + 马氏距离风控仪</h3>
@@ -372,7 +308,7 @@
 
         <!-- Row 3: Chart 5 (Multi-Box DJ Optimal Curve) + Chart 6 (30cm Tri-State Phase Space) -->
         <div class="chart-grid-2">
-          <article class="panel">
+          <article data-chart-panel hidden class="panel">
             <div class="panel-head">
               <div>
                   <h3 class="panel-title">5. 实测箱高比较（20 / 30 / 45 / 60 cm）</h3>
@@ -384,7 +320,7 @@
             <div class="decision-caption" id="cap-dj">-</div>
           </article>
 
-          <article class="panel">
+          <article data-chart-panel hidden class="panel">
             <div class="panel-head">
               <div>
                 <h3 class="panel-title">6. 30cm 同高三态相空间对比图 (刹停 TTS ↔ 双腿 DJ ↔ 单腿叉腰)</h3>
@@ -399,7 +335,7 @@
 
         <!-- Row 4: Chart 7 (10-Hop Phase Space Drift) + Chart 8 (10-Hop RSI Decay Envelope) -->
         <div class="chart-grid-2">
-          <article class="panel">
+          <article data-chart-panel hidden class="panel">
             <div class="panel-head">
               <div>
                 <h3 class="panel-title">7. 连续十次叉腰跳「刚度-触地」相空间漂移轨迹 (第 1→10 跳)</h3>
@@ -411,7 +347,7 @@
             <div class="decision-caption" id="cap-hop10">-</div>
           </article>
 
-          <article class="panel">
+          <article data-chart-panel hidden class="panel">
             <div class="panel-head">
               <div>
                 <h3 class="panel-title">8. 连续十次叉腰跳逐跳 RSI 包络与线性衰减斜率联图</h3>
@@ -426,7 +362,7 @@
 
         <!-- Row 5: Chart 9 (Slow-SSC Strategy Matrix) + Chart 10 (Anterior-Posterior & Bilateral Deficit) -->
         <div class="chart-grid-2">
-          <article class="panel">
+          <article data-chart-panel hidden class="panel">
             <div class="panel-head">
               <div>
                 <h3 class="panel-title">9. 慢速 SSC 战略四象限图 (离心利用率 EUR × 起跳耗时 TTT)</h3>
@@ -438,7 +374,7 @@
             <div class="decision-caption" id="cap-ssc">-</div>
           </article>
 
-          <article class="panel">
+          <article data-chart-panel hidden class="panel">
             <div class="panel-head">
               <div>
                 <h3 class="panel-title">10. 前后动力链力矩平衡 (APR) × 双侧亏损 (BLD / USR) 耦合图</h3>
@@ -459,10 +395,9 @@
           <article class="panel standards-panel" id="tier-standards-panel">
             <div class="panel-head">
               <div>
-                <h3 class="panel-title">普通组 / 精英组 双档宽区间关键指标标准表（教练看板三大短板同源判据）</h3>
-                <span class="panel-subtitle">针对非精英受训群体拓宽达标区间，同时提供高水平运动队精英参照线；教练看板的「左右均衡 / 绝对力量 / 弹性利用」三大短板严格以此表关键指标为准</span>
+                <h3 class="panel-title">普通组 / 精英组 双档关键指标标准表</h3>
+                <span class="panel-subtitle">普通训练组与精英高水平组的实测指标对照</span>
               </div>
-              <label style="font-size:12.5px; cursor:pointer;"><input type="checkbox" id="only-measured-tiers" checked> 只看本次已测指标</label>
             </div>
             <div class="ref-table">
               <table class="data-table">
@@ -484,7 +419,6 @@
           <article class="panel standards-panel">
             <div class="panel-head">
               <h3 class="panel-title">参考标准与调整依据</h3>
-              <label><input type="checkbox" id="only-measured"> 只看有数据的指标</label>
             </div>
             <div id="standards-details"></div>
             <p class="panel-subtitle">篮球分位按图 3–6 的 P25 / P50 / P75 展示，分组以图 9–10 的位置决策树为准。图 1 仅供身高低于 190 cm、助跑摸高超过 345 cm 的双脚助跑跳样本对照。FT/CT 无量纲，H/CT 用 m/s。以上为训练参考，不能单独诊断伤病。</p>
@@ -494,7 +428,7 @@
             </table></div>
           </article>
         <div class="chart-grid-2">
-          <article class="panel">
+          <article data-chart-panel hidden class="panel">
             <div class="panel-head">
               <div>
                   <h3 class="panel-title">11. 同协议个人历史 · 修正 Z 分数</h3>
@@ -505,7 +439,7 @@
             <div class="chart-canvas-wrap tall" style="height:400px;"><canvas id="chart-bullet"></canvas></div>
           </article>
 
-          <article class="panel">
+          <article data-chart-panel hidden class="panel">
             <div class="panel-head">
               <div>
                 <h3 class="panel-title">12. 体重-力量汇率曲线 (±3 kg) 与项目经验评分</h3>
@@ -545,7 +479,7 @@
           <div class="panel-head">
             <div>
               <h3 class="panel-title">14 大运动员亚型并行布尔扫描真值表 (Deterministic Boolean Audit)</h3>
-              <span class="panel-subtitle">严格展示全部 14 项数学触发边界、当前观测向量与布尔命中状态</span>
+              <span class="panel-subtitle">展示有实测依据的判据、观测值和命中状态</span>
             </div>
           </div>
           <div class="table-wrap">
@@ -585,7 +519,7 @@
             <div class="ratio-compare" id="ratio-compare-grid" style="grid-template-columns:1fr;"></div>
           </article>
 
-          <article class="panel">
+          <article data-chart-panel hidden class="panel">
             <div class="panel-head">
               <div>
                 <h3 class="panel-title">13. 贝叶斯真疲劳共轭后验分布图 (Gate B · 剥离测量噪声 TE)</h3>
@@ -669,7 +603,7 @@
 
           <div class="metric-grid" id="wf-summary-grid"></div>
 
-          <div>
+          <div data-chart-panel hidden>
             <div class="panel-head" style="border-bottom:none; padding-bottom:4px;">
               <span class="panel-subtitle" style="font-weight:700;">14. 双侧独立力台 1000Hz Fz_L(t) vs Fz_R(t) 全时相波形与着地 [0.95BW, 1.05BW] 稳态包络</span>
               <button type="button" class="btn btn-sm" data-export-canvas="chart-dualplate">导出 PNG</button>
@@ -678,14 +612,14 @@
           </div>
 
           <div class="chart-grid-2">
-            <div>
+            <div data-chart-panel hidden>
               <div class="panel-head" style="border-bottom:none; padding-bottom:4px;">
                 <span class="panel-subtitle" style="font-weight:700;">15. RB-YMFDXA 跨时间尺度去趋势互相关 ρ_DCCA(s)</span>
                 <button type="button" class="btn btn-sm" data-export-canvas="chart-mfdxa-rho">导出 PNG</button>
               </div>
               <div class="chart-canvas-wrap"><canvas id="chart-mfdxa-rho"></canvas></div>
             </div>
-            <div>
+            <div data-chart-panel hidden>
               <div class="panel-head" style="border-bottom:none; padding-bottom:4px;">
                 <span class="panel-subtitle" style="font-weight:700;">16. 双侧广义多重分形 Hurst 谱 H_L(q) / H_R(q) / H_xy(q)</span>
                 <button type="button" class="btn btn-sm" data-export-canvas="chart-mfdxa-hurst">导出 PNG</button>
@@ -696,7 +630,7 @@
           <div class="decision-caption" id="cap-mfdxa">-</div>
         </article>
 
-        <article class="panel">
+        <article data-chart-panel hidden class="panel">
           <div class="panel-head">
             <div>
               <h3 class="panel-title">17. 力台 CMJ-RSImod × VBT 速度漂移 · Banister 双室 ODE 疲劳-恢复动力学预测</h3>

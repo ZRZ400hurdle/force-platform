@@ -20,7 +20,6 @@
     document.getElementById("snapshot-info").hidden = false;
     document.getElementById("snapshot-stamp").textContent =
       data.records.length + " 人 · 保存于 " + new Date(data.created).toLocaleString("zh-CN", { hour12: false });
-    document.querySelector(".coach-heading h1").textContent = data.records.length === 1 ? "个人训练安排" : "全队训练安排";
   }
 
   // Do not copy the athlete dossier or team audit log into a portable report.
@@ -129,7 +128,7 @@
         const url = URL.createObjectURL(new Blob([page], { type: "text/html;charset=utf-8" }));
         const link = document.createElement("a");
         link.href = url;
-        link.download = "力台离线看板-" + (team ? "全队" : "个人") + ".html";
+        link.download = "力台离线分析-" + (team ? "全队" : "个人") + ".html";
         document.body.appendChild(link);
         link.click();
         link.remove();
