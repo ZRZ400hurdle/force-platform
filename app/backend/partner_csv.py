@@ -189,9 +189,14 @@ def normalize_partner_test_type(
     if any(k in s for k in ("TTS", "LANDING", "落地稳定", "单腿落地", "站稳")):
         return "TTS", leg, (drop_cm or 30.0), None
 
-    # 2. POGO / Continuous hops (5-hop or 10-hop)
-    if any(k in s for k in ("POGO", "连续", "HOP", "REBOUND_5", "5跳", "五跳", "十跳", "10跳")):
-        target = 10 if ("10" in s or "十" in s) else 5
+    # 2. POGO / Continuous hops (5, 6, or 10 valid rebounds)
+    if any(k in s for k in ("POGO", "连续", "HOP", "REBOUND", "5跳", "五跳", "6跳", "六跳", "六次", "6次", "十跳", "10跳")):
+        if "10" in s or "十" in s:
+            target = 10
+        elif re.search(r"(?:POGO|HOPS?|REBOUND)[-_]?6(?!\d)|6(?:次|跳)|六(?:次|跳)", s):
+            target = 6
+        else:
+            target = 5
         return "POGO", leg, drop_cm, target
 
     # 3. DJ / Drop Jump
@@ -2578,11 +2583,16 @@ def _aggregate_athlete_day(
         },
     }
 
+    six_trial = next((trial for trial in by_type["POGO"]
+                      if trial["qc_status"] == QC_VALID and trial["metrics"].get("pogo_valid_count") == 6), None)
+    six_pogo = ([{"ct_ms": hop["gct_ms"]} for hop in six_trial["metrics"]["pogo_rebounds_all"]]
+                if six_trial is not None else None)
     return {
         "athlete_id": athlete_id,
         "athlete_name": athlete_name,
         "test_date": test_date,
         "summary": summary,
+        "scored_six_pogo": six_pogo,
         "workbench_payload": clean_payload,
         "primary_waveform": primary_waveform,
         "trials": trials,

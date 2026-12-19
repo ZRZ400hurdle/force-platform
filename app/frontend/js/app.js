@@ -12,6 +12,7 @@
 (function () {
   const API = window.WorkbenchAPI;
   const Charts = window.WorkbenchCharts;
+  const CoachTools = window.WorkbenchCoachTools;
 
   const state = {
     role: "visual",
@@ -184,13 +185,14 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   // =========================================================================
   async function init() {
     bindEvents();
+    CoachTools?.bind(state, { showToast, loadAthlete, offline: API.offline });
     if (window.WorkbenchOffline) {
       window.WorkbenchOffline.bind(() => ({
         athlete: state.analysis?.athlete, teamSize: state.squad?.roster.length,
       }), showToast);
     }
     const initialView = new URLSearchParams(location.search).get("view");
-    if (initialView === "lab" || initialView === "visual") setRole(initialView);
+    if (["radar", "advisor", "lab"].includes(initialView)) setRole(initialView);
     const [metaRes, squadRes] = await Promise.all([API.getMeta(), API.getSquad()]).catch(() => []);
     if (!metaRes || !squadRes?.ok) {
       showWorkspaceMessage("读取失败，请检查本地工作台是否已启动，然后刷新。");
@@ -578,7 +580,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     state.coachFilter = key;
     const rows = renderCoachSquad();
     if (!rows.length) {
-      coachMessage(state.squad?.roster.length ? "当前筛选下没有匹配的运动员。" : "");
+      if (state.role === "advisor" && state.analysis) renderVisualDetail();
+      else coachMessage(state.squad?.roster.length ? "当前筛选下没有匹配的运动员。" : "");
     } else if (!rows.some((row) => row.athlete.id === state.activeAthleteId) || !state.analysis) {
       return loadAthlete(rows[0].athlete.id);
     } else {
@@ -627,7 +630,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   function renderVisualDetail() {
     if (!state.analysis || state.role === "lab" || state.normOverride) return;
     const { athlete: a, coach_brief: brief, test_date: date } = state.analysis;
-    if (!$("coach-roster").querySelector('[aria-pressed="true"]')) {
+    if (state.role !== "advisor" && !$("coach-roster").querySelector('[aria-pressed="true"]')) {
       coachMessage("当前筛选下没有匹配的运动员，可点击“全部队员”查看全队。");
       return;
     }
@@ -659,6 +662,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       $("coach-comparison").innerHTML = `同一测法 · 对比 ${esc(comparison.date)}` +
         comparison.pairs.map(p => `<span>${esc(p.label)}　${esc(p.before)} → <b>${esc(p.now)}</b>（${esc(p.change)}）</span>`).join("");
     }
+    if (state.role !== "visual") CoachTools?.render(state);
     $("coach-vis-section").hidden = !dimensions.some(Charts.hasVisualData);
     $("btn-visual-image").disabled = !bundle;
     for (const key of ["asymmetry", "strength", "elasticity"]) {
@@ -1131,7 +1135,9 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   // =========================================================================
   function bindEvents() {
     $("show-standards").addEventListener("click", () => document.querySelector('[data-tab="norms"]').click());
-    $("btn-role-visual").addEventListener("click", () => setRole("visual"));
+    for (const role of ["visual", "radar", "advisor"]) {
+      $("btn-role-" + role).addEventListener("click", () => setRole(role));
+    }
     $("btn-role-lab").addEventListener("click", () => setRole("lab"));
     $("btn-coach-to-lab").addEventListener("click", () => {
       setRole("lab");
@@ -1637,14 +1643,18 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
 
   function setRole(role) {
     if (state.role === role) return;
+    const wasLab = state.role === "lab";
     state.role = role;
     document.documentElement.dataset.view = role;
-    const names = { visual: "数据可视化", lab: "专业分析" };
+    const names = { visual: "数据可视化", radar: "疲劳与力学风险雷达", advisor: "负荷与短板决策参谋", lab: "专业分析" };
     document.title = (API.offline ? "离线副本 · " : "力台数据解读工作台 · ") + names[role];
     for (const key of Object.keys(names)) {
       $("btn-role-" + key).setAttribute("aria-selected", String(key === role));
     }
     $("team-workspace").classList.toggle("hidden", role === "lab");
+    for (const key of ["visual", "radar", "advisor"]) $("view-" + key).hidden = key !== role;
+    $("team-title").textContent = names[role];
+    $("team-subtitle").hidden = role !== "visual";
     $("view-lab").classList.toggle("hidden", role !== "lab");
     $("chart-tooltip").style.display = "none";
     if (role === "lab") {
@@ -1653,8 +1663,10 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     }
     ++state.simulation;
     clearTimeout(state.sandboxTimer);
-    state.coachFilter = "all";
-    $("coach-search").value = "";
+    if (wasLab) {
+      state.coachFilter = "all";
+      $("coach-search").value = "";
+    }
     if (state.normOverride || state.sandboxDirty) {
       state.normOverride = null;
       loadAthlete(state.activeAthleteId);

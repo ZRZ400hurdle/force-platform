@@ -34,7 +34,7 @@ test("personal copy is self-contained, read-only and omits unrelated data", asyn
   assert.match(html, /connect-src 'none'/);
   assert.match(html, /<html data-offline/);
   const scripts = [...html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)];
-  assert.equal(scripts.length, 4);
+  assert.equal(scripts.length, 5);
   const apiContext = {
     window: {},
     document: {

@@ -409,6 +409,11 @@ class WorkbenchDB:
                 result.append(item)
             return result
 
+    def get_session_waveform(self, session_id: int) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT waveform_json FROM test_sessions WHERE id = ?", (session_id,)).fetchone()
+            return json.loads(row["waveform_json"]) if row and row["waveform_json"] else None
+
     def add_session(
         self,
         athlete_id: str,

@@ -11,7 +11,7 @@ test("visual and lab show available results from the same session", async () => 
   assert.doesNotMatch(source, /id="(?:btn-role-coach|view-coach)"|data-filter="review"/);
   assert.doesNotMatch(html, /id="(?:btn-role-coach|view-coach)"|数据待导入/);
   const scripts = [...html.matchAll(/<script([^>]*)>(.*?)<\/script>/gs)].map(m => m[2]);
-  assert.equal(scripts[3].trim(), read("app/frontend/js/app.js").trim());
+  assert.equal(scripts[4].trim(), read("app/frontend/js/app.js").replaceAll("ATH_XIONG", "ATH_D").trim());
   const snapshot = JSON.parse(scripts[0]);
   assert.deepEqual(snapshot.records.map(r => r.athlete.id).sort(), ["ATH_A", "ATH_B", "ATH_C", "ATH_D", "ATH_E", "ATH_F"]);
 
@@ -64,6 +64,7 @@ test("visual and lab show available results from the same session", async () => 
     return charts[key];
   } });
   vm.runInContext(scripts[3], ctx);
+  vm.runInContext(scripts[4], ctx);
   await ready();
 
   const choose = id => {

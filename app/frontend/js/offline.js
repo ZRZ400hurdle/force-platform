@@ -45,9 +45,9 @@
       if (record.athlete.id !== row.athlete.id || record.session_id !== row.session_id) {
         throw new Error("导出期间测试记录有变化，请刷新后重试。");
       }
-      const { session_id, test_date, trajectory_3, diagnosis, prescription, waveforms, coach_brief } = record;
+      const { session_id, test_date, trajectory_3, diagnosis, prescription, waveforms, coach_brief, risk_radar, rtp_history } = record;
       records.push({ athlete: row.athlete, session_id, test_date, trajectory_3, diagnosis,
-                     prescription, waveforms, coach_brief });
+                     prescription, waveforms, coach_brief, risk_radar, rtp_history });
     }
     return {
       created: new Date().toISOString(), records,
@@ -64,8 +64,8 @@
     const [html, base, coach] = await Promise.all([
       readAsset("index.html"), readAsset("styles.css"), readAsset("coach.css"),
     ]);
-    const [charts, controller, icon, snapshot] = await Promise.all([
-      readAsset("js/charts.js"), readAsset("js/app.js"), readAsset("coach.ico"),
+    const [charts, controller, coachTools, icon, snapshot] = await Promise.all([
+      readAsset("js/charts.js"), readAsset("js/app.js"), readAsset("js/coach-tools.js"), readAsset("coach.ico"),
       collect(api, selectedId, progress),
     ]);
     const json = JSON.stringify(snapshot).replaceAll("<", "\\u003c");
@@ -73,6 +73,7 @@
       `<script id="snapshot-data" type="application/json">${json}</script>`,
       `<script>(${openSnapshot.toString()})();</script>`,
       `<script>${charts}</script>`,
+      `<script>${coachTools}</script>`,
       `<script>${controller}</script>`,
     ].join("\n");
     const policy = "default-src 'none'; connect-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";

@@ -43,6 +43,7 @@ from . import APP_VERSION, standards
 from .gateway import Gateway
 from .license_store import GateError
 from .coach import coach_brief, coach_squad_tags, coach_status
+from .coach_radar import RTP_TESTS, build_radar, number, protocol_key, quality_summary, rtp_values
 from .biomechanics_engine import (normalize_vendor_payload, parse_flexible_date, run_full_diagnosis,
                                    validate_dirty_data, derive_metrics, determine_fallback_tier)
 from .metrics import _channels, parse_waveform_csv
@@ -118,6 +119,9 @@ class WorkbenchService:
                 **metrics, "session_id": s["id"], "test_date": s["test_date"], "tier": s["tier"],
                 "cmj_protocol": norm["cmj_protocol"], "cmj_height_method": norm["cmj_height_method"],
                 "baseline_session": norm["baseline_session"],
+                "radar_protocol": protocol_key(norm, s["channel"]),
+                "radar_mass_drift": bool(isinstance(s["payload"].get("radar_qc"), dict) and s["payload"]["radar_qc"].get("mass_drift")),
+                "rtp": rtp_values(s["payload"], metrics),
                 "session_rpe": norm.get("session_rpe"), "vbt_velocity_loss_pct": norm.get("vbt_velocity_loss_pct"),
             })
         return out
@@ -174,7 +178,10 @@ class WorkbenchService:
             diag = run_full_diagnosis(payload, history_sessions=hist_metrics, team_healthy_matrix=team_mat)
             d = diag["derived"]
             tags = coach_squad_tags(diag)
+            waveform = self.db.get_session_waveform(latest["id"]) if latest["channel"] == "B" else None
+            radar = build_radar(diag, payload, hist_metrics, latest["test_date"], latest["channel"], waveform)
             roster.append({
+                "risk_radar": {key: radar[key] for key in ("trend", "qc", "rebound", "sides", "safety")},
                 "coach_status": tags["coach_status"], "coach_tags": tags, "skipped_sessions": skipped,
                 "athlete": ath,
                 "session_id": latest["id"],
@@ -328,6 +335,10 @@ class WorkbenchService:
             "sessions_list": sessions_list,
             "test_date": latest["test_date"],
             "history": all_hist,
+            "risk_radar": build_radar(diag, payload, hist_metrics, latest["test_date"], latest["channel"], waveforms["current"]),
+            "rtp_history": [{"id": row["session_id"], "date": row["test_date"],
+                             "protocol": row["radar_protocol"], "metrics": row["rtp"]}
+                            for row in hist_metrics if row["rtp"] and not row["radar_mass_drift"]],
             "trajectory_3": trajectory,
             "diagnosis": diag,
             "coach_brief": coach_brief(diag, prescription, hist_metrics),
@@ -404,6 +415,20 @@ class WorkbenchService:
             body["team"] = str(raw_team).strip()
         if raw_jersey:
             body["jersey"] = str(raw_jersey).strip()
+        # Quality badges come from the trial processor, never a summary form or CSV.
+        body.pop("radar_qc", None)
+        body.pop("radar_pogo", None)
+        for key, (label, _, left, right) in RTP_TESTS.items():
+            if key == "sl_cmj":
+                continue
+            for field in (left, right):
+                if body.get(field) in (None, ""):
+                    body.pop(field, None)
+                    continue
+                value = number(body[field], positive=True)
+                if value is None or value > 300:
+                    raise ValueError(f"{label}需为大于 0 且不超过 300 的 N/kg 数值。")
+                body[field] = value
         json.dumps(body, allow_nan=False)
         norm, align_log = normalize_vendor_payload(body)
         dirty = validate_dirty_data(norm)
@@ -472,6 +497,10 @@ class WorkbenchService:
             payload = dict(sess["workbench_payload"])
             wf = sess["primary_waveform"]
             summary = sess["summary"]
+            payload["radar_qc"] = quality_summary(summary, sess["trials"])
+            pogo = sess.get("scored_six_pogo")
+            if pogo:
+                payload["radar_pogo"] = pogo
             align_notes: list[str] = [
                 f"解析试次 {summary['trial_counts']['total']} 条（有效 {summary['trial_counts']['valid']} / "
                 f"参考 {summary['trial_counts']['reference_only']} / 拦截 {summary['trial_counts']['invalid_for_scoring']}）"
@@ -697,7 +726,11 @@ class WorkbenchService:
                         if ex["test_date"] != cand_norm["test_date"]:
                             continue
                         ex_norm, _ = normalize_vendor_payload(ex["payload"])
-                        if all(ex_norm.get(k) == cand_norm.get(k) for k in cmp_keys):
+                        rtp_fields = [field for key, (_, _, left, right) in RTP_TESTS.items()
+                                      if key != "sl_cmj" for field in (left, right) if clean_row.get(field)]
+                        if (all(ex_norm.get(k) == cand_norm.get(k) for k in cmp_keys)
+                                and all((value := number(clean_row[k], positive=True)) is not None
+                                        and value <= 300 and value == number(ex["payload"].get(k)) for k in rtp_fields)):
                             dup_sid = ex["id"]
                             break
                     if dup_sid is not None:
@@ -846,6 +879,17 @@ class WorkbenchService:
             prior = [s for s in histories if s["test_date"] <= payload["test_date"]]
             diag = run_full_diagnosis(payload, self._extract_history_metrics(prior), waveform_data=wf_analysis)
             decision = diag["standards"]
+            wf_analysis["source_test_type"] = test_type
+            payload["radar_qc"] = {
+                "valid": 1 if diag["dirty_data_gate"]["passed"] and em["tts_stable_end"] else 0,
+                "excluded": 0,
+                "sj_predip": 0,
+                "opposite_touch": 0,
+                "zero_corrected": abs(wf_analysis["calibration"].get("zero_offset_n") or 0) >= 5,
+                "mass_drift": False,
+            }
+            # Channel B performs waveform QC but does not run the multi-trial checks.
+            payload["radar_qc"]["single_waveform"] = True
             if save_to_session and not body.get("demo_mode"):
                 if not athlete:
                     save_skipped_reason = "未找到对应运动员档案，请先创建该运动员或核对 athlete_id。"

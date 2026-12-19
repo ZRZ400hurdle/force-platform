@@ -16,9 +16,11 @@ license: other
 | 入口 | 使用场景 | 导出 |
 | --- | --- | --- |
 | 数据可视化 | 看实测值、同测法前后变化、左右分担、力量和弹跳、快速反弹三张图 | 图表长图、图表打印或 PDF |
+| 疲劳与力学风险雷达 | 看本场状态、连续弹跳、两侧力学及复出进度 | 双板曲线 SVG |
+| 负荷与短板决策参谋 | 看负荷建议、选周期主攻、汇总全队 | 单页 PNG、SVG 或 PDF |
 | 专业分析 | 复核原始波形、科研指标、标准、专业课表和决策依据 | 单图、专业报告、LaTeX |
 
-数据可视化和专业分析显示所选场次的可用成绩和分析。两页共用队员和场次，从专业分析切回时清除临时试算。默认打开数据可视化，使用 `?view=lab` 可直接进入专业分析。离线副本支持切换这两个视图。
+四个视图共用队员和历史场次。从专业分析切回时清除临时试算。默认打开数据可视化，使用 `?view=radar`、`?view=advisor` 或 `?view=lab` 可直接进入对应视图。
 
 深蹲达到体重 2 倍时，双脚下蹲跳低于 47 厘米显示「力量转化差」，47 至不足 60 厘米显示「力量转化一般」，达到 60 厘米显示达到队内目标。未达到力量前提、缺项和单脚跳单独说明。该条沿用队内规则，与弹性维度共用一份判断，不重复加权，也不能替代短触地反弹测试。
 
@@ -139,7 +141,7 @@ python -m unittest discover -s tests -v
 │   │   ├── report_exporter.py      # XeLaTeX 双语源码与临床可打印 PDF/HTML 报告导出
 │   │   └── server.py               # 云端黑盒 REST API 服务 (/api/v1/*)
 │   └── frontend/
-│       ├── index.html              # 两个工作台视图
+│       ├── index.html              # 四个工作台视图
 │       ├── styles.css              # 瑞士精密仪器风格样式系统（深/浅色双主题）
 │       └── js/
 │           ├── api.js              # 黑盒 REST API 客户端与遥测
@@ -154,3 +156,13 @@ python -m unittest discover -s tests -v
     ├── test_standards.py           # 分组、个人基线、输入和报告回归测试
     └── test_engine.py              # 覆盖公式、门控、降级、波形、多重分形、ODE 与 API 的自动化测试
 ```
+
+## 教练视图
+
+**疲劳与力学风险雷达**使用本场之前最近 4–6 个不同测试日的有效记录，匹配跳法、测高方法及数据来源，以中位数比较跳高、起跳用时和跳高除以起跳用时。测试日不足时不亮绿灯。体重漂移会暂停疲劳比较；通过质控的连续跳才能用逐跳证据标出拐点。曲线红框优先标出落地后 200 毫秒中的峰值侧差，差幅以两侧平均值为分母。推进或制动超线时，也可圈出该阶段两板差值最大点附近的 200 毫秒。
+
+**负荷与短板决策参谋**给出本场训练建议，并按左右出力、绝对力量、快速反弹的顺序显示优先项。队内参考线、运动员主攻方向和复出选项保存在当前浏览器；不会修改实测成绩、专业分析公式或既有训练安排。全队看板采用各队员最近一次实测，可下载 PNG、SVG 或打印成 PDF。
+
+**复出进度**需明确选择患侧和实际伤前场次。左右单脚跳从有效记录取值。等长峰值力按相同姿势和装置用 N/kg 录入，可在录入页展开「复出跟踪」，也可用汇总 CSV 列 `rtp_seated_ankle_l/r`、`rtp_standing_ankle_l/r`、`rtp_hip_l/r`、`rtp_posterior_l/r`（左右分别作为两列）。进度是跟踪记录，由队医结合专项和临床情况判断复出。
+
+指标定义参考 [ForceDecks 常用测试与指标](https://support.vald.com/hc/en-au/articles/16299047617305-Common-tests-and-metrics-for-ForceDecks-application) 和 [VALD 技术术语表](https://support.vald.com/hc/article_attachments/31552911571353)。普通/精英线沿用本工作台规则或本机自定义线；[VALD 常模](https://support.vald.com/hc/en-au/articles/16120582173337-How-is-normative-data-calculated) 按对应人群解释。结合跳高和发力策略监测疲劳见[测力台监测综述](https://journals.plos.org/plosone/article?id=10.1371%2Fjournal.pone.0322820)，多因素复出评估参见 [Aspetar 指南](https://bjsm.bmj.com/content/early/2023/02/20/bjsports-2022-106158)。

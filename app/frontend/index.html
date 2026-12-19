@@ -25,9 +25,11 @@
         <span class="brand-sub" id="build-label">v3.6</span>
     </div>
 
-    <!-- Both views share the selected session. -->
+    <!-- All views share the selected session. -->
     <div class="role-switch" role="tablist" aria-label="视图模式切换">
         <button type="button" class="role-btn" id="btn-role-visual" role="tab" aria-selected="true" aria-controls="view-visual">数据可视化</button>
+        <button type="button" class="role-btn" id="btn-role-radar" role="tab" aria-selected="false" aria-controls="view-radar">疲劳与力学风险雷达</button>
+        <button type="button" class="role-btn" id="btn-role-advisor" role="tab" aria-selected="false" aria-controls="view-advisor">负荷与短板决策参谋</button>
         <button type="button" class="role-btn" id="btn-role-lab" role="tab" aria-selected="false" aria-controls="view-lab">专业分析</button>
     </div>
 
@@ -148,12 +150,49 @@
               </div>
             </footer>
           </section>
+
+          <section id="view-radar" class="team-pane coach-insights" role="tabpanel" aria-labelledby="btn-role-radar" hidden>
+            <div id="radar-overview" aria-live="polite"></div>
+            <div id="radar-rebound"></div>
+            <div id="radar-sides"></div>
+            <div id="radar-rtp"></div>
+            <div id="radar-wave"></div>
+          </section>
+          <section id="view-advisor" class="team-pane coach-insights" role="tabpanel" aria-labelledby="btn-role-advisor" hidden>
+            <div id="advisor-overview" aria-live="polite"></div>
+            <div id="advisor-priorities"></div>
+            <section class="insight-panel">
+              <div class="insight-header">
+                <h3>全队单页看板</h3>
+                <div class="coach-tools">
+                  <button type="button" class="btn" data-team-export="svg">导出 SVG</button>
+                  <button type="button" class="btn" data-team-export="png">导出 PNG</button>
+                  <button type="button" class="btn btn-primary" data-team-export="print">打印 / 存为 PDF</button>
+                </div>
+              </div>
+              <div id="advisor-team"></div>
+            </section>
+            <details class="insight-panel" id="advisor-settings">
+              <summary>队内参考线设置</summary>
+              <form id="advisor-settings-form">
+                <p>留空使用工作台原标准。调整仅用于这两个栏目和全队看板。</p>
+                <div class="insight-settings">
+                  <label>普通组左右差上限（%） <input type="number" min="0.1" max="30" step="0.1" name="asymRegular" placeholder="按项目"></label>
+                  <label>精英组左右差上限（%） <input type="number" min="0.1" max="30" step="0.1" name="asymElite" placeholder="按项目"></label>
+                  <label>精英组等长上拉下限（倍体重） <input type="number" min="0.1" max="12" step="0.1" name="imtpElite" placeholder="沿用原标准"></label>
+                  <label>精英组 30 cm 反弹下限（腾空 / 触地） <input type="number" min="0.1" max="8" step="0.1" name="reboundElite" placeholder="沿用原标准"></label>
+                  <label>复出进度跟踪目标（%） <input type="number" min="50" max="100" step="1" name="rtpTarget" placeholder="95"></label>
+                </div>
+                <button type="submit" class="btn">保存队内参考线</button>
+              </form>
+            </details>
+          </section>
         </article>
       </div>
     </main>
 
   <!-- ====================================================================
-       VIEW 2: S&C COACH / RESEARCH DEEP WORKBENCH (体能师与科研深度工作台)
+       RESEARCH VIEW: S&C COACH / RESEARCH DEEP WORKBENCH (体能师与科研深度工作台)
        ==================================================================== -->
   <div id="view-lab" class="lab-shell hidden" data-wait="正在读取测试记录…" role="tabpanel" aria-labelledby="btn-role-lab">
     <!-- Left Roster Sidebar -->
@@ -788,6 +827,21 @@
             <div class="field"><label>用作本赛季比较基准</label><select name="baseline_session"><option value="false">否</option><option value="true">是</option></select></div>
           </div>
         </details>
+        <details class="entry-more">
+          <summary>复出跟踪 · 单侧等长峰值力</summary>
+          <p class="entry-help">只录入实测值。伤前和本场使用相同姿势、装置和单位。</p>
+          <div class="form-grid">
+            <label class="field"><span>坐姿踝等长 · 左侧（N/kg）</span><input type="number" name="rtp_seated_ankle_l" min="0.01" max="300" step="any"></label>
+            <label class="field"><span>坐姿踝等长 · 右侧（N/kg）</span><input type="number" name="rtp_seated_ankle_r" min="0.01" max="300" step="any"></label>
+            <label class="field"><span>站姿踝等长 · 左侧（N/kg）</span><input type="number" name="rtp_standing_ankle_l" min="0.01" max="300" step="any"></label>
+            <label class="field"><span>站姿踝等长 · 右侧（N/kg）</span><input type="number" name="rtp_standing_ankle_r" min="0.01" max="300" step="any"></label>
+            <label class="field"><span>髋等长推蹬 · 左侧（N/kg）</span><input type="number" name="rtp_hip_l" min="0.01" max="300" step="any"></label>
+            <label class="field"><span>髋等长推蹬 · 右侧（N/kg）</span><input type="number" name="rtp_hip_r" min="0.01" max="300" step="any"></label>
+            <label class="field"><span>后链等长 · 左侧（N/kg）</span><input type="number" name="rtp_posterior_l" min="0.01" max="300" step="any"></label>
+            <label class="field"><span>后链等长 · 右侧（N/kg）</span><input type="number" name="rtp_posterior_r" min="0.01" max="300" step="any"></label>
+          </div>
+        </details>
+
       <div class="entry-examples" style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
           <button type="button" class="btn btn-sm" id="btn-fill-reference">填充后卫分组示例</button>
         <button type="button" class="btn btn-sm" id="btn-fill-l2">填充 L2 场地降级示例</button>
@@ -858,6 +912,8 @@
 <script src="/js/api.js"></script>
   <script src="/js/offline.js"></script>
 <script src="/js/charts.js"></script>
-<script src="/js/app.js"></script>
+<script src="/js/coach-tools.js"></script>
+  <script src="/js/app.js"></script>
+<div id="radar-print-sheet" aria-hidden="true"></div>
 </body>
 </html>

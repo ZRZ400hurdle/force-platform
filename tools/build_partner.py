@@ -21,14 +21,14 @@ INSTRUCTIONS = r"""力台数据解读工作台   3.5   |   Windows 10 / 11，64 
 若只想快速看样例，可先打开“免启动预览（只读）.html”。录入和保存新成绩需要运行 EXE。
 
 建议演示顺序
-先选模拟队员 D，查看深蹲力量与双脚跳高的联合判断。再切换到“数据可视化”查看图表，最后打开“专业分析”核对指标。
+先选模拟队员 D，在“疲劳与力学风险雷达”看本场状态，再到“负荷与短板决策参谋”浏览全队。也可打开“专业分析”核对指标。
 选模拟队员 A 查看优先复核的情形。两档标准可以切换，队内目标仅供训练参考。
 点击“录入测试”，使用新编号录入自己的测试。没测的项目留空。下次选择同一队员，点击“录入复测”。
 
 数据与导出
 内置 6 个模拟档案。当前 Windows 用户的记录保存在 %LOCALAPPDATA%\ForcePlatformPartner\workbench.db。
 需要备份或移交时，请先退出程序，再处理该文件。重新解压程序不会清空本机已有记录。
-“保存决策图”保存训练建议，“数据可视化”可另存图表。打印时可选择另存为 PDF。导出的离线网页为只读副本。
+“负荷与短板决策参谋”可导出全队 PNG 或 SVG，“数据可视化”可另存图表。打印时可选择另存为 PDF。导出的离线网页为只读副本。
 导出可能包含姓名和测试成绩，请仅交给获授权的人员。产品用于训练观察，不能代替医疗诊断。
 """
 
@@ -61,7 +61,7 @@ def prepare_files(directory):
     public = directory / "_internal" / "frontend"
     public.mkdir(parents=True, exist_ok=True)
     for name in ("index.html", "styles.css", "coach.css", "coach.ico", "js/app.js",
-                 "js/charts.js", "js/offline.js", "js/api.js"):
+                 "js/charts.js", "js/coach-tools.js", "js/offline.js", "js/api.js"):
         src, target = APP / "frontend" / name, public / name
         target.parent.mkdir(exist_ok=True)
         data = src.read_bytes().replace(b"ATH_XIONG", b"ATH_D")
