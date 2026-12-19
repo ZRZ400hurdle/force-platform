@@ -313,3 +313,28 @@
   body.radar-print > :not(#radar-print-sheet) { display:none !important; }
   body.radar-print #radar-print-sheet svg { display:block; width:100%; height:auto; max-height:190mm; }
 }
+
+/* Measured evidence, symptom checks and the selected training block */
+[data-light="observed"] { --signal:var(--cobalt); --signal-bg:var(--bg-subtle); }
+.insight-injuries { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr)); gap:12px; margin-top:12px; }
+.insight-injury, .insight-note { background:var(--bg-subtle); border-radius:8px; padding:12px 14px; }
+.insight-injury h4 { margin:0; font-size:15px; }
+.insight-injury b { color:var(--ink-secondary); margin-right:.65em; }
+.insight-injury small { display:block; margin-top:6px; }
+.insight-injury a,.insight-links a { color:var(--cobalt); text-decoration:underline; font-size:12px; }
+.insight-reading,.insight-more { padding-top:11px; margin-top:11px; border-top:1px solid var(--border-hairline); }
+.insight-reading small { margin-left:6px; }
+.insight-links { display:flex; flex-wrap:wrap; gap:6px 18px; }
+.insight-panel summary { cursor:pointer; color:var(--cobalt); font-weight:600; }
+.insight-panel p,.insight-steps dd,.insight-panel small { line-height:1.72; overflow-wrap:anywhere; }
+.insight-training .insight-lead { color:var(--cobalt); font-weight:650; }
+.insight-steps { margin:10px 0; }
+.insight-steps > div { display:grid; grid-template-columns:minmax(82px,12%) minmax(0,1fr); gap:8px; border-bottom:1px solid var(--border-hairline); padding:10px 0; }
+.insight-steps dt { font-weight:700; line-height:1.72; }
+.insight-steps dd { margin:0; }
+.insight-priority > div { flex:1 1 360px; min-width:0; }
+@media (max-width:560px) {
+  .insight-steps > div { grid-template-columns:minmax(0,1fr); gap:2px; }
+  .insight-reading small { display:block; margin:4px 0 0; }
+  .insight-badge { white-space:normal; }
+}

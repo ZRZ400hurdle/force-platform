@@ -4,6 +4,8 @@ from __future__ import annotations
 from math import isfinite
 from statistics import median
 
+from .coach_evidence import collect_measures
+
 
 RTP_TESTS = {
     "sl_cmj": ("单脚下蹲跳", "cm", "sl_cmj_l_h_cm", "sl_cmj_r_h_cm"),
@@ -194,6 +196,11 @@ def build_radar(diag, payload, history, date, channel, waveform=None):
         ("制动与落地", "离心制动峰值" if protocol[2] == "partner_best_trial" else "离心制动冲量", d.get("cmj_asym_ecc"), "braking"),
         ("制动与落地", "落地峰值" if landing else "单腿落地峰值", landing["pct"] if landing else d.get("tts_asym"), None),
     ]
+    if protocol[0] == "single":
+        rows = [row for row in rows if not row[3]]
+    if landing and d.get("tts_asym") is not None:
+        rows.append(("制动与落地", "单腿落地峰值", d["tts_asym"], None))
+    rtp = rtp_values(payload, d)
     gate = diag["gates"]["safety_mahalanobis"]
     return {
         "trend": rolling_trend(d, history, date, protocol, not mass_drift),
@@ -205,7 +212,9 @@ def build_radar(diag, payload, history, date, channel, waveform=None):
         "has_wave": bool(wave_eligible and (waveform or {}).get("series")),
         "safety": {"veto": gate["veto"], "warning": gate["warning"],
                    "reason": _reason(d, gate)},
-        "rtp": rtp_values(payload, d),
+        "rtp": rtp,
+        "measures": collect_measures(diag, rtp, landing),
+        "monitor": diag["standards"]["monitoring"].get("flag"),
         "protocol": protocol,
     }
 

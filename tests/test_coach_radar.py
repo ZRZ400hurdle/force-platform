@@ -66,3 +66,44 @@ class CoachRadarTest(unittest.TestCase):
             self.assertIsNone(detail["risk_radar"]["qc"])
             self.assertEqual(detail["risk_radar"]["rtp"]["hip_iso"]["left"], 17.6)
             self.assertEqual(detail["rtp_history"][0]["metrics"]["hip_iso"]["left"], 20)
+
+    def test_single_session_without_strength_or_history_uses_only_real_jump_data(self):
+        from backend.biomechanics_engine import run_full_diagnosis
+        from backend.coach_radar import build_radar
+        for body, expected, excluded in [
+            ({"cmj_h_cm": 31}, {"cmj_h_cm"}, {"imtp_rel_measured", "mcp_w_kg", "rsi_mod"}),
+            ({"sq_1rm": 90, "cmj_pf_bw": 2.8, "cmj_h_cm": 39},
+             {"sq_rel", "cmj_h_cm"}, {"imtp_rel_measured", "mcp_w_kg", "dsi_measured"}),
+            ({"cmj_h_cm": 35, "sj_h_cm": 32, "sj_qc_status": "all_pre_dip", "dj30_ct_ms": 268},
+             {"cmj_h_cm", "dj30_ct_ms"}, {"sj_h_cm", "eur"}),
+            ({"sl_cmj_l_h_cm": 19}, {"sl_cmj_l_h_cm"}, {"sl_cmj_asym_pct", "sl_cmj_lsi_pct"}),
+            ({"sldj_r_h_cm": 14}, {"sldj_r_h_m"}, {"ila_h_pct", "ila_rsi_pct"}),
+            ({"cmj_asym_ecc": 0, "cmj_asym_con": -13, "rtp_posterior_l": 14, "rtp_posterior_r": 18},
+             {"cmj_asym_ecc_abs", "cmj_asym_con_abs", "posterior_iso"}, {"eur", "cmj_h_cm"}),
+        ]:
+            with self.subTest(body=body):
+                payload = dict(bw_kg=80, **body)
+                radar = build_radar(run_full_diagnosis(payload), payload, [], "2026-12-01", "A")
+                measurements = {m["key"]: m for m in radar["measures"]}
+                self.assertTrue(expected.issubset(measurements), measurements)
+                self.assertFalse(excluded.intersection(measurements))
+                if "posterior_iso" in measurements:
+                    self.assertEqual(measurements["posterior_iso"]["higher"], "右")
+                    self.assertNotIn("higher", measurements["cmj_asym_ecc_abs"])
+
+    def test_old_landing_is_dated_and_never_scored_as_new_weight_session(self):
+        with tempfile.TemporaryDirectory() as temp:
+            service = WorkbenchService(Path(temp) / "test.db")
+            common = dict(athlete_id="mixed", athlete_name="分开记录", bw_kg=70)
+            first = service.ingest_summary(dict(common, test_date="2026-11-01", tts_30_ms=1480))
+            service.ingest_summary(dict(common, test_date="2026-11-02", sq_1rm=115))
+            now = service.get_athlete_analysis("mixed")["risk_radar"]
+            row = next(r for r in service.get_squad_overview()["roster"] if r["athlete"]["id"] == "mixed")
+            self.assertEqual(now["measures"], row["risk_radar"]["measures"])
+            self.assertFalse(now["safety"]["veto"])
+            self.assertNotIn("prior_mechanics", row["risk_radar"])
+            self.assertEqual(now["prior_mechanics"]["date"], "2026-11-01")
+            self.assertEqual(now["prior_mechanics"]["measures"][0]["key"], "tts_30_ms")
+            older = service.get_athlete_analysis("mixed", session_id=first["session_id"])["risk_radar"]
+            self.assertNotIn("prior_mechanics", older)
+            self.assertTrue(older["safety"]["veto"])

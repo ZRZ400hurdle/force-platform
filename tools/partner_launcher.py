@@ -22,7 +22,7 @@ LOCAL = "127.0.0.1"
 def self_test():
     """Exercise the shipped runtime and assets without opening a port, window or user database."""
     assert "btn-role-visual" in (FRONTEND_DIR / "index.html").read_text("utf8")
-    for asset in ("styles.css", "coach.css", "coach.ico", "js/api.js", "js/app.js", "js/charts.js", "js/coach-tools.js", "js/offline.js"):
+    for asset in ("styles.css", "coach.css", "coach.ico", "js/api.js", "js/app.js", "js/charts.js", "js/coach-guidance.js", "js/coach-tools.js", "js/offline.js"):
         assert (FRONTEND_DIR / asset).stat().st_size
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "验证" / "workbench.db"

@@ -181,7 +181,7 @@ class WorkbenchService:
             waveform = self.db.get_session_waveform(latest["id"]) if latest["channel"] == "B" else None
             radar = build_radar(diag, payload, hist_metrics, latest["test_date"], latest["channel"], waveform)
             roster.append({
-                "risk_radar": {key: radar[key] for key in ("trend", "qc", "rebound", "sides", "safety")},
+                "risk_radar": {key: radar[key] for key in ("trend", "qc", "rebound", "sides", "safety", "measures", "monitor")},
                 "coach_status": tags["coach_status"], "coach_tags": tags, "skipped_sessions": skipped,
                 "athlete": ath,
                 "session_id": latest["id"],
@@ -329,13 +329,30 @@ class WorkbenchService:
             and h["cmj_height_method"] == diag["normalized_input"]["cmj_height_method"]
         ][-3:]
 
+        radar = build_radar(diag, payload, hist_metrics, latest["test_date"], latest["channel"], waveforms["current"])
+        # A weights-only follow-up should not hide the last tested landing. Keep
+        # this separate from today's traffic light, paired metrics and roster.
+        mechanics = {"support", "landing", "bounce", "repeat", "push", "posterior", "calf"}
+        if not any(m["track"] in mechanics for m in radar["measures"]) and not radar["rebound"]:
+            for previous in reversed(prior_sessions):
+                prior = previous["payload"]
+                if isinstance(prior.get("radar_qc"), dict) and prior["radar_qc"].get("mass_drift"):
+                    continue
+                prior_diag = run_full_diagnosis(prior)
+                past = build_radar(prior_diag, prior, [], previous["test_date"], previous["channel"],
+                                   previous.get("waveform"))
+                tested = [m for m in past["measures"] if m["track"] in mechanics]
+                if tested or past["rebound"]:
+                    radar["prior_mechanics"] = {"date": previous["test_date"], "measures": tested,
+                                                "rebound": past["rebound"]}
+                    break
         return {
             "athlete": ath, "skipped_sessions": skipped,
             "session_id": latest["id"],
             "sessions_list": sessions_list,
             "test_date": latest["test_date"],
             "history": all_hist,
-            "risk_radar": build_radar(diag, payload, hist_metrics, latest["test_date"], latest["channel"], waveforms["current"]),
+            "risk_radar": radar,
             "rtp_history": [{"id": row["session_id"], "date": row["test_date"],
                              "protocol": row["radar_protocol"], "metrics": row["rtp"]}
                             for row in hist_metrics if row["rtp"] and not row["radar_mass_drift"]],

@@ -1,20 +1,22 @@
 (function () {
   "use strict";
 
+  const guidance = typeof module === "object" && module.exports ? require("./coach-guidance.js") : window.WorkbenchGuidance;
   const domains = [
-    ["asymmetry", "左右出力不均", "先减少高冲击双脚落地，优先练稳定的单侧制动和对称出力。"],
-    ["strength", "下肢绝对力量", "将下肢基础力量设为主攻方向，按现场动作质量渐进加量。"],
-    ["elasticity", "借力与快速反弹", "把部分慢速力量训练换成低冲击、短触地的反应练习，先稳住落地。"],
+    ["asymmetry", "左右出力不均"],
+    ["strength", "下肢绝对力量"],
+    ["elasticity", "借力与快速反弹"],
   ];
-  const labels = { red: "红灯", amber: "黄灯", green: "绿灯", unknown: "基线不足" };
-  const colors = { red: "#a52537", amber: "#98600b", green: "#157457", unknown: "#526276" };
+  const labels = { red: "红灯", amber: "黄灯", green: "绿灯", observed: "实测", unknown: "核对数据" };
+  const colors = { red: "#a52537", amber: "#98600b", green: "#157457", observed: "#24588b", unknown: "#526276" };
   const levers = {
     red: "暂停下肢高负荷，改做技术练习、上肢训练或主动恢复。",
     amber: "若动作稳定且无不适，保留主要动作强度，总量下调 20%–30%，少做跳深和急停。",
-    green: "按原计划推进。结合热身和当天反馈，安排原定爆发力或专项速度训练。",
-    unknown: "先看热身和当日反馈，维持常规负荷，按同一测法积累基线。",
+    green: "无不适且热身动作稳定时，按原计划训练。不要单凭绿灯增加强度。",
+    observed: "维持熟悉的负荷，用本场数据调整动作，不额外加量。",
+    unknown: "核对测试动作和有效读数后再安排负荷。",
   };
-  const matrixLevers = { red: "暂停下肢高负荷", amber: "酌情保强度、减量 20%–30%", green: "按原计划", unknown: "热身后再定负荷" };
+  const matrixLevers = { red: "暂停下肢高负荷", amber: "酌情保强度、减量 20%–30%", green: "按原计划", observed: "维持负荷，调整动作", unknown: "核对测试数据" };
   const settingsKey = "force-platform.coach-settings.v1";
   const profilesKey = "force-platform.coach-cycle.v1";
   const $ = id => document.getElementById(id);
@@ -23,7 +25,7 @@
   const finite = Number.isFinite;
   const round = value => Math.round(value * 10) / 10;
   const cap = (value, max = 100) => Math.max(0, Math.min(value, max));
-  const suffix = unit => unit === "%" || !unit ? unit : " " + unit;
+
   const readStorage = key => {
     try { return JSON.parse(localStorage.getItem(key)) || {}; } catch { return {}; }
   };
@@ -47,7 +49,7 @@
     return { regular, elite };
   }
 
-  function statusFor(radar, config = {}) {
+  function statusFor(radar, config = {}, analysis = guidance.analyze(radar || {}, "regular", config)) {
     const risk = radar || {};
     const t = risk.trend || {};
     const sides = (risk.sides || []).filter(row => finite(row.pct))
@@ -69,22 +71,32 @@
     if (risk.qc?.mass_drift) {
       return { ...common, light: "unknown", headline: "体重信号波动，先复测", evidence: "同日试次体重波动，先核对静站和归零，再用本场推定疲劳。", override: "先暂停追加下肢负荷，核对设备和实测体重后复测。" };
     }
+    if (risk.monitor === "RED" && !largeDrop) return { ...common, light: "red", headline: "起跳效率较个人记录明显下滑", evidence: trendNote || "同协议起跳效率达到个人下降警戒线。" };
     if (largeDrop || severeSide) return { ...common, light: "red", headline: largeDrop ? "跳跃表现明显低于个人基线" : "左右受力差明显", evidence: largeDrop ? trendNote : sideNote };
     if (compensation) return { ...common, light: "amber", headline: "跳高接近基线，可能靠延长发力维持表现", evidence: trendNote };
     if (trendMeasured && (t.rsi_pct <= -8 || t.height_pct <= -5 || t.time_pct >= 10)) {
       return { ...common, light: "amber", headline: "今天的起跳表现偏离个人基线", evidence: trendNote };
     }
+    const alert = analysis.rows.find(r => r.caution);
+    if (alert) return { ...common, light: "amber", headline: guidance.tracks[alert.track].cue, evidence: alert.evidence };
+    if (["YELLOW", "ORANGE", "REVIEW"].includes(risk.monitor)) {
+      return { ...common, light: "amber", headline: "起跳效率较个人记录下降", evidence: trendNote || "同协议起跳效率出现下降，复测前控制训练量。" };
+    }
     if (over || rebound || risk.safety?.warning) return { ...common, light: "amber",
       headline: over ? "左右受力偏差，热身时复查" : rebound ? "连续反弹后段效率下降" : "落地或侧差值得复查",
       evidence: sideNote || (rebound?.first ? `第 ${rebound.first} 跳起出现触地偏长或刚度下降` : "") };
-    return trendMeasured
-      ? { ...common, light: "green", headline: "在个人常态范围内", evidence: trendNote }
-      : { ...common, light: "unknown", headline: "先观察今天动作，再定负荷",
-          evidence: `已找到 ${t.n || 0} 次可比历史。疲劳灯需要至少 4 次同动作、同测法的有效历史及本场起跳数据。` };
+    if (trendMeasured) return { ...common, light: "green", headline: "起跳表现在个人常态范围内", evidence: trendNote };
+    const lead = analysis.rows[0];
+    if (lead) return { ...common, light: lead.gap || !lead.grade ? "observed" : "green",
+      headline: lead.gap || !lead.grade ? guidance.tracks[lead.track].cue : "本场已测项未触发减量",
+      evidence: [lead.evidence, lead.grade].filter(Boolean).join(" · ") };
+    if (sides.length) return { ...common, light: "green", headline: "本场左右差未超线",
+      evidence: sides[0].label + "左右差 " + Math.abs(sides[0].pct) + "%" };
+    return { ...common, light: "unknown", headline: "本场没有可用的动作或力量读数", evidence: "仅凭体重无法判断训练负荷。" };
   }
 
   function qcBadge(qc) {
-    if (!qc) return '<span class="insight-badge">无逐跳质控记录</span>';
+    if (!qc) return '<span class="insight-badge">按汇总成绩解读</span>';
     if (qc.mass_drift) return '<span class="insight-badge">体重波动 · 建议复测</span>';
     if (qc.single_waveform) return `<span class="insight-badge">${qc.zero_corrected ? "波形归零已校正" : "已通过单条波形校验"}</span>`;
     const reasons = [
@@ -96,15 +108,18 @@
     return `<span class="insight-badge ${qc.valid && !qc.excluded ? "qc-pass" : ""}" title="${escape([...reasons, "缺项保留为空"].join("；"))}">${escape(qc.valid)} 次有效${count}${reasons.length ? " · " + escape(reasons[0]) : ""}</span>`;
   }
 
-  function head(record, risk, showQuality) {
+  function head(record, risk, showQuality, analysis) {
     const original = record.test_date === today();
-    const state = statusFor(risk, settings);
+    const state = statusFor(risk, settings, analysis);
+    const lead = analysis.rows.find(row => row.caution);
+    const adjust = lead && state.light === "amber"
+      ? "无痛且动作稳定时，总量下调 20%–30%。" + guidance.tracks[lead.track].avoid + "。" : "";
     return `<section class="insight-panel insight-hero" data-light="${state.light}">
-      <div class="insight-header"><h3>${original ? "今日" : "本场"}神经肌肉状态</h3>${showQuality ? qcBadge(risk?.qc) : ""}</div>
+      <div class="insight-header"><h3>${original ? "今日" : "本场"}负荷判断 · ${state.trendNote ? "个人趋势与实测" : "本次实测"}</h3>${showQuality ? qcBadge(risk?.qc) : ""}</div>
       <div class="insight-verdict"><span class="insight-light">${labels[state.light]}</span><strong>${escape(state.headline)}</strong></div>
       ${state.evidence ? `<p>${escape(state.evidence)}${state.trendNote && state.evidence === state.trendNote ? ` · ${state.n} 场滚动中位基线` : ""}</p>` : ""}
       ${state.trendNote && state.evidence !== state.trendNote && showQuality ? `<small>${escape(state.trendNote)} · ${state.n} 场滚动基线</small>` : ""}
-      <div class="insight-action"><b>${original ? "今日" : "本场回看"}负荷建议</b><span>${escape(state.override || levers[state.light])}</span></div>
+      <div class="insight-action"><b>${original ? "今日" : "本场回看"}负荷建议</b><span>${escape(state.override || adjust || levers[state.light])}</span></div>
     </section>`;
   }
 
@@ -238,56 +253,156 @@
         : mark ? "<small>红框标出该阶段两板差值最大的采样点附近 200 毫秒。</small>" : ""}</section>` : "";
   }
 
-  function evidenceRows(record, domain) {
-    const rows = (record.diagnosis?.standards?.tier_benchmarks || []).filter(row => row.domain === domain && finite(row.value));
-    return rows.map(row => {
-      const custom = row.key === "imtp_rel_measured" ? settings.imtpElite : row.key === "dj30_rsi_ft" ? settings.reboundElite : null;
-      const reg = row.meets_regular;
-      const elite = finite(custom) && row.polarity === "higher" ? row.value >= Math.max(custom, row.regular_bounds[0]) : row.meets_elite;
-      return { ...row, meets_regular: reg, meets_elite: elite };
-    });
+  function evidenceList(rows, all) {
+    return rows.map(row => `<div class="insight-reading">
+      <div><b>${escape(row.evidence)}</b> <small>${escape([row.grade, row.limit].filter(Boolean).join(" · "))}</small></div>
+      <p>${escape(guidance.interpretation(row, all))}</p>
+    </div>`).join("");
   }
 
-  function priorityPanel(record, tier) {
-    const bundle = record.coach_brief?.tiers?.[tier];
+  function injuryPanel(risk, analysis) {
+    const {rows, concerns} = analysis;
+    if (!rows.length) return "";
+    const caution = rows.filter(r => r.caution);
+    const other = rows.filter(r => !r.caution);
+    const show = caution.length ? caution : other.slice(0, 2);
+    const rest = caution.length ? other : other.slice(2);
+    const link = (url, title) => `<a target="_blank" rel="noopener noreferrer" href="${escape(url)}">${escape(title)}</a>`;
+    const topics = concerns.map(({item: [name, ask, action, url], reason, triggers}, i) =>
+      `<article class="insight-injury">
+        <div class="insight-header"><h4>${i + 1}. ${escape(name)}</h4>${link(url, "症状依据 ↗")}</div>
+        <small>${escape(triggers.map(t => t.evidence).join(" · "))}</small>
+        <p><b>为什么查</b>${escape(reason)}</p>
+        <p><b>问队员</b>${escape(ask)}</p><p><b>有症状时</b>${escape(action)}</p>
+      </article>`).join("");
+    return `<section class="insight-panel" data-injury-screen>
+      <div class="insight-header"><h3>伤病风险排查</h3><span class="insight-badge">${rows.length} 条本场记录与计算结果</span></div>
+      ${risk.qc?.mass_drift ? "<p>同日体重信号波动，先核对静站和归零。以下只供现场询问。</p>" : ""}
+      ${evidenceList(show, rows)}
+      ${topics ? `<h4>逐项询问 · ${concerns.length} 个伤病方向</h4>
+        <p>下列名称用于核对相关动作中的症状。力台无法给出个人受伤概率，也不能确定哪侧有伤。</p>
+        <div class="insight-injuries">${topics}</div>` : `<h4>按测试动作询问症状</h4>
+        <p>本场没有指向特定伤病的力学警示。下面按动作列出可询问的问题，不代表队员患病或风险升高。</p>
+        <div class="insight-injuries">${analysis.prompts.map(([name, ask, action, url]) =>
+          `<article class="insight-injury"><div class="insight-header"><h4>${escape(name)}</h4>${link(url, "症状依据 ↗")}</div>
+          <p><b>问队员</b>${escape(ask)}</p><p><b>有症状时</b>${escape(action)}</p></article>`).join("")}</div>`}
+      ${rest.length ? `<details class="insight-more"><summary>展开其余 ${rest.length} 项实测解读</summary>${evidenceList(rest, rows)}</details>` : ""}
+      <details class="insight-more"><summary>指标定义与判断依据</summary>
+        <p>动作与指标名称参考 VALD ForceDecks。分组、观察线和减量幅度来自工作台或队内设置。单次数据用于调整训练，连续同协议记录才用于判断个人变化。侧差大不等于高值侧受伤。</p>
+        <p>站稳用时超过 1100 毫秒、制动左右差达到 10% 即提示观察。训练保护线和分组目标分别判断。</p>
+        <div class="insight-links">${Object.values(guidance.sources).map(([title, url]) => link(url, title)).join("")}</div>
+      </details></section>`;
+  }
+
+  function earlierScreen(risk, tier) {
+    const past = risk.prior_mechanics;
+    if (!past) return "";
+    const previous = guidance.analyze(past, tier, settings);
+    const caution = previous.rows.filter(r => r.caution);
+    const observations = caution.length ? caution : previous.rows.slice(0, 2);
+    return `<section class="insight-panel insight-earlier">
+      <h3>上次力台记录 · ${escape(past.date)}</h3>
+      <small>下列数据只供回看，不计入本场灯色和课表。训练前询问上次的表现是否仍存在。</small>
+      ${evidenceList(observations, previous.rows)}
+      ${previous.concerns.map(({item: [name, ask]}) => `<p><b>${escape(name)}</b>　${escape(ask)}</p>`).join("")}
+    </section>`;
+  }
+
+  function planPanel(record, analysis, status) {
+    const {rows, cards} = analysis;
+    if (!rows.length) return "";
+    const focus = profiles[record.athlete.id]?.focus;
+    const chosen = cards.find(c => c.domain === focus)?.lead;
+    const fatigue = status.light === "amber" && status.evidence === status.trendNote;
+    const first = rows.find(r => r.caution) || (fatigue && rows.find(r => r.key === "rsi_mod")) || chosen || rows[0];
+    const plan = guidance.tracks[first.track];
+    const hold = status.light === "red" || status.light === "unknown";
+    const early = rows.find(r => r.first)?.first;
+    let drill = plan.drill, cueing = plan.cueing;
+    if (first.key === "dl_rel") {
+      drill = "持轻哑铃做髋铰链，2 组 × 6 次，下放 3 秒，组间休息 90 秒，每组保留约 3 次余力。";
+      cueing = "臀部向后移，重物贴腿，脊柱保持自然位置。背部开始弓起就减重或缩小幅度。";
+    }
+    if (first.key === "seated_ankle_iso") {
+      drill = "坐姿双脚提踵，膝盖保持约直角，顶端停 1 秒，慢放 3 秒。做 2 组 × 6 次，组间休息 60 秒。";
+    }
+    const avoid = [...new Set(rows.filter(r => r.caution).map(r => guidance.tracks[r.track].avoid))];
+    const reason = guidance.interpretation(first, rows);
+    const sideCue = first.higher && first.gap
+      ? first.unit === "ms" ? "先看" + first.higher + "脚接地时的缓冲。" :
+        first.track === "landing" ? "留意" + first.higher + "侧承重和对侧是否提前卸力。" :
+        "先看" + (first.higher === "左" ? "右" : "左") + "侧控制，再比较对侧。" : "";
+    cueing = sideCue + cueing;
+    if (fatigue && !first.caution) {
+      drill = "把原定爆发练习总量下调 20%–30%。改做徒手半蹲起身，2 组 × 4 次，组间休息 90 秒，脚掌不离地。";
+      cueing = "保持相同下蹲深度。若需要更深下蹲、更长时间才能蹬起，结束本组。";
+    }
+    const title = hold ? "先撤下肢高负荷" : fatigue && !first.caution ? "减少总量，保留动作节奏" : plan.cue;
+    const note = hold ? "今天不做下肢冲击或大重量练习。若有新伤、肿痛或失稳，停训交队医评估，不做试跳。" :
+      "以下为无痛、热身动作稳定时的示例，用来替换原课表的一部分。只执行一个主练项。";
+    const lines = hold ? [
+      ["本课替代", "无不适时，改做坐姿上肢传接球或上肢技术练习，2 组 × 5 次，组间休息 60 秒。全程不蹬腿，不追速度。"],
+      ["针对本场", (avoid.length ? avoid.join("。") : plan.avoid) + "。" + sideCue],
+      ["现场记录", "询问疼痛与既往伤病，记录哪一侧、哪个动作最先出现不适。若有症状，暂停训练并交队医。"],
+      ["重新评估", "先核对设备和动作。无症状且获准训练后，同协议复查 " + (first.label || first.evidence) + "。限制解除前不安排跳深、全速跑或大重量下肢练习。"],
+    ] : [
+      ["课表调整", (avoid.length ? avoid.join("。") : plan.avoid) + "。"],
+      ["主练示例", drill],
+      ["教练盯点", cueing],
+      ["复测与进阶", plan.check + (early ? "恢复连跳时，在第 " + early + " 跳出现变化前收组，动作先变就提前停。" : "")],
+    ];
+    return `<section class="insight-panel insight-training">
+      <div class="insight-header"><h3>本课怎么练 · ${escape(title)}</h3><span class="insight-badge">${hold || first.caution ? "优先控制负荷" : chosen ? "按教练选择" : "按本场表现"}</span></div>
+      <p class="insight-lead">${escape(first.evidence)}${first.grade ? " · " + escape(first.grade) : ""}</p>
+      <p>${escape(reason)}</p><p class="insight-note">${escape(note)}</p>
+      <dl class="insight-steps">${lines.map(([label, value]) => `<div><dt>${label}</dt><dd>${escape(value)}</dd></div>`).join("")}</dl>
+      <small>出现疼痛、肿胀、打软腿或不能正常负重，立即停训并就医。伤后训练按队医安排执行。</small>
+      ${status.light === "red" && first.caution && !record.risk_radar?.qc?.mass_drift ?
+        `<details class="insight-more"><summary>解除限制后的训练思路 · ${escape(plan.title)}</summary>
+          <p>本课不执行。复测解除限制且队医同意后，教练可按下列示例安排恢复训练。</p>
+          <p>${escape(drill)}</p><p>${escape(cueing)}</p><p>${escape(plan.check)}</p>
+        </details>` : ""}
+    </section>`;
+  }
+
+  function priorityPanel(record, analysis, status) {
+    const {cards, rows} = analysis;
+    if (!cards.length) return "";
     const selected = profiles[record.athlete.id]?.focus;
-    const focusWarning = statusFor(record.risk_radar, settings).light;
-    return `<section class="insight-panel"><h3>本周期三项主攻方向</h3><div class="insight-priorities">${domains.map(([key, title, action]) => {
-      const dim = bundle?.dimensions.find(d => d.key === key);
-      const allMarkers = evidenceRows(record, key);
-      const markers = key === "strength" ? allMarkers.filter(row => ["sq_rel", "dl_rel", "pc_rel", "floor_clean_rel", "imtp_rel_measured"].includes(row.key)) : allMarkers;
-      const side = key === "asymmetry" ? (record.risk_radar?.sides || []).filter(row => finite(row.pct))
-        .sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct))[0] : null;
-      const pick = markers.find(row => !row.meets_regular) || markers.find(row => !row.meets_elite) || markers[0];
-      const noBarbell = key === "strength" && ["sq_rel", "dl_rel", "pc_rel"].every(k => !finite(record.diagnosis?.derived?.[k]));
-      const failedSJ = key === "elasticity" && ["all_pre_dip", "insufficient_quiet"].includes(record.diagnosis?.normalized_input?.sj_qc_status);
-      const enough = Boolean(pick || side);
-      let marker = side ? `${side.label}左右差 ${Math.abs(side.pct)}% · ${tierLabel(Math.abs(side.pct) <= cutoffs(side, settings).regular, Math.abs(side.pct) <= cutoffs(side, settings).elite)}`
-        : pick ? `${pick.plain_label} ${round(pick.value)}${suffix(pick.unit)} · ${tierLabel(pick.meets_regular, pick.meets_elite)}` : "";
-      const d = record.diagnosis?.derived || {};
-      const powerReserve = evidenceRows(record, "strength").some(row =>
-        ["sq_rel", "pc_rel", "imtp_rel_measured"].includes(row.key) && row.meets_elite);
-      if (key === "elasticity" && powerReserve && finite(d.eur) && d.eur < 1.1) {
-        marker = `力量已有指标达精英线，但借力跳只比静蹲跳高 ${round((d.eur - 1) * 100)}%`;
-      }
-      const missing = noBarbell && !dim?.measurable ? "杠铃力量待补测 · 暂按无杠铃模式观察"
-        : failedSJ ? "静蹲跳质控未通过 · 不计借力比" : !enough ? "该项目待补测" : "";
-      const flagged = Boolean(dim?.is_shortcoming || (pick && !(tier === "elite" ? pick.meets_elite : pick.meets_regular)) ||
-        (side && Math.abs(side.pct) > cutoffs(side, settings)[tier]));
-      const next = flagged && focusWarning === "red" ? "先执行本场高负荷限制，复测后安排周期训练。"
-        : flagged ? action : enough ? "保持当前训练方向，同协议复测。" : "补齐同协议实测，再决定是否主攻。";
-      return `<div class="insight-priority" data-shortcoming="${flagged}" data-partial="${Boolean(missing)}">
-        <div><b>${escape(title)}${flagged ? " · 优先关注" : ""}</b><p>${escape([marker, missing].filter(Boolean).join("。"))}</p><p>${escape(next)}</p></div>
-        <label><input type="checkbox" data-cycle-focus="${key}" ${selected === key ? "checked" : ""}
-          ${offline || !enough ? "disabled" : ""}>设为本周期主攻方向</label>
-      </div>`;
-    }).join("")}</div></section>`;
+    return `<section class="insight-panel"><h3>本周期主攻方向</h3>
+      <small>只列本场有依据的方向。勾选一项更新主练示例，伤病和负荷限制优先。</small>
+      <div class="insight-priorities">${cards.map(({domain, lead, group, title, cue, check}) => {
+        const extras = group.slice(1).filter(r => r.gap);
+        const maintain = lead.gap ? "优先改善" : lead.grade ? "保持" : "动作观察";
+        const instruction = status.light === "red" || status.light === "unknown" ? "解除负荷限制后再安排。" + check :
+          lead.gap ? cue + "。" + check : check;
+        return `<div class="insight-priority" data-shortcoming="${lead.gap}">
+          <div><b>${escape(title)} · ${maintain}</b>
+            <p>${escape([lead.evidence, lead.grade].filter(Boolean).join(" · "))}</p>
+            <p>${escape(instruction)}</p>
+            ${extras.length ? `<details><summary>同方向另有 ${extras.length} 项</summary>${evidenceList(extras, rows)}</details>` : ""}
+          </div>
+          <label><input type="checkbox" data-cycle-focus="${domain}" ${selected === domain ? "checked" : ""}
+            ${offline ? "disabled" : ""}>设为本周期主攻方向</label>
+        </div>`;
+      }).join("")}</div></section>`;
   }
 
   function teamRows(roster, tier, config, focusById) {
-    const order = { red: 0, amber: 1, unknown: 2, green: 3 };
+    const order = { red: 0, amber: 1, unknown: 2, observed: 3, green: 4 };
     return (roster || []).map(row => {
-      const risk = statusFor(row.risk_radar, config);
+      const analysis = guidance.analyze(row.risk_radar, tier, config);
+      const risk = statusFor(row.risk_radar, config, analysis);
+      const selected = focusById[row.athlete.id]?.focus;
+      if (analysis.rows.length) {
+        const primary = analysis.cards.find(c => c.domain === selected) || analysis.cards.find(c => c.lead.caution) || analysis.cards.find(c => c.lead.gap);
+        const alert = analysis.rows.find(r => r.caution);
+        const lead = alert || primary?.lead || analysis.rows[0];
+        const action = risk.light === "observed" ? guidance.tracks[lead.track].cue :
+          risk.light === "amber" && alert ? "减量 · " + guidance.tracks[alert.track].title : matrixLevers[risk.light];
+        return { id: row.athlete.id, name: row.athlete.name, date: row.test_date, light: risk.light,
+          evidence: risk.evidence || risk.headline, focus: primary?.title || "维持已测项", action };
+      }
       const tags = row.coach_tags?.[tier] || {};
       const keys = Array.isArray(tags.keys) ? tags.keys : [];
       const asym = row.risk_radar?.sides?.some(m => Math.abs(m.pct) > cutoffs(m, config)[tier]);
@@ -381,15 +496,24 @@
     const record = state.analysis;
     if (!record) return;
     const risk = record.risk_radar || {};
+    const analysis = guidance.analyze(risk, state.coachTier, settings);
+    const status = statusFor(risk, settings, analysis);
+    if (!risk.measures) {
+      const container = state.role === "radar" ? "radar-overview" : "advisor-overview";
+      $(container).innerHTML = '<section class="insight-panel">当前窗口连接的是旧版服务。请从桌面重新打开工作台，使用新版实测解读。</section>';
+      return;
+    }
     if (state.role === "radar") {
-      $("radar-overview").innerHTML = head(record, risk, true);
+      $("radar-overview").innerHTML = head(record, risk, true, analysis);
+      $("radar-injuries").innerHTML = injuryPanel(risk, analysis) + earlierScreen(risk, state.coachTier);
       $("radar-rebound").innerHTML = reboundCards(risk.rebound);
       $("radar-sides").innerHTML = sidePanel(risk.sides);
       $("radar-rtp").innerHTML = recoveryPanel(record, risk);
       $("radar-wave").innerHTML = curvePanel(record, risk);
     } else if (state.role === "advisor") {
-      $("advisor-overview").innerHTML = head(record, risk, false);
-      $("advisor-priorities").innerHTML = priorityPanel(record, state.coachTier);
+      $("advisor-overview").innerHTML = head(record, risk, false, analysis);
+      $("advisor-plan").innerHTML = planPanel(record, analysis, status);
+      $("advisor-priorities").innerHTML = priorityPanel(record, analysis, status);
       $("advisor-team").innerHTML = teamTable(teamRows(state.squad?.roster, state.coachTier, settings, profiles));
     }
   }
@@ -451,7 +575,7 @@
     });
   }
 
-  const api = { bind, render, statusFor, recoveryRows, teamRows, matrixSVG, waveformSVG };
+  const api = { bind, render, statusFor, injuryPanel, planPanel, priorityPanel, recoveryRows, teamRows, matrixSVG, waveformSVG };
   if (typeof module === "object" && module.exports) module.exports = api;
   else window.WorkbenchCoachTools = api;
 })();

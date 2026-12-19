@@ -64,8 +64,8 @@
     const [html, base, coach] = await Promise.all([
       readAsset("index.html"), readAsset("styles.css"), readAsset("coach.css"),
     ]);
-    const [charts, controller, coachTools, icon, snapshot] = await Promise.all([
-      readAsset("js/charts.js"), readAsset("js/app.js"), readAsset("js/coach-tools.js"), readAsset("coach.ico"),
+    const [guidance, charts, controller, coachTools, icon, snapshot] = await Promise.all([
+      readAsset("js/coach-guidance.js"), readAsset("js/charts.js"), readAsset("js/app.js"), readAsset("js/coach-tools.js"), readAsset("coach.ico"),
       collect(api, selectedId, progress),
     ]);
     const json = JSON.stringify(snapshot).replaceAll("<", "\\u003c");
@@ -73,7 +73,7 @@
       `<script id="snapshot-data" type="application/json">${json}</script>`,
       `<script>(${openSnapshot.toString()})();</script>`,
       `<script>${charts}</script>`,
-      `<script>${coachTools}</script>`,
+      `<script>${guidance}\n${coachTools}</script>`,
       `<script>${controller}</script>`,
     ].join("\n");
     const policy = "default-src 'none'; connect-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";

@@ -22,7 +22,7 @@
         </svg>
       </span>
         <span class="brand-title">力台数据解读工作台</span>
-        <span class="brand-sub" id="build-label">v3.6</span>
+        <span class="brand-sub" id="build-label">v3.10</span>
     </div>
 
     <!-- All views share the selected session. -->
@@ -153,6 +153,7 @@
 
           <section id="view-radar" class="team-pane coach-insights" role="tabpanel" aria-labelledby="btn-role-radar" hidden>
             <div id="radar-overview" aria-live="polite"></div>
+            <div id="radar-injuries"></div>
             <div id="radar-rebound"></div>
             <div id="radar-sides"></div>
             <div id="radar-rtp"></div>
@@ -160,6 +161,7 @@
           </section>
           <section id="view-advisor" class="team-pane coach-insights" role="tabpanel" aria-labelledby="btn-role-advisor" hidden>
             <div id="advisor-overview" aria-live="polite"></div>
+            <div id="advisor-plan"></div>
             <div id="advisor-priorities"></div>
             <section class="insight-panel">
               <div class="insight-header">
@@ -912,6 +914,7 @@
 <script src="/js/api.js"></script>
   <script src="/js/offline.js"></script>
 <script src="/js/charts.js"></script>
+<script src="/js/coach-guidance.js"></script>
 <script src="/js/coach-tools.js"></script>
   <script src="/js/app.js"></script>
 <div id="radar-print-sheet" aria-hidden="true"></div>
