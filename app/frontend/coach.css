@@ -16,7 +16,7 @@
   #btn-sync-from-lab,[data-diff-accept],[data-diff-reject],.audit-log,.wave-controls,.online-help) { display:none !important; }
 [data-offline] .plan-grid { grid-template-columns:minmax(0,1fr); }
 
-:is([data-view="visual"],[data-view="radar"],[data-view="advisor"]) :is(#norm-select,#btn-export-html,#btn-export-latex,.entry-examples) { display:none !important; }
+:is([data-view="overview"],[data-view="visual"],[data-view="radar"],[data-view="advisor"]) :is(#norm-select,#btn-export-html,#btn-export-latex,.entry-examples) { display:none !important; }
 [data-view="visual"] .topbar { height:64px; padding-inline:max(20px, (100% - 1340px)/2); }
 [data-view="visual"] .role-btn { padding:7px 20px; font-size:14px; }
 [data-view="visual"] .role-switch { border-radius:9px; }
@@ -305,7 +305,7 @@
 .insight-panel svg { width:100%; max-height:340px; margin-top:12px; }
 #radar-print-sheet { display:none; }
 @media(max-width:1280px) {
-  :is([data-view="visual"],[data-view="radar"],[data-view="advisor"],[data-view="lab"]) .topbar { height:auto; min-height:58px; flex-wrap:wrap; gap:7px; }
+  :is([data-view="overview"],[data-view="visual"],[data-view="radar"],[data-view="advisor"],[data-view="lab"]) .topbar { height:auto; min-height:58px; flex-wrap:wrap; gap:7px; }
 }
 @page radar-matrix { size:A4 landscape; margin:8mm; }
 @media print {
@@ -337,4 +337,76 @@
   .insight-steps > div { grid-template-columns:minmax(0,1fr); gap:2px; }
   .insight-reading small { display:block; margin:4px 0 0; }
   .insight-badge { white-space:normal; }
+}
+
+/* Athlete overview */
+.topbar, [data-view="visual"] .topbar { height:auto; min-height:56px; flex-wrap:wrap; padding-block:7px; }
+.topbar .role-switch { max-width:100%; flex-wrap:wrap; }
+.topbar-actions { min-width:0; flex-wrap:wrap; }
+[data-view="visual"] .role-btn { padding:7px 11px; font-size:13px; }
+#view-overview { --ov-red:#d32a43; --ov-green:#118253; --ov-blue:#2665cc; gap:14px; }
+[data-theme="dark"] #view-overview { --ov-red:#ff7283; --ov-green:#43da97; --ov-blue:#79b1ff; }
+.ov-summary,.ov-legend,.ov-card header,.ov-column header,.ov-buttons,.ov-settings nav {
+  display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; justify-content:space-between;
+}
+.ov-summary { padding:4px 0 2px; }
+.ov-summary strong { font-size:clamp(16px,1.35vw,20px); }
+.ov-summary small, .ov-column small, .ov-settings small { display:block; color:var(--ink-secondary); font-size:12px; }
+.ov-summary p { color:var(--ov-red); font-weight:650; margin-top:3px; }
+.ov-legend { justify-content:flex-start; font-size:13px; font-weight:650; }
+.ov-legend span { display:inline-flex; align-items:center; gap:6px; }
+.ov-legend span::before { content:""; width:21px; border-top:3px solid var(--ov-red); }
+.ov-legend .ov-green::before { border-top:2px dashed var(--ov-green); }
+.ov-legend .ov-blue::before { border-top:2px solid var(--ov-blue); }
+.ov-grid-two { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+.ov-card,.ov-column { min-width:0; border:1px solid var(--border-hairline); border-radius:12px; background:var(--bg-panel); }
+.ov-card header,.ov-column header { padding:13px 16px; border-bottom:1px solid var(--border-hairline); }
+.ov-card header span,.ov-column header span { font-size:12px; font-weight:650; color:var(--ink-secondary); }
+.ov-card .ov-chart { width:100%; max-height:386px; display:block; overflow:visible; }
+.ov-grid { fill:none; stroke:var(--border-hairline); stroke-width:1; }
+.ov-chart polygon { stroke-linejoin:round; }
+.ov-chart .ov-regular { stroke:var(--ov-green); stroke-width:2; fill:none; stroke-dasharray:6 4; }
+.ov-chart .ov-elite { stroke:var(--ov-blue); stroke-width:2; fill:var(--ov-blue); fill-opacity:.035; }
+.ov-chart .ov-athlete { stroke:var(--ov-red); stroke-width:2.8; fill:var(--ov-red); fill-opacity:.1; }
+.ov-axis text { fill:var(--ink-primary); font:650 13.5px "Microsoft YaHei",sans-serif; text-anchor:middle; }
+.ov-axis .ov-reading { fill:var(--ov-red); font-size:12.5px; }
+.ov-axis[data-grade="missing"] text { fill:var(--ink-secondary); font-weight:500; }
+.ov-point { fill:var(--ov-red); stroke:var(--bg-panel); stroke-width:1.5; }
+.ov-axis:hover .ov-point { stroke:var(--ov-red); stroke-width:3; }
+.ov-card > p,.ov-neutral { font-size:12.5px; line-height:1.65; color:var(--ink-secondary); padding:0 15px 12px; }
+.ov-neutral { padding:0 4px; }
+.ov-settings { padding:11px 15px; }
+.ov-settings summary { color:var(--cobalt); cursor:pointer; font-size:13px; font-weight:700; }
+.ov-settings > p { padding:8px 0; }
+.ov-scroll { overflow:auto; }
+.ov-settings table { width:100%; font-size:12px; border-collapse:collapse; }
+.ov-settings td,.ov-settings th { padding:7px; border-bottom:1px solid var(--border-hairline); text-align:left; }
+.ov-settings td:nth-child(3) { color:var(--ov-green); }
+.ov-settings td:nth-child(4) { color:var(--ov-blue); }
+.ov-settings td:nth-child(-n+4) { white-space:nowrap; }
+.ov-settings td:last-child { min-width:165px; }
+.ov-settings input { width:66px; padding:5px 3px; border:1px solid var(--border-hairline); background:var(--bg-subtle); color:inherit; border-radius:5px; }
+.ov-buttons,.ov-settings nav { justify-content:flex-start; margin:10px 0 4px; }
+.ov-settings a { color:var(--cobalt); font-size:12px; }
+.ov-column { overflow:hidden; }
+.ov-column header { color:var(--ov-green); background:var(--teal-soft); }
+.ov-column.ov-weak header { color:var(--ov-red); background:var(--crimson-soft); }
+.ov-column article,.ov-column .ov-empty { padding:13px 16px; line-height:1.72; }
+.ov-column article+article { border-top:1px solid var(--border-hairline); }
+.ov-column article h4 { font-size:15px; }
+.ov-column article b { display:block; font-size:13px; color:var(--ov-green); }
+.ov-weak article b { color:var(--ov-red); }
+.ov-column article p { font-size:14px; margin-top:5px; }
+.ov-empty { color:var(--ink-secondary); }
+@media (max-width:1150px) { .ov-grid-two { grid-template-columns:minmax(0,1fr); } }
+@media (max-width:580px) {
+  .ov-axis text { font-size:15px; }
+  .ov-axis .ov-reading { font-size:14px; }
+  .topbar .role-switch .role-btn { flex:1 1 128px; white-space:normal; }
+}
+@media print {
+  [data-view="overview"] :is(.topbar,.coach-top-bar,.coach-list,.coach-tools,.coach-filters,.ov-settings,#toast) { display:none !important; }
+  [data-view="overview"] .coach-layout { display:block; }
+  .ov-grid-two { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .ov-card,.ov-column article { break-inside:avoid; }
 }

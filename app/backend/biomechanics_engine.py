@@ -13,7 +13,7 @@ import math
 import re
 from typing import Any
 from datetime import date
-from . import standards
+from . import athlete_overview, standards
 
 _FLEX_DATE_RE = re.compile(
     r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$"
@@ -169,6 +169,7 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
     imtp_250_pct = pick("imtp_250_pct", "imtp250Pct", "eta_250")
     imtp_rfd = pick("imtp_rfd", "imtpRfd", "peakRfd")
     extra = standards.extra_inputs(raw, pick)
+    extra.update(athlete_overview.inputs(pick, bw_n))
     extra["imtp_rfd_100"] = pick("imtp_rfd_100", "IMTP_RFD100")
     if imtp_is_net:
         for field in ("imtp_start_n", "imtp_f50_n", "imtp_f150_n", "imtp_f200_n"):
@@ -454,6 +455,7 @@ def validate_dirty_data(norm: dict[str, Any]) -> dict[str, Any]:
     bw_n = norm["bw_n"]
 
     errors.extend(standards.validate(norm))
+    errors.extend(athlete_overview.validate(norm))
     if bw_kg < 20.0 or bw_kg > 180.0:
         errors.append({
             "code": "GATE_BW_RANGE",
@@ -886,6 +888,7 @@ def run_full_diagnosis(
     return {
         "tier": tier_info,
         "standards": framework,
+        "overview": athlete_overview.build_overview(raw_input, norm, derived, framework, waveform_data),
         "alignment_log": alignment_log,
         "dirty_data_gate": gate_dirty,
         "normalized_input": norm,

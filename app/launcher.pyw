@@ -121,7 +121,7 @@ def find_chromium_app_browser() -> str | None:
 
 
 def launch_desktop_window() -> None:
-    view = "lab" if "--lab" in sys.argv else "visual"
+    view = "lab" if "--lab" in sys.argv else "overview"
     url = f"{BASE_URL}/?view={view}"
     if "--web" in sys.argv:
         if not webbrowser.open_new_tab(url):

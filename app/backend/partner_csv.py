@@ -31,7 +31,8 @@ QC_VALID = "VALID"
 QC_REFERENCE = "REFERENCE_ONLY"
 QC_INVALID = "INVALID_FOR_SCORING"
 
-CANONICAL_TEST_TYPES = ("SJ", "CMJ", "CMJA", "SL_CMJ", "POGO", "TTS", "DJ")
+ISO_TYPES = ("IMTP", "SL_IMTP", "HIP_ISO", "ANKLE_ISO", "ASH_I")
+CANONICAL_TEST_TYPES = ("SJ", "CMJ", "CMJA", "SL_CMJ", "POGO", "TTS", "DJ", *ISO_TYPES)
 
 
 def decode_partner_csv_bytes(raw: bytes | str) -> tuple[str, str]:
@@ -157,7 +158,7 @@ def normalize_partner_test_type(
     """
     Normalize vendor/Chinese/English test type strings into:
       (canonical_type, detected_leg, detected_drop_cm, target_rebounds)
-    Canonical types: 'SJ', 'CMJ', 'CMJA', 'SL_CMJ', 'POGO', 'TTS', 'DJ'
+    See CANONICAL_TEST_TYPES for the supported jump and isometric protocols.
     """
     leg = parse_leg_label(leg_hint)
     if raw_type is None:
@@ -184,6 +185,17 @@ def normalize_partner_test_type(
         drop_cm = 30.0
     elif "DJ45" in s or "DJ-45" in s or "DJ_45" in s:
         drop_cm = 45.0
+
+    if "IMTP" in s or "大腿中段拉" in s:
+        single = leg or any(t in s for t in ("单腿", "单脚", "SL_", "SL-", "SLIMTP", "SINGLE"))
+        return "SL_IMTP" if single else "IMTP", leg, None, None
+    for kind, codes in (
+        ("HIP_ISO", ("HIPISO", "ISOHIP", "髋伸等长", "等长伸髋", "髋等长推蹬")),
+        ("ANKLE_ISO", ("ANKLEISO", "ISOANKLE", "踝伸等长", "等长踝伸", "踝等长推蹬")),
+        ("ASH_I", ("ASHI", "SHOULDERISOI", "PRONEPRESS", "俯卧手压")),
+    ):
+        if any(code in s.replace("-", "").replace("_", "") for code in codes):
+            return kind, leg, None, None
 
     # 1. TTS / Single-leg landing stability
     if any(k in s for k in ("TTS", "LANDING", "落地稳定", "单腿落地", "站稳")):
@@ -242,6 +254,8 @@ def parse_filename_metadata(filename: str | None) -> dict[str, Any]:
     # Normalize multi-token test names before splitting
     norm_check = cleaned_stem
     for pattern, canonical in (
+        (r"SL[_-]?IMTP[_-]?(?:LEFT|RIGHT|L|R)?", "SL_IMTP"),
+        (r"(?:HIP|ANKLE)[_-]?ISO|ASH[_-]I", "ISO"),
         (r"SL[_-]?CMJ[_-]?(?:LEFT|RIGHT|L|R)?", "SL_CMJ"),
         (r"单腿\s*CMJ", "SL_CMJ"),
         (r"单腿落地稳定性|单腿落地稳定", "TTS"),
@@ -765,7 +779,7 @@ def parse_partner_csv(
             tl_v = None
             tr_v = None
 
-        base_key = (aid, t_date, tt_canon, t_idx)
+        base_key = (aid, t_date, tt_canon + (leg_canon or ""), t_idx)
         cur_t_check = tl_v if tl_v is not None else tr_v
         if cur_t_check is not None and base_key in last_time_by_base:
             if cur_t_check < last_time_by_base[base_key] - 1e-4:
@@ -1077,7 +1091,11 @@ def _analyze_single_trial(
         filter_applied = "none_prefiltered" if raw_trial["is_prefiltered"] else "none_raw"
 
     min_unloaded = 0.04 if tt == "POGO" else 0.08
-    fz_l, fz_r, fz_tot, zero_off_n = _auto_tare_dual(fz_l, fz_r, fs, min_unloaded_s=min_unloaded)
+    if tt in ISO_TYPES:
+        # The initial support load is real (not an empty plate or flight).
+        fz_tot, zero_off_n = fz_l + fz_r, 0.0
+    else:
+        fz_l, fz_r, fz_tot, zero_off_n = _auto_tare_dual(fz_l, fz_r, fs, min_unloaded_s=min_unloaded)
     n = fz_tot.size
 
     qc_warnings: list[str] = []
@@ -1089,7 +1107,7 @@ def _analyze_single_trial(
     # Single-leg active plate & leg binding
     channel_info: dict[str, Any] | None = None
     tested_leg = raw_trial.get("leg_label")
-    if tt in ("SL_CMJ", "TTS"):
+    if tt in ("SL_CMJ", "TTS", "SL_IMTP"):
         channel_info = detect_single_leg_channel(
             fz_l,
             fz_r,
@@ -1161,6 +1179,40 @@ def _analyze_single_trial(
     }
 
     # =========================================================================
+    if tt in ISO_TYPES:
+        rest = max(3, round(fs * .4))
+        baseline = float(np.median(fz_tot[:rest]))
+        motion = fz_tot[rest:]
+        noise = float(np.std(fz_tot[:rest]))
+        span = max(2, round(fs * .04))
+        threshold = baseline + max(15, 5 * noise)
+        runs = _runs_bool(motion > threshold, span)
+        reason = ""
+        if n < rest + span or noise > max(10, abs(baseline) * .05):
+            reason = "保留至少 0.4 秒稳定起始段后再施力"
+        elif not runs:
+            reason = "未检测到持续施力，峰值不计分"
+        elif not ref_bw_kg:
+            reason = "缺少运动员体重，不能换算相对力"
+        elif tt == "SL_IMTP" and (tested_leg not in ("L", "R") or channel_info["opposite_plate_touch"]
+                                  or channel_info["active_plate"] not in ("left", "right")):
+            reason = "单腿拉力测试侧不明确或双板同时受力"
+        elif tt == "HIP_ISO" and baseline <= 0:
+            reason = "桥式髋伸须保留起始支撑力"
+        if not reason:
+            peak = max(float(np.max(motion[a:b])) for a, b in runs)
+            force = peak - baseline if tt == "ASH_I" else peak
+            metrics.update(pf_n=round(force, 3), pf_bw=round(force / (ref_bw_kg * G_ACCEL), 5),
+                           support_n=round(baseline, 3))
+        return {
+            **{k: raw_trial[k] for k in ("athlete_id", "athlete_name", "test_date", "test_time", "test_type",
+                                         "trial_index", "is_prefiltered")},
+            "tested_leg": tested_leg, "channel": channel_info, "alignment": al["alignment"],
+            "filter_applied": filter_applied, "qc_status": QC_INVALID if reason else QC_VALID,
+            "qc_code": "ISO_INVALID" if reason else "OK", "qc_reason": reason, "qc_warnings": qc_warnings,
+            "phases_ms": phases_ms, "metrics": metrics, "series": None,
+        }
+
     # Branch 1: Standing Jumps (SJ, CMJ, CMJA, SL_CMJ)
     # =========================================================================
     if tt in ("SJ", "CMJ", "CMJA", "SL_CMJ"):
@@ -1522,6 +1574,9 @@ def _analyze_single_trial(
 
         # Bilateral 3-metric suite for bilateral CMJ / CMJA
         if tt in ("CMJ", "CMJA"):
+            # Independent peaks on each plate within the same concentric phase.
+            metrics["cmj_pf_l_n"] = round(float(np.max(fz_l[idx_brake_end:idx_to + 1])), 2)
+            metrics["cmj_pf_r_n"] = round(float(np.max(fz_r[idx_brake_end:idx_to + 1])), 2)
             # 1) Braking peak force at total braking peak instant
             brake_tot = fz_tot[idx_unw_end : idx_brake_end + 1]
             idx_bpf = idx_unw_end + int(np.argmax(brake_tot))
@@ -1999,6 +2054,7 @@ def _analyze_single_trial(
     # Branch 4: TTS Single-Leg Landing Stability (BW_ref ±5% for 1.00s + Re-leave Gate)
     # =========================================================================
     if tt == "TTS":
+        metrics["drop_cm"] = raw_trial.get("drop_cm") or 30.0
         active_plate = (channel_info or {}).get("active_plate", "both")
         f_active = fz_l if active_plate == "left" else (fz_r if active_plate == "right" else fz_tot)
 
@@ -2176,6 +2232,44 @@ def _analyze_single_trial(
     raise ValueError(f"不支持的测试类型: {tt}")
 
 
+def isometric_channels(kind, left, right, fs, bw_kg, leg=None):
+    """The direct JSON endpoint uses the same trial QC as a dual-plate CSV."""
+    if not (left.ndim == right.ndim == 1 and left.size == right.size and left.size > 0
+            and np.isfinite(left).all() and np.isfinite(right).all()):
+        raise ValueError("左右力序列应为等长、非空的有限数字数组。")
+    if not bw_kg or not 20 <= bw_kg <= 180:
+        raise ValueError("等长波形需要实测体重 bw_kg（20–180 kg）。")
+    trial = _analyze_single_trial(
+        dict(athlete_id="", athlete_name="", test_date="", test_time="", test_type=kind, trial_index=1,
+             is_prefiltered=True, leg_label=parse_leg_label(leg),
+             aligned=dict(t_s=np.arange(left.size) / fs, fs=fs, fz_left=left, fz_right=right, alignment={})),
+        ref_bw_kg=bw_kg, mass_source="manual_override", mass_drift_warning=None, allow_light_smooth=False,
+        sj_min_quiet_s=2.0)
+    if trial["qc_status"] != QC_VALID:
+        raise ValueError(trial["qc_reason"])
+    return trial
+
+
+ISO_FIELDS = (
+    ("IMTP", "imtp_pf_n", None), ("SL_IMTP", "sl_imtp_l_n", "L"),
+    ("SL_IMTP", "sl_imtp_r_n", "R"), ("HIP_ISO", "hip_ext_iso_n", None),
+    ("ANKLE_ISO", "ankle_ext_iso_n", None), ("ASH_I", "prone_press_peak_n", None),
+)
+
+
+def iso_peaks(trials):
+    payload = {}
+    for kind, name, side in ISO_FIELDS:
+        candidates = [t["metrics"] for t in trials if t["test_type"] == kind and t["qc_status"] == QC_VALID
+                      and (not side or side == t.get("tested_leg"))]
+        if candidates:
+            winner = max(candidates, key=lambda m: m["pf_n"])
+            payload[name] = winner["pf_n"]
+            if kind == "HIP_ISO":
+                payload["hip_system_weight_n"] = winner["support_n"]
+    return payload
+
+
 def _aggregate_athlete_day(
     athlete_id: str,
     athlete_name: str,
@@ -2283,7 +2377,7 @@ def _aggregate_athlete_day(
     )
 
     # 8. TTS Single-Leg Landing Stability Aggregation
-    tts_all = by_type["TTS"]
+    tts_all = [t for t in by_type["TTS"] if t["metrics"].get("drop_cm", 30) == 30]
     tts_l_valid = [t for t in tts_all if t["qc_status"] == QC_VALID and t.get("tested_leg") == "L" and t["metrics"].get("tts_s") is not None]
     tts_r_valid = [t for t in tts_all if t["qc_status"] == QC_VALID and t.get("tested_leg") == "R" and t["metrics"].get("tts_s") is not None]
     tts_any_valid = [t for t in tts_all if t["qc_status"] == QC_VALID and t["metrics"].get("tts_s") is not None]
@@ -2339,6 +2433,8 @@ def _aggregate_athlete_day(
             cmj_ttt_ms=m_c["ttt_ms"],
             reported_rsi_mod=m_c["rsi_mod"],
             cmj_pf_n=m_c["pf_n"],
+            cmj_pf_l_n=m_c.get("cmj_pf_l_n"),
+            cmj_pf_r_n=m_c.get("cmj_pf_r_n"),
             cmj_pf_bw=m_c["pf_bw"],
             cmj_peak_power_w_kg=m_c["peak_power_w_kg"],
             cmj_con_impulse_ns=m_c.get("cmj_con_impulse_ns"),
@@ -2387,15 +2483,17 @@ def _aggregate_athlete_day(
     if sl_lsi_min_max_pct is not None:
         payload["sl_cmj_lsi_pct"] = round(sl_lsi_min_max_pct, 2)
 
-    if best_dj is not None:
-        m_d = best_dj["metrics"]
-        is_45 = (m_d.get("drop_cm") or 30.0) >= 42.0
-        prefix = "dj45" if is_45 else "dj30"
+    for height in (30, 45):
+        candidates = [t["metrics"] for t in dj_valid if t["metrics"].get("drop_cm") == height]
+        if not candidates:
+            continue
+        m_d = max(candidates, key=lambda m: m["rsi_jh_raw"])
+        prefix = f"dj{height}"
         payload[f"{prefix}_ct_ms"] = m_d["gct_ms"]
         payload[f"{prefix}_ft_ms"] = m_d["flight_ms"]
         payload[f"{prefix}_rsi_ft"] = round(m_d["ft_gct_raw"], 4)
         payload[f"{prefix}_rsi_jh"] = round(m_d["rsi_jh_raw"], 4)
-        if not is_45:
+        if height == 30:
             payload["dj30_asym_pct"] = _r_or_none(m_d["bilateral"]["contact_total_impulse"]["signed_asym_pct"], 4)
 
     if best_pogo is not None and best_pogo["qc_status"] == QC_VALID:
@@ -2421,6 +2519,8 @@ def _aggregate_athlete_day(
         payload["tts_l_ms"] = round(tts_l_med_s * 1000.0, 1)
     if tts_r_med_s is not None:
         payload["tts_r_ms"] = round(tts_r_med_s * 1000.0, 1)
+
+    payload.update(iso_peaks(trials))
 
     # Remove None values from workbench_payload so optional unmeasured fields remain genuinely absent/null
     clean_payload = {k: v for k, v in payload.items() if v is not None}
@@ -2497,6 +2597,7 @@ def _aggregate_athlete_day(
         "athlete_name": athlete_name,
         "test_date": test_date,
         "reference_bw_kg": _r_or_none(eff_bw_kg, 3),
+        "isometric_only": all(t["test_type"] in ISO_TYPES for t in trials),
         "mass_qc": mass_qc,
         "trial_counts": {
             "total": len(trials),
@@ -2699,6 +2800,11 @@ def process_partner_csv(
         else:
             backfill_bw_kg = None
             backfill_source = "unavailable"
+
+        if backfill_bw_kg is None:
+            explicit = [t["explicit_bw_kg"] for t in g_trials if t.get("explicit_bw_kg")]
+            if explicit:
+                backfill_bw_kg, backfill_source = float(np.median(explicit)), "trial_metadata"
 
         # Pass 2: Trial-by-trial kinetics & QC
         analyzed_trials: list[dict[str, Any]] = []

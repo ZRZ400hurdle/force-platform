@@ -504,6 +504,8 @@ def analyze_cmj_waveform(
             "cmj_h_imp_cm": round(h_imp_m * 100.0, 2),
             "cmj_h_ft_cm": h_ft_m * 100.0,
             "cmj_pf_n": round(pf_total, 1),
+            "cmj_pf_l_n": round(float(np.max(fz_l[idx_brake_end:idx_to + 1])), 2),
+            "cmj_pf_r_n": round(float(np.max(fz_r[idx_brake_end:idx_to + 1])), 2),
             "cmj_pf_bw": round(pf_rel_bw, 2),
             "cmj_ttt_ms": ttt_s * 1000.0,
             **cmj_metrics,

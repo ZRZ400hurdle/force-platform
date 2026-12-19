@@ -46,6 +46,9 @@
         throw new Error("导出期间测试记录有变化，请刷新后重试。");
       }
       const { session_id, test_date, trajectory_3, diagnosis, prescription, waveforms, coach_brief, risk_radar, rtp_history } = record;
+      if (diagnosis?.overview && typeof window !== "undefined" && window.AthleteOverview) {
+        diagnosis.overview.overrides = window.AthleteOverview.snapshot(diagnosis.overview);
+      }
       records.push({ athlete: row.athlete, session_id, test_date, trajectory_3, diagnosis,
                      prescription, waveforms, coach_brief, risk_radar, rtp_history });
     }
@@ -64,8 +67,8 @@
     const [html, base, coach] = await Promise.all([
       readAsset("index.html"), readAsset("styles.css"), readAsset("coach.css"),
     ]);
-    const [guidance, charts, controller, coachTools, icon, snapshot] = await Promise.all([
-      readAsset("js/coach-guidance.js"), readAsset("js/charts.js"), readAsset("js/app.js"), readAsset("js/coach-tools.js"), readAsset("coach.ico"),
+    const [overview, guidance, charts, controller, coachTools, icon, snapshot] = await Promise.all([
+      readAsset("js/athlete-overview.js"), readAsset("js/coach-guidance.js"), readAsset("js/charts.js"), readAsset("js/app.js"), readAsset("js/coach-tools.js"), readAsset("coach.ico"),
       collect(api, selectedId, progress),
     ]);
     const json = JSON.stringify(snapshot).replaceAll("<", "\\u003c");
@@ -73,7 +76,7 @@
       `<script id="snapshot-data" type="application/json">${json}</script>`,
       `<script>(${openSnapshot.toString()})();</script>`,
       `<script>${charts}</script>`,
-      `<script>${guidance}\n${coachTools}</script>`,
+      `<script>${guidance}\n${coachTools}\n${overview}</script>`,
       `<script>${controller}</script>`,
     ].join("\n");
     const policy = "default-src 'none'; connect-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";

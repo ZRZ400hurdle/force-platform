@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light" data-view="visual">
+<html lang="zh-CN" data-theme="light" data-view="overview">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>力台数据解读工作台 · 数据可视化</title>
+  <title>力台数据解读工作台 · 运动员整体分析</title>
   <link rel="icon" href="/coach.ico">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/coach.css">
@@ -22,12 +22,13 @@
         </svg>
       </span>
         <span class="brand-title">力台数据解读工作台</span>
-        <span class="brand-sub" id="build-label">v3.10</span>
+        <span class="brand-sub" id="build-label">v3.11</span>
     </div>
 
     <!-- All views share the selected session. -->
     <div class="role-switch" role="tablist" aria-label="视图模式切换">
-        <button type="button" class="role-btn" id="btn-role-visual" role="tab" aria-selected="true" aria-controls="view-visual">数据可视化</button>
+        <button type="button" class="role-btn" id="btn-role-overview" role="tab" aria-selected="true" aria-controls="view-overview">运动员整体分析</button>
+        <button type="button" class="role-btn" id="btn-role-visual" role="tab" aria-selected="false" aria-controls="view-visual">数据可视化</button>
         <button type="button" class="role-btn" id="btn-role-radar" role="tab" aria-selected="false" aria-controls="view-radar">疲劳与力学风险雷达</button>
         <button type="button" class="role-btn" id="btn-role-advisor" role="tab" aria-selected="false" aria-controls="view-advisor">负荷与短板决策参谋</button>
         <button type="button" class="role-btn" id="btn-role-lab" role="tab" aria-selected="false" aria-controls="view-lab">专业分析</button>
@@ -56,8 +57,8 @@
     <main id="team-workspace" class="coach-view" aria-label="队员测试">
       <div class="coach-top-bar">
         <div class="coach-heading">
-          <h1 id="team-title">数据可视化</h1>
-          <span id="team-subtitle">对照本人上次成绩，查看左右出力、力量和起跳表现。</span>
+          <h1 id="team-title">运动员整体分析</h1>
+          <span id="team-subtitle" hidden>对照本人上次成绩，查看左右出力、力量和起跳表现。</span>
         </div>
         <div class="coach-tier-box" role="group" aria-label="选择评判参考档位">
           <span>参考标准</span>
@@ -97,7 +98,8 @@
           </header>
 
 
-          <section id="view-visual" class="team-pane" role="tabpanel" aria-labelledby="btn-role-visual">
+          <section id="view-overview" class="team-pane" role="tabpanel" aria-labelledby="btn-role-overview"></section>
+          <section id="view-visual" class="team-pane" role="tabpanel" aria-labelledby="btn-role-visual" hidden>
             <h3 id="visual-tier">本次成绩</h3>
             <div id="coach-comparison" hidden></div>
             <dl id="coach-facts" aria-label="本次实测速览"></dl>
@@ -781,6 +783,14 @@
         </div>
         <h3>下蹲后起跳（CMJ）</h3>
         <div id="quick-fields" class="form-grid"></div>
+        <details class="reference-inputs" id="entry-overview">
+          <summary>整体分析 · 等长、俯卧手压、双板峰值与比值</summary>
+          <p class="entry-help">髋伸、踝伸分别选填 BW 或 N。髋伸桥式起始支撑力用于换算参考线。俯卧手压按单臂伸直向前的 I 位填写，扣除静置臂重。</p>
+          <p class="entry-help">单腿 IMTP 要左右分开测试。双脚 CMJ 取同一次蹬伸中各板的峰值。录入两侧原值后自动计算对称率，只有比值时可直接填百分数。</p>
+          <div class="form-grid" id="overview-fields">
+            <label class="field"><span>30 cm 跌落跳 RSI · 跳高 / 触地（m/s）</span><input type="number" name="dj30_rsi_jh" min="0.001" step="any"></label>
+          </div>
+        </details>
         <details class="reference-inputs" id="entry-strength">
           <summary>深蹲、高翻、单脚跳、落地及其他测试</summary>
           <div class="form-grid">
@@ -809,7 +819,7 @@
         <div class="field"><label>右腿叉腰触地 CT (ms)</label><input name="sldj_r_ct_ms" type="number" step="any" placeholder="224"></div>
 
         <div class="field"><label>10. 十连跳叉腰衰减 SDI₁₀ (%)</label><input name="sdi_10_pct" type="number" step="any" placeholder="13.5"></div>
-        <div class="field"><label>11. 30cm 落地稳定 TTS (ms)</label><input name="tts_30_ms" type="number" step="any" placeholder="980"></div>
+        <div class="field"><label>11. 30 cm 单腿落地稳定时间（ms）</label><input name="tts_30_ms" type="number" step="any" placeholder="980"></div>
         <div class="field"><label>30cm 落地峰值冲击 (BW)</label><input name="land_pf_bw" type="number" step="any" placeholder="3.75"></div>
         <div class="field">
           <label>落地末端 500ms 稳态校验</label>
@@ -916,6 +926,7 @@
 <script src="/js/charts.js"></script>
 <script src="/js/coach-guidance.js"></script>
 <script src="/js/coach-tools.js"></script>
+<script src="/js/athlete-overview.js"></script>
   <script src="/js/app.js"></script>
 <div id="radar-print-sheet" aria-hidden="true"></div>
 </body>

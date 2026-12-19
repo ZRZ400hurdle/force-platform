@@ -61,7 +61,7 @@ def prepare_files(directory):
     public = directory / "_internal" / "frontend"
     public.mkdir(parents=True, exist_ok=True)
     for name in ("index.html", "styles.css", "coach.css", "coach.ico", "js/app.js",
-                 "js/charts.js", "js/coach-guidance.js", "js/coach-tools.js", "js/offline.js", "js/api.js"):
+                 "js/charts.js", "js/athlete-overview.js", "js/coach-guidance.js", "js/coach-tools.js", "js/offline.js", "js/api.js"):
         src, target = APP / "frontend" / name, public / name
         target.parent.mkdir(exist_ok=True)
         data = src.read_bytes().replace(b"ATH_XIONG", b"ATH_D")

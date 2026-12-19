@@ -15,7 +15,7 @@
   const CoachTools = window.WorkbenchCoachTools;
 
   const state = {
-    role: "visual",
+    role: "overview",
     coachTier: "regular",
     coachFilter: "all",
     loading: 0,
@@ -192,7 +192,9 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       }), showToast);
     }
     const initialView = new URLSearchParams(location.search).get("view");
-    if (["radar", "advisor", "lab"].includes(initialView)) setRole(initialView);
+    if (initialView === "coach") setRole("visual");
+    else if (["visual", "radar", "advisor", "lab"].includes(initialView)) setRole(initialView);
+    window.AthleteOverview.bind(state, showToast, loadAthlete);
     const [metaRes, squadRes] = await Promise.all([API.getMeta(), API.getSquad()]).catch(() => []);
     if (!metaRes || !squadRes?.ok) {
       showWorkspaceMessage("读取失败，请检查本地工作台是否已启动，然后刷新。");
@@ -202,6 +204,12 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       state.meta = metaRes.data;
       $("standards-fields").insertAdjacentHTML("beforeend", Object.entries(state.meta.standard_fields || {}).map(([name, label]) =>
         `<label class="field"><span>${esc(label)}</span><input type="number" step="any" name="${esc(name)}"></label>`).join(""));
+      $("overview-fields").insertAdjacentHTML("beforeend", Object.entries(state.meta.overview_fields || {}).map(([name, label]) =>
+        `<label class="field"><span>${esc(label)}</span><input type="number" step="any" min="0.00001" name="${esc(name)}"></label>`).join(""));
+      for (const k of ["tts_l_ms", "tts_r_ms", "sl_cmj_lsi_pct"]) {
+        const input = $("form-manual-ingest").elements.namedItem(k);
+        if (input) $("overview-fields").appendChild(input.closest(".field"));
+      }
       const dt = new Date();
       $("form-manual-ingest").elements.test_date.defaultValue = new Date(dt - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
       prepareEntry();
@@ -662,7 +670,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       $("coach-comparison").innerHTML = `同一测法 · 对比 ${esc(comparison.date)}` +
         comparison.pairs.map(p => `<span>${esc(p.label)}　${esc(p.before)} → <b>${esc(p.now)}</b>（${esc(p.change)}）</span>`).join("");
     }
-    if (state.role !== "visual") CoachTools?.render(state);
+    if (state.role === "overview") window.AthleteOverview.render(state);
+    else if (state.role !== "visual") CoachTools?.render(state);
     $("coach-vis-section").hidden = !dimensions.some(Charts.hasVisualData);
     $("btn-visual-image").disabled = !bundle;
     for (const key of ["asymmetry", "strength", "elasticity"]) {
@@ -1135,7 +1144,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   // =========================================================================
   function bindEvents() {
     $("show-standards").addEventListener("click", () => document.querySelector('[data-tab="norms"]').click());
-    for (const role of ["visual", "radar", "advisor"]) {
+    for (const role of ["overview", "visual", "radar", "advisor"]) {
       $("btn-role-" + role).addEventListener("click", () => setRole(role));
     }
     $("btn-role-lab").addEventListener("click", () => setRole("lab"));
@@ -1362,6 +1371,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
 
     // Data Ingest Dialog (Channel A Manual + Batch CSV)
     const openIngest = (mode = "manual") => {
+      $("entry-overview").open = state.role === "overview";
       $("entry-strength").open = $("entry-advanced").open = state.role === "lab";
       $("form-manual-ingest").reset();
       $("batch-csv-text").value = "";
@@ -1617,6 +1627,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
             dirty_data_gate: res.data.diagnosis.dirty_data_gate,
             gates: res.data.diagnosis.gates,
             standards: res.data.diagnosis.standards,
+            overview: res.data.diagnosis.overview,
             archetype: res.data.diagnosis.archetype,
             l2_5d24_code: res.data.diagnosis.l2_5d24_code,
             triggered_subtypes: res.data.diagnosis.subtypes.triggered_codes,
@@ -1646,13 +1657,13 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     const wasLab = state.role === "lab";
     state.role = role;
     document.documentElement.dataset.view = role;
-    const names = { visual: "数据可视化", radar: "疲劳与力学风险雷达", advisor: "负荷与短板决策参谋", lab: "专业分析" };
+    const names = { overview: "运动员整体分析", visual: "数据可视化", radar: "疲劳与力学风险雷达", advisor: "负荷与短板决策参谋", lab: "专业分析" };
     document.title = (API.offline ? "离线副本 · " : "力台数据解读工作台 · ") + names[role];
     for (const key of Object.keys(names)) {
       $("btn-role-" + key).setAttribute("aria-selected", String(key === role));
     }
     $("team-workspace").classList.toggle("hidden", role === "lab");
-    for (const key of ["visual", "radar", "advisor"]) $("view-" + key).hidden = key !== role;
+    for (const key of ["overview", "visual", "radar", "advisor"]) $("view-" + key).hidden = key !== role;
     $("team-title").textContent = names[role];
     $("team-subtitle").hidden = role !== "visual";
     $("view-lab").classList.toggle("hidden", role !== "lab");

@@ -39,7 +39,7 @@ from urllib.parse import parse_qs, urlparse, unquote, quote
 import numpy as np
 
 from datetime import date
-from . import APP_VERSION, standards
+from . import APP_VERSION, athlete_overview, standards
 from .gateway import Gateway
 from .license_store import GateError
 from .coach import coach_brief, coach_squad_tags, coach_status
@@ -47,6 +47,7 @@ from .coach_radar import RTP_TESTS, build_radar, number, protocol_key, quality_s
 from .biomechanics_engine import (normalize_vendor_payload, parse_flexible_date, run_full_diagnosis,
                                    validate_dirty_data, derive_metrics, determine_fallback_tier)
 from .metrics import _channels, parse_waveform_csv
+from .partner_csv import ISO_TYPES, iso_peaks, isometric_channels
 from .partner_csv import decode_partner_csv_bytes, is_partner_waveform_csv, process_partner_csv
 from .constants import ARCHETYPE_CATALOG, NORM_LIBRARIES, SUBTYPE_CATALOG
 from .database import WorkbenchDB
@@ -528,9 +529,11 @@ class WorkbenchService:
                 align_notes.append("静蹲跳静止起点不足 2s，标准 EUR 置空并启用优雅降级")
             align_notes.extend(summary["mass_qc"]["drift_warnings"])
 
-            if payload.get("bw_kg") is None:
+            if payload.get("bw_kg") is None or (not summary["trial_counts"]["valid"] and summary.get("isometric_only")):
                 blocked += 1
                 err_msg = "缺少静站体质量试次（如 CMJ/SJ），请同日导入静站跳跃或传入参考体重 bw_kg。"
+                if payload.get("bw_kg") is not None:
+                    err_msg = "本次等长试次均未通过校验，请检查起始静止段、测试侧及有效施力。"
                 rows_out.append({
                     "row": idx,
                     "athlete_id": aid,
@@ -596,7 +599,7 @@ class WorkbenchService:
                         for ex in existing:
                             if ex["test_date"] == norm["test_date"]:
                                 ex_n, _ = normalize_vendor_payload(ex["payload"])
-                                if ex_n.get("cmj_h_m") == norm.get("cmj_h_m") and ex_n.get("sj_h_m") == norm.get("sj_h_m"):
+                                if ex_n == norm:
                                     sid = ex["id"]
                                     is_dup = True
                                     break
@@ -871,6 +874,32 @@ class WorkbenchService:
             fz_l = np.asarray(body.get("fz_l", []), dtype=np.float64)
             fz_r = np.asarray(body.get("fz_r", []), dtype=np.float64)
 
+        kind = test_type.replace("-", "_")
+        if kind in ISO_TYPES:
+            if body.get("demo_mode"):
+                raise ValueError("跳跃演示数据不能用于等长测量。")
+            bw = number(body.get("bw_kg"), positive=True)
+            trial = isometric_channels(kind, fz_l, fz_r, fs, bw, body.get("leg"))
+            metrics = iso_peaks([trial])
+            payload = dict(metrics, bw_kg=bw, test_date=body.get("test_date"), athlete_id=athlete_id)
+            if body.get("sex"):
+                payload["sex"] = body["sex"]
+            diag = run_full_diagnosis(payload)
+            sid, reason = None, None
+            if save_to_session:
+                if not athlete_id or not self.db.get_athlete(athlete_id):
+                    reason = "未找到对应运动员，请核对编号。"
+                elif str(body.get("merge_latest", "")).lower() in ("1", "yes", "true"):
+                    reason = "等长波形不覆盖其他测试。请将同日多项试次通过双板 CSV 一并导入。"
+                else:
+                    result = self.ingest_summary(payload)
+                    sid = result.get("session_id")
+                    if not sid:
+                        reason = "，".join(e["message"] for e in result["dirty_data_gate"]["errors"])
+            return dict(test_type=kind, saved_session_id=sid, save_skipped_reason=reason,
+                        waveform={"extracted_metrics": metrics, "qc_code": trial["qc_code"]},
+                        standards=diag["standards"], overview=diag["overview"])
+
         wf_analysis = analyze_cmj_waveform(fz_l, fz_r, fs=fs, test_type=test_type)
 
         saved_session_id = None
@@ -1027,6 +1056,7 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                         ],
                     "standards_version": standards.VERSION,
                     "standard_fields": standards.FIELDS,
+                    "overview_fields": athlete_overview.FIELDS,
                         "subtype_catalog": list(SUBTYPE_CATALOG.values()),
                         "archetype_catalog": list(ARCHETYPE_CATALOG.values()),
                         "api_contract": {

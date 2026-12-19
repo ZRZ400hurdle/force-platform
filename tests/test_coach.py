@@ -235,7 +235,7 @@ class CoachCases(unittest.TestCase):
             launcher["start_backend_if_needed"]()
             launcher["launch_desktop_window"]()
             start.assert_not_called()
-            browser.assert_called_once_with("http://127.0.0.1:18767/?view=visual")
+            browser.assert_called_once_with("http://127.0.0.1:18767/?view=overview")
 
     def test_shortcut_skips_running_legacy_builds(self):
         launcher = runpy.run_path(str(ROOT / "app/launcher.pyw"))
@@ -248,7 +248,7 @@ class CoachCases(unittest.TestCase):
             with patch.dict(scope, find_chromium_app_browser=lambda: None), patch("webbrowser.open") as show:
                 with patch.object(sys, "argv", ["launcher.pyw", "--coach"]):
                     launcher["launch_desktop_window"]()
-                    show.assert_called_once_with("http://127.0.0.1:18767/?view=visual")
+                    show.assert_called_once_with("http://127.0.0.1:18767/?view=overview")
 
 
 

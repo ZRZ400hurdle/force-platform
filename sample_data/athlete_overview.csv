@@ -1,0 +1,3 @@
+athlete_id,athlete_name,bw_kg,sex,test_date,imtp_pf_bw,dj30_rsi_jh,cmj_h_cm,sj_h_cm,sl_cmj_l_h_cm,sl_cmj_r_h_cm,hip_ext_iso_bw,hip_system_weight_n,ankle_ext_iso_bw,prone_press_peak_n,tts_l_ms,tts_r_ms,sl_imtp_l_n,sl_imtp_r_n,cmj_pf_l_n,cmj_pf_r_n
+OVERVIEW_FULL,整体分析样例一,80,male,2026-12-19,4.8,1.55,45,40,23,19,0.68,190,3.28,145,970,1300,2350,2100,1270,1180
+OVERVIEW_PART,整体分析样例二,65,female,2026-12-19,3.6,,35,32,17,,,,,,1040,980,,,,
