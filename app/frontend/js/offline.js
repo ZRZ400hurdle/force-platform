@@ -27,7 +27,7 @@
     return { id, name, jersey, team, sport_position };
   }
 
-  async function collect(api, selectedId, progress) {
+  async function collect(api, selectedId, progress, selectedSession) {
     const source = await api.getSquad();
     if (!source.ok) throw new Error("读取队员列表失败，请检查本机服务。");
     const single = selectedId != null;
@@ -35,17 +35,25 @@
       .map(row => ({ ...row, athlete: identity(row.athlete) }));
     if (!roster.length) throw new Error("没有可导出的测试记录，请刷新工作台。");
     const records = [];
+    const selected = single ? selectedSession : null;
+    let historical = false;
     for (const row of roster) {
       progress(`正在整理测试结果 ${records.length + 1} / ${roster.length}`);
-      const response = await api.getAthleteAnalysis(row.athlete.id);
+      const response = await api.getAthleteAnalysis(row.athlete.id, null, selected);
       if (!response.ok || !response.data?.coach_brief) {
         throw new Error(`无法读取 ${row.athlete.name} 的分析，未生成文件。`);
       }
       const record = response.data;
-      if (record.athlete.id !== row.athlete.id || record.session_id !== row.session_id) {
+      if (record.athlete.id !== row.athlete.id || record.session_id !== (selected ?? row.session_id)) {
         throw new Error("导出期间测试记录有变化，请刷新后重试。");
       }
       const { session_id, test_date, trajectory_3, diagnosis, prescription, waveforms, coach_brief, risk_radar, rtp_history } = record;
+      if (single && record.session_id !== row.session_id) {
+        historical = true;
+        // Do not include a future session's scores or team classification in a historical copy.
+        roster[0] = { athlete:row.athlete, session_id, test_date, risk_radar, key_metrics:diagnosis.derived || {}, tier:diagnosis.tier || {},
+          readiness:diagnosis.readiness, gates:diagnosis.gates };
+      }
       if (diagnosis?.overview && typeof window !== "undefined" && window.AthleteOverview) {
         diagnosis.overview.overrides = window.AthleteOverview.snapshot(diagnosis.overview);
       }
@@ -56,20 +64,20 @@
       created: new Date().toISOString(), records,
       squad: {
         roster,
-        squad_dsi_points: source.data.squad_dsi_points.filter(p => !single || p.athlete_id === selectedId),
+        squad_dsi_points: historical ? [] : source.data.squad_dsi_points.filter(p => !single || p.athlete_id === selectedId),
         squad_confidence_ellipse: single ? null : source.data.squad_confidence_ellipse,
       },
     };
   }
 
-  async function build(api, selectedId, readAsset, progress = () => {}) {
+  async function build(api, selectedId, readAsset, progress = () => {}, selectedSession = null) {
     // Bound the request burst to fit the local server's small listen queue.
     const [html, base, coach] = await Promise.all([
       readAsset("index.html"), readAsset("styles.css"), readAsset("coach.css"),
     ]);
     const [overview, guidance, charts, controller, coachTools, icon, snapshot] = await Promise.all([
       readAsset("js/athlete-overview.js"), readAsset("js/coach-guidance.js"), readAsset("js/charts.js"), readAsset("js/app.js"), readAsset("js/coach-tools.js"), readAsset("coach.ico"),
-      collect(api, selectedId, progress),
+      collect(api, selectedId, progress, selectedSession),
     ]);
     const json = JSON.stringify(snapshot).replaceAll("<", "\\u003c");
     const scripts = [
@@ -107,14 +115,15 @@
     const dialog = el("dlg-offline");
     const submit = el("offline-save");
     const status = message => { el("offline-progress").textContent = message; };
-    let current;
+    let current, session;
     el("btn-offline").addEventListener("click", () => {
-      const { athlete, teamSize } = selection();
+      const { athlete, teamSize, selectedSession, testDate } = selection();
       if (!athlete || el("coach-detail").classList.contains("hidden")) {
         return toast("请先选择一名有测试结果的队员。", true);
       }
       current = athlete.id;
-      el("offline-one").textContent = "只保存 " + athlete.name;
+      session = selectedSession;
+      el("offline-one").textContent = "只保存 " + athlete.name + " · " + testDate;
       el("offline-team").textContent = `全队 ${teamSize} 人（包含未显示的队员）`;
       dialog.querySelector('[value="one"]').checked = true;
       status("");
@@ -128,7 +137,7 @@
       controls.forEach(x => { x.disabled = true; });
       try {
         status("正在整理网页…");
-        const page = await build(window.WorkbenchAPI, team ? null : current, readAsset, status);
+        const page = await build(window.WorkbenchAPI, team ? null : current, readAsset, status, session);
         const url = URL.createObjectURL(new Blob([page], { type: "text/html;charset=utf-8" }));
         const link = document.createElement("a");
         link.href = url;

@@ -189,6 +189,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     if (window.WorkbenchOffline) {
       window.WorkbenchOffline.bind(() => ({
         athlete: state.analysis?.athlete, teamSize: state.squad?.roster.length,
+        selectedSession: state.activeSessionId, testDate: state.analysis?.test_date,
       }), showToast);
     }
     const initialView = new URLSearchParams(location.search).get("view");
@@ -652,7 +653,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     const today = new Date(dt - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     $("coach-meta").textContent = [
       a.team,
-      "最近测试 " + date,
+      (state.analysis.sessions_list?.length && state.analysis.sessions_list.at(-1).id !== state.analysis.session_id ? "所选场次 " : "最近测试 ") + date,
       date === today ? "今日实测" : "历史测试记录，训练前请核对当日身体状态",
       state.analysis.skipped_sessions ? "有 " + state.analysis.skipped_sessions + " 条历史记录未通过校验，已排除" : "",
     ].filter(Boolean).join("  ·  ");
@@ -1499,6 +1500,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
           }
           if (res.ok) {
             committed = true;
+            state.activeSessionId = null;
             $("dlg-ingest").close();
             state.normOverride = null;
             state.coachFilter = "all";

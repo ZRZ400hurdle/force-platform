@@ -40,7 +40,7 @@ window.WorkbenchAPI = (function () {
     getAthleteAnalysis: (id, norm, sessionId) => {
       const params = new URLSearchParams();
       if (norm) params.set("norm", norm);
-      if (sessionId != null && sessionId !== "") params.set("session", String(sessionId));
+      if (sessionId != null && sessionId !== "") params.set("session_id", String(sessionId));
       const qs = params.toString();
       return request("GET", `/api/v1/athletes/${encodeURIComponent(id)}/analysis${qs ? "?" + qs : ""}`);
     },

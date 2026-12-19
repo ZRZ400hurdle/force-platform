@@ -72,3 +72,22 @@ test("a missing or changed session aborts export instead of silently mixing reco
   api.getAthleteAnalysis = async () => ({ok:false});
   await assert.rejects(build(api, null, asset), /未生成文件/);
 });
+
+test("a selected earlier session stays separate from the current roster and browser request uses session_id", async () => {
+  const api = fakeService();
+  api.getAthleteAnalysis = async (id, norm, session) => {
+    assert.equal(session, 7);
+    return {ok:true, data:{athlete:{id},session_id:7,test_date:"2026-01-01",diagnosis:{},coach_brief:{}}};
+  };
+  const html = await build(api, "one", asset, () => {}, 7);
+  const data = JSON.parse(html.match(/type="application\/json">([\s\S]*?)<\/script>/)[1]);
+  assert.equal(data.squad.roster[0].session_id,7);
+  assert.equal(data.records[0].session_id,7);
+  assert.equal(data.squad.squad_dsi_points.length,0);
+  let endpoint;
+  const window = {};
+  vm.runInNewContext(await asset("js/api.js"), {window,URLSearchParams,performance,
+    fetch: async url => { endpoint = url; return {ok:true,status:200,text:async()=>"{}"}; }});
+  await window.WorkbenchAPI.getAthleteAnalysis("one", null, 7);
+  assert.equal(endpoint,"/api/v1/athletes/one/analysis?session_id=7");
+});
