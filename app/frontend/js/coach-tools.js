@@ -97,6 +97,7 @@
 
   function qcBadge(qc) {
     if (!qc) return '<span class="insight-badge">按汇总成绩解读</span>';
+    if (qc.device) return `<span class="insight-badge">设备采用 ${Number(qc.device["已采用"])} 次 · 合格备选 ${Number(qc.device["合格备选"])} 次${qc.mass_drift ? " · 体重波动" : ""}</span>`;
     if (qc.mass_drift) return '<span class="insight-badge">体重波动 · 建议复测</span>';
     if (qc.single_waveform) return `<span class="insight-badge">${qc.zero_corrected ? "波形归零已校正" : "已通过单条波形校验"}</span>`;
     const reasons = [

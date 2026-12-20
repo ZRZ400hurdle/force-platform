@@ -13,7 +13,7 @@ import math
 import re
 from typing import Any
 from datetime import date
-from . import athlete_overview, standards
+from . import athlete_overview, measurement_ratios, standards
 
 _FLEX_DATE_RE = re.compile(
     r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$"
@@ -675,7 +675,10 @@ def derive_metrics(norm, tier_info, alignment_log):
     ssi = (sj_h_cm / (sq_rel * 20.0)) if (sj_h_cm is not None and sq_rel and sq_rel > 0) else None
 
     # --- Derived Group 4: Slow SSC (EUR, RSI_mod) ---
-    eur = (norm["cmj_h_m"] / norm["sj_h_m"]) if (norm["cmj_protocol"] not in ("single", "arms") and norm["cmj_h_m"] and norm["sj_h_m"] and norm["sj_h_m"] > 0) else None
+    sj_valid = norm.get("sj_qc_status") in (None, "", "valid") and (norm.get("sj_pre_dip_pct") or 0) <= 5
+    eur = (norm["cmj_h_m"] / norm["sj_h_m"]) if (
+        norm["cmj_protocol"] == "akimbo" and sj_valid and norm["cmj_h_m"] and norm["sj_h_m"] and norm["sj_h_m"] > 0
+    ) else None
     cmj_ttt_s = norm["cmj_ttt_s"]
     rsi_mod = standards.mrsi(norm)
 
@@ -848,6 +851,8 @@ def run_full_diagnosis(
     gate_dirty = validate_dirty_data(norm)
     tier_info = determine_fallback_tier(norm)
     derived, hop10_metrics = derive_metrics(norm, tier_info, alignment_log)
+    derived.update({k:n for k,n in norm.items() if k in measurement_ratios.EXTRA_FIELDS and n is not None})
+    measured_ratios = measurement_ratios.calculate(norm, derived, raw_input)
     history = history_sessions or []
     framework = standards.evaluate(derived, norm, history)
     norm_key = norm["sport_position"] if norm["sport_position"] in NORM_LIBRARIES else "general"
@@ -888,6 +893,7 @@ def run_full_diagnosis(
     return {
         "tier": tier_info,
         "standards": framework,
+        "ratios": measured_ratios,
         "overview": athlete_overview.build_overview(raw_input, norm, derived, framework, waveform_data),
         "alignment_log": alignment_log,
         "dirty_data_gate": gate_dirty,

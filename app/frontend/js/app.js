@@ -446,6 +446,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     if (!state.liveDiag || !state.livePresc) return;
     renderHeaderBanner();
     renderStandards();
+    $("lab-import-results").innerHTML = window.AthleteOverview.importPanel(state.analysis.diagnosis, true);
     renderVisualDetail();
     renderMetricsLedgerAndSubtypes();
     renderPrescriptionTab();
@@ -1378,6 +1379,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       $("batch-csv-text").value = "";
       $("batch-csv-file").value = "";
       state.batchCsvFilename = "";
+      state.groupFiles = null;
+      $("batch-csv-text").readOnly = false;
       state.ingestMode = mode;
       $("ingest-dirty-box").classList.add("hidden");
       $("batch-csv-report").innerHTML = "";
@@ -1457,10 +1460,15 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
 
     // File picker for Batch CSV (supports UTF-8 / UTF-16 / GBK / GB18030)
     $("batch-csv-file").addEventListener("change", async (e) => {
-      const f = e.target.files[0];
-      if (!f) return;
+      const files = Array.from(e.target.files);
+      if (!files.length) return;
+      const f = files[0];
       state.batchCsvFilename = f.name || "";
-      $("batch-csv-text").value = await readTextFile(f);
+      const grouped = files.length > 1 || /\.zip$/i.test(f.name);
+      state.groupFiles = grouped ? files : null;
+      const box = $("batch-csv-text");
+      box.readOnly = grouped;
+      box.value = grouped ? files.map(item=>item.name).join("\n") : await readTextFile(f);
     });
 
     // Submit Ingest
@@ -1514,14 +1522,34 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
         } else {
           const csvText = $("batch-csv-text").value.trim();
           const dedup = Boolean($("batch-csv-dedup") && $("batch-csv-dedup").checked);
-          const res = await API.ingestCsv(csvText, dedup, state.batchCsvFilename || "");
+          let res;
+          if (state.groupFiles) {
+            const files = state.groupFiles;
+            $("batch-csv-report").textContent = "正在核对试次索引、对齐左右板并计算指标…";
+            const archives = files.filter(f=>/\.zip$/i.test(f.name));
+            if (archives.length) {
+              if (files.length !== 1) throw new Error("请单独选择一个组测 ZIP，或改选解压后的 CSV 文件。");
+              const archive = await new Promise((resolve,reject)=>{
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result.split(",")[1]);
+                reader.onerror = () => reject(new Error("读取 ZIP 失败。"));
+                reader.readAsDataURL(files[0]);
+              });
+              res = await API.ingestGroup({archive, deduplicate:dedup});
+            } else {
+              const bundle = await Promise.all(files.map(async f=>({name:f.name,text:await readTextFile(f)})));
+              res = await API.ingestGroup({files:bundle,deduplicate:dedup});
+            }
+          } else {
+            res = await API.ingestCsv(csvText, dedup, state.batchCsvFilename || "");
+          }
           if (!res.ok) throw new Error(res.data.error || "请检查文件格式。");
           committed = res.data.imported > 0;
           if (res.ok) {
             const d = res.data;
             $("batch-csv-report").innerHTML = `
               <div class="decision-caption" style="margin-bottom:8px;">
-                批量导入完成：共 <b>${d.total_rows}</b> 行，成功入库 <b>${d.imported}</b> 行，跳过重复 <b>${d.skipped_duplicates || 0}</b> 行，未导入 <b>${d.blocked}</b> 行。
+                批量导入完成 · ${d.total_trials ? "共 " + Number(d.total_trials) + " 次测试，" : ""}<b>${d.total_rows}</b> 条记录，成功入库 <b>${d.imported}</b> 条，跳过重复 <b>${d.skipped_duplicates || 0}</b> 行，未导入 <b>${d.blocked}</b> 行。
               </div>
               <table class="data-table">
                 <thead><tr><th>行号</th><th>运动员</th><th>结果</th><th>分级</th><th>校验详情</th></tr></thead>
@@ -1530,7 +1558,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
                     <tr class="${r.accepted ? "" : "is-row-hit"}">
                       <td class="mono">${r.row}</td>
                       <td>${esc(r.athlete_name)}</td>
-                      <td><span class="code-chip ${r.accepted ? "is-teal" : "is-crimson"}">${r.accepted ? "已入库" : "已拦截"}</span></td>
+                      <td><span class="code-chip ${r.accepted ? "is-teal" : "is-crimson"}">${r.duplicate ? "重复已跳过" : r.accepted ? "已入库" : "已拦截"}</span></td>
                       <td class="mono">${esc(r.tier)}</td>
                       <td style="font-size:11px;">${r.accepted ? (esc(r.alignment_notes.join("；")) || "生理学硬校验通过") : esc(r.errors.join("；"))}</td>
                     </tr>`).join("")}
@@ -1541,13 +1569,15 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
               state.normOverride = null;
               state.coachFilter = "all";
               $("coach-search").value = "";
-              const first = d.rows.find(row => row.accepted);
-              await loadAthlete(first.athlete_id);
+              const first = d.rows.find(row => row.accepted && !row.duplicate) || d.rows.find(row => row.accepted);
+              state.activeSessionId = null;
+              await loadAthlete(first.athlete_id,first.session_id ?? null);
             }
             showToast(`批量 CSV 处理完毕：入库 ${d.imported} 条，拦截 ${d.blocked} 条`);
           }
         }
       } catch (error) {
+        if (state.groupFiles && !committed) $("batch-csv-report").textContent = "";
         const msg = committed ? "已保存，页面更新失败。请刷新，避免重复提交。" :
           error instanceof TypeError ? "连接中断，请先刷新核对记录，再决定是否重试。" : error.message;
         $("ingest-dirty-box").classList.remove("hidden");

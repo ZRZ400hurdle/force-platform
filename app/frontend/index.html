@@ -22,7 +22,7 @@
         </svg>
       </span>
         <span class="brand-title">力台数据解读工作台</span>
-        <span class="brand-sub" id="build-label">v3.11</span>
+        <span class="brand-sub" id="build-label">v3.12</span>
     </div>
 
     <!-- All views share the selected session. -->
@@ -435,6 +435,7 @@
            TAB 2: NORMATIVE Z-SCORE BULLET CHART, 11-METRIC LEDGER & 14-SUBTYPE AUDIT
            ================================================================ -->
       <section class="tab-panel" id="panel-norms">
+        <div id="lab-import-results" class="team-pane"></div>
           <article class="panel standards-panel" id="tier-standards-panel">
             <div class="panel-head">
               <div>
@@ -865,11 +866,11 @@
     <!-- Batch CSV Form -->
     <div id="form-csv-ingest" class="hidden">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-        <span class="panel-subtitle">选择文件或粘贴表格内容，提交后可查看每行的导入结果。</span>
+        <span class="panel-subtitle">组测可直接选 ZIP，或同时选标准、扩展、未计分波形和试次索引。单表也可粘贴。</span>
         <label class="panel-subtitle" style="cursor:pointer; display:inline-flex; align-items:center; gap:4px;"><input type="checkbox" id="batch-csv-dedup" checked> 自动跳过同日重复记录</label>
         <label class="btn btn-sm" style="margin:0;">
-          选择 CSV 文件
-          <input type="file" id="batch-csv-file" accept=".csv,.txt" style="display:none;">
+          选择 CSV 或 ZIP
+          <input type="file" id="batch-csv-file" multiple accept=".csv,.txt,.zip" style="display:none;">
         </label>
       </div>
       <textarea id="batch-csv-text" rows="7" style="width:100%; font-family:var(--font-mono); font-size:11px; padding:8px;"></textarea>

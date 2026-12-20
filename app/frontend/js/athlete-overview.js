@@ -84,7 +84,7 @@
     const edited = valid(raw, custom);
     const limits = edited ? custom : raw.limits;
     const [base, top] = limits;
-    const [short, title] = names[raw.key];
+    const [short, title] = raw.protocol === "pogo_free" ? ["直腿 RSI","自由直腿跳反应力量"] : names[raw.key];
     const v = raw.value, present = finite(v) && v > 0;
     const provisional = !edited && raw.provisional;
     let radius = 0, grade = "missing", gap = 0, high = false;
@@ -187,7 +187,7 @@
           press: "保持单臂伸直，肩膀不耸起，按同一手位复测，比较左右臂和个人历次成绩。",
           hip: "保留桥式起始支撑力再换算目标，避免把足跟位置改变带来的差异当成力量变化。",
           ankle: "坐姿提踵应在相同膝角和固定方式下比较，避免套用站姿踝伸目标。",
-          rsi: "保持同一箱高，记录触地时间和反弹高度。当前示意线取自男子样本。",
+          rsi: row.protocol === "pogo_free" ? "取现场选中的反弹逐跳复算，单独比较同测法成绩。" : "保持同一箱高，记录触地时间和反弹高度。当前示意线取自男子样本。",
         }[row.key];
         neutral.push(row.title + " " + row.label + "。" + (note || ""));
         continue;
@@ -289,6 +289,93 @@
     </details>`;
   }
 
+  const csvMeasurements = {
+    cmj_h_cm:["叉腰 CMJ","cm"], sj_h_cm:["叉腰 SJ","cm"],
+    cmja_h_cm:["摆臂 CMJA","cm"], cmja_selected_h_cm:["入选 CMJA · 统一复算","cm"],
+    sja_h_cm:["摆臂 SJA","cm"], sl_cmj_l_h_cm:["左腿 CMJ","cm"], sl_cmj_r_h_cm:["右腿 CMJ","cm"],
+    sl_sj_l_h_cm:["左腿 SJ","cm"], sl_sj_r_h_cm:["右腿 SJ","cm"],
+    ash_i_l_n:["左肩 I 位净峰力","N"], ash_i_r_n:["右肩 I 位净峰力","N"],
+    tts_l_ms:["左腿落地稳定","ms"], tts_r_ms:["右腿落地稳定","ms"],
+    imtp_pf_n:["双腿等长拉力","N"], sl_imtp_l_n:["左腿等长拉力","N"], sl_imtp_r_n:["右腿等长拉力","N"],
+    hip_ext_iso_n:["髋伸等长","N"], ankle_ext_iso_n:["踝伸等长","N"],
+    cmj_pf_l_n:["CMJ 左板向心峰值","N"], cmj_pf_r_n:["CMJ 右板向心峰值","N"],
+    pogo_free_rsr:["自由直腿跳 · 现场 RSR",""], pogo_selected_rsr:["选中反弹 · 复算时间比",""],
+    pogo_selected_rsi:["选中反弹 · 复算 RSI","m/s"],
+  };
+
+  function trialDetails(r) {
+    const m = r.metrics || {};
+    const meta = [
+      r.file, r.source_row && "第 "+r.source_row+"–"+r.source_end+" 行", r.time, r.samples ? r.samples + " 行波形" : "仅索引",
+      r.sample_counts ? "左板 "+r.sample_counts[0]+" 点，右板 "+r.sample_counts[1]+" 点" : "",
+      finite(r.mass_kg) ? "参考体重 " + r.mass_kg + " kg" : "",
+      finite(r.origin_s) ? "肩等长评分原点 " + r.origin_s + " s" : "",
+      r.hops?.length ? "现场选中第 " + r.hops.join("、") + " 跳" : "",
+      r.chosen ? "摆臂跳入选试次" : "", r.reason,
+    ].filter(Boolean);
+    const items = [
+      ["冲量跳高","h_imp_cm","cm"],["腾空法跳高","h_ft_cm","cm"],["起跳用时","ttt_ms","ms"],
+      ["腾空时间","flight_ms","ms"],["触地时间","gct_ms","ms"],["峰值力","pf_n","N"],
+      ["静置支撑力","support_n","N"],["峰值功率","peak_power_w_kg","W/kg"],
+      ["预下沉占体重","sj_pre_dip_pct_bw","%"],["静止时长","sj_quiet_duration_s","s"],["起跳速度","takeoff_vel_m_s","m/s"],
+      ["稳定时间","tts_ms","ms"],["落地峰值","landing_pf_n","N"],
+      ["左板峰值","cmj_pf_l_n","N"],["右板峰值","cmj_pf_r_n","N"],
+    ].filter(([,key])=>finite(m[key])).map(([title,key,u])=>title+" "+m[key]+" "+u);
+    const hops = m.pogo_rebounds_all || [];
+    return `<details><summary>${escape(r.name)}${r.side && !/[左右]/.test(r.name) ? (r.side==="L" ? "（左）" : "（右）") : ""} · 第 ${Number(r.index)} 次${r.chosen ? " · 入选" : ""}</summary>
+      <p>${escape(meta.join(" · "))}</p>
+      ${r.qc ? `<p>本地波形校验 · ${escape(r.qc_note || (r.qc === "OK" ? "通过" : r.qc))}</p>` : ""}
+      ${items.length ? `<p>本地复算 · ${escape(items.join("，"))}</p>` : ""}
+      ${hops.map(h=>`<p>${r.hops.includes(h.hop_index) ? "✓ " : ""}反弹 ${Number(h.hop_index)}　触地 ${Number(h.gct_ms)} ms　腾空 ${Number(h.flight_ms)} ms　时间比 ${Number(h.ft_gct)}　跳高 / 触地 ${Number(h.rsi_jh)} m/s</p>`).join("")}
+      ${r.qc ? `<details><summary>全部波形指标</summary><pre>${escape(JSON.stringify({metrics:m,phases_ms:r.phases_ms,warnings:r.warnings},null,2))}</pre></details>` : ""}
+    </details>`;
+  }
+
+  function importPanel(diagnosis, professional=false) {
+    const data = diagnosis?.csv_results, ratios = diagnosis?.ratios || [];
+    const d = diagnosis?.derived || {}, n = diagnosis?.normalized_input || {};
+    const values = {...d, ...Object.fromEntries(Object.entries(n).filter(([,v])=>finite(v)))};
+    if (!finite(n.imtp_pf_n) || d.imtp_is_proxy) delete values.imtp_pf_n;
+    if (n.cmj_protocol === "akimbo" && n.cmj_h_m) values.cmj_h_cm = n.cmj_h_m * 100;
+    else delete values.cmj_h_cm;
+    if (n.sj_h_m && (!n.sj_qc_status || n.sj_qc_status === "valid")) values.sj_h_cm = n.sj_h_m * 100;
+    else delete values.sj_h_cm;
+    if (!data && !ratios.length && !["ash_i_l_n","ash_i_r_n","sja_h_cm","sl_sj_l_h_cm","sl_sj_r_h_cm","pogo_free_rsr"].some(k=>finite(values[k]))) return "";
+    const readings = Object.entries(csvMeasurements).filter(([key])=>finite(values[key]));
+    const eur = ratios.find(r=>r.key==="eur");
+    const num = (x,digits=3) => Number(x.toFixed(digits));
+    const counts = data?.counts;
+    const trialRows = data?.trials || [];
+    const trialNumber = kind => {
+      const chosen = trialRows.find(t=>t.kind===kind && t.status==="已采用");
+      return chosen ? "第 "+Number(chosen.index)+" 次 " : "";
+    };
+    const pogo = trialRows.find(t=>t.kind==="POGO_FREE"&&t.status==="已采用");
+    return `<section class="ov-card csv-readings">
+      <header><h3>${data ? "组测成绩与比值" : "本场实测与比值"}</h3>
+      ${counts ? `<span>共 ${Number(counts.total)} 次 · 采用 ${Number(counts["已采用"])} · 合格备选 ${Number(counts["合格备选"])} · 未计分 ${Number(counts["未计分"])}</span>` : ""}</header>
+      ${eur ? `<p class="csv-eur"><b>叉腰 EUR　${num(eur.value,4)}</b>　CMJ ${trialNumber("CMJ")}${num(eur.numerator,6)} cm ÷ SJ ${trialNumber("SJ")}${num(eur.denominator,6)} cm${counts ? " · 现场采用成绩" : ""}</p>` : ""}
+      ${data?.notes?.map(x=>`<p>${escape(x)}</p>`).join("") || ""}
+      ${readings.length ? `<dl>${readings.map(([key,[title,u]])=>`<div><dt>${title}</dt><dd>${num(values[key])} ${u}</dd></div>`).join("")}</dl>` : ""}
+      ${pogo ? `<p>自由直腿跳${pogo.hops.length ? "现场选中第 "+escape(pogo.hops.join("、"))+" 跳" : ""}。${pogo.samples ? "本地识别 "+Number(pogo.metrics.pogo_rebounds_all?.length || 0)+" 次完整反弹。" : ""}现场时间比与本地按 20 N 阈值识别的结果分别展示，不作为 30 cm 跌落跳。</p>` : ""}
+      ${ratios.length ? `<details ${professional ? "open" : ""}><summary>自动计算的比值 · ${ratios.length} 项</summary>
+        <div class="ov-scroll"><table><thead><tr><th>指标</th><th>计算依据</th><th>结果</th></tr></thead><tbody>
+        ${ratios.map(r=>`<tr><th>${escape(r.label)}</th><td>${r.gain?"(":""}${num(r.numerator,6)} ÷ ${num(r.denominator,6)}${r.gain?" − 1)":""}${r.unit==="%"?" × 100":""}</td><td>${num(r.value,4)}${escape(r.unit)}</td></tr>`).join("")}
+        </tbody></table></div></details>` : ""}
+      ${data?.local ? `<details><summary>逐次查看波形指标与本地质控 · ${trialRows.length} 次</summary>
+        <div class="ov-scroll"><table><thead><tr><th>试次</th><th>本地质控</th><th>说明</th></tr></thead><tbody>
+        ${trialRows.map(r=>`<tr><td>${trialDetails(r)}</td><td>${escape(r.status)}</td><td>${escape(r.qc_note)}</td></tr>`).join("")}
+        </tbody></table></div></details>` : trialRows.length ? `<details><summary>查看全部 ${trialRows.length} 次采集及原评分</summary>
+        <p>主成绩取原系统「已采用」试次。备选与未计分试次不参与主比值。展开项目可查来源及本地复算。</p>
+        <div class="ov-scroll"><table><thead><tr><th>试次</th><th>现场状态</th><th>原合格成绩</th><th>统一复算跳高</th></tr></thead><tbody>
+          ${trialRows.map(r=>`<tr><td>${trialDetails(r)}</td><td>${escape(r.status)}</td>
+            <td>${finite(r.score) ? num(r.score,6)+" <small>"+escape(r.unit)+"</small>" : "—"}</td>
+            <td>${finite(r.uniform) ? num(r.uniform,6)+" cm" : "—"}</td></tr>`).join("")}
+        </tbody></table></div></details>` : ""}
+    </section>`;
+  }
+
+
   function render(state) {
     const view = document.getElementById("view-overview");
     const record = state.analysis;
@@ -319,6 +406,7 @@
     </div>
     ${neutral.length ? `<p class="ov-neutral">* 仅对照示意线，校准后参与评价。${escape(neutral.join(" "))}</p>` : ""}
     ${targets(data,rows,offline)}
+    ${importPanel(record.diagnosis)}
     ${good.length || weak.length ? `<div class="ov-grid-two">${column(good,true)}${column(weak,false)}</div>` :
       '<p class="ov-neutral">本次没有可与当前标准比较的项目，保留实测记录，不将空项判为短板。</p>'}`;
   }
@@ -361,7 +449,7 @@
     });
   }
 
-  const api = {render, bind, model, findings, radar, valid, snapshot};
+  const api = {render, bind, importPanel, model, findings, radar, valid, snapshot};
   if (typeof module === "object" && module.exports) module.exports = api;
   else window.AthleteOverview = api;
 })();

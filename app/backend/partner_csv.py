@@ -32,7 +32,7 @@ QC_REFERENCE = "REFERENCE_ONLY"
 QC_INVALID = "INVALID_FOR_SCORING"
 
 ISO_TYPES = ("IMTP", "SL_IMTP", "HIP_ISO", "ANKLE_ISO", "ASH_I")
-CANONICAL_TEST_TYPES = ("SJ", "CMJ", "CMJA", "SL_CMJ", "POGO", "TTS", "DJ", *ISO_TYPES)
+CANONICAL_TEST_TYPES = ("SJ", "CMJ", "CMJA", "SL_CMJ", "POGO", "TTS", "DJ", "SJA", "SL_SJ", "POGO_FREE", *ISO_TYPES)
 
 
 def decode_partner_csv_bytes(raw: bytes | str) -> tuple[str, str]:
@@ -197,6 +197,14 @@ def normalize_partner_test_type(
         if any(code in s.replace("-", "").replace("_", "") for code in codes):
             return kind, leg, None, None
 
+    # These variants must never compete with a bilateral hands-on-hips SJ.
+    if any(code in s for code in ("SL_SJ", "SL-SJ", "SLSJ", "单腿静蹲", "单脚静蹲", "左腿静蹲", "右腿静蹲")):
+        return "SL_SJ", leg, None, None
+    if "SJA" in s or ("SJ" in s or "静蹲" in s) and has_arms:
+        return "SJA", leg, None, None
+    if "POGO_FREE" in s or "POGO-FREE" in s or ("自由" in s and "跳" in s):
+        return "POGO_FREE", leg, None, None
+
     # 1. TTS / Single-leg landing stability
     if any(k in s for k in ("TTS", "LANDING", "落地稳定", "单腿落地", "站稳")):
         return "TTS", leg, (drop_cm or 30.0), None
@@ -254,6 +262,7 @@ def parse_filename_metadata(filename: str | None) -> dict[str, Any]:
     # Normalize multi-token test names before splitting
     norm_check = cleaned_stem
     for pattern, canonical in (
+        (r"SL[_-]?SJ[_-]?(?:LEFT|RIGHT|L|R)?|POGO[_-]FREE|ASH[_-]I[_-][LR]", "EXT"),
         (r"SL[_-]?IMTP[_-]?(?:LEFT|RIGHT|L|R)?", "SL_IMTP"),
         (r"(?:HIP|ANKLE)[_-]?ISO|ASH[_-]I", "ISO"),
         (r"SL[_-]?CMJ[_-]?(?:LEFT|RIGHT|L|R)?", "SL_CMJ"),
@@ -815,6 +824,7 @@ def parse_partner_csv(
                 "test_date": t_date,
                 "test_time": row_meta.get("test_time") or file_meta.get("test_time") or "",
                 "test_type": tt_canon,
+                "source_type": str(raw_tt).strip(),
                 "trial_index": t_idx + split_sub,
                 "leg_label": leg_canon,
                 "drop_cm": drop_val or (30.0 if tt_canon in ("DJ", "TTS") else None),
@@ -845,6 +855,7 @@ def parse_partner_csv(
             tr_v = synth_t if fr_v is not None else None
 
         b = trial_buckets[full_key]
+        b["sample_rows"] = b.get("sample_rows", 0) + 1
         if tl_v is not None and fl_v is not None:
             b["t_left"].append(tl_v)
             b["fz_left"].append(fl_v)
@@ -1090,7 +1101,7 @@ def _analyze_single_trial(
     else:
         filter_applied = "none_prefiltered" if raw_trial["is_prefiltered"] else "none_raw"
 
-    min_unloaded = 0.04 if tt == "POGO" else 0.08
+    min_unloaded = 0.04 if tt in ("POGO", "POGO_FREE") else 0.08
     if tt in ISO_TYPES:
         # The initial support load is real (not an empty plate or flight).
         fz_tot, zero_off_n = fz_l + fz_r, 0.0
@@ -1107,7 +1118,7 @@ def _analyze_single_trial(
     # Single-leg active plate & leg binding
     channel_info: dict[str, Any] | None = None
     tested_leg = raw_trial.get("leg_label")
-    if tt in ("SL_CMJ", "TTS", "SL_IMTP"):
+    if tt in ("SL_CMJ", "SL_SJ", "TTS", "SL_IMTP"):
         channel_info = detect_single_leg_channel(
             fz_l,
             fz_r,
@@ -1180,6 +1191,14 @@ def _analyze_single_trial(
 
     # =========================================================================
     if tt in ISO_TYPES:
+        # Shoulder trials may include setup and repositioning before the scoring origin.
+        if tt == "ASH_I" and raw_trial.get("scoring_origin_s") is not None:
+            start = raw_trial["scoring_origin_s"]
+            if not 0 <= start < t_s[-1]:
+                raise ValueError("肩等长评分原点超出波形时间范围。")
+            fz_tot = fz_tot[np.searchsorted(t_s, start):]
+            n = fz_tot.size
+            metrics["scoring_origin_s"] = start
         rest = max(3, round(fs * .4))
         baseline = float(np.median(fz_tot[:rest]))
         motion = fz_tot[rest:]
@@ -1215,8 +1234,8 @@ def _analyze_single_trial(
 
     # Branch 1: Standing Jumps (SJ, CMJ, CMJA, SL_CMJ)
     # =========================================================================
-    if tt in ("SJ", "CMJ", "CMJA", "SL_CMJ"):
-        min_fl_s = 0.08 if tt == "SL_CMJ" else 0.10
+    if tt in ("SJ", "SJA", "SL_SJ", "CMJ", "CMJA", "SL_CMJ"):
+        min_fl_s = 0.08 if tt in ("SL_CMJ", "SL_SJ") else 0.10
         fl_pair = _find_primary_flight(fz_tot, fs, min_flight_s=min_fl_s)
         cal = raw_trial.get("_standing_cal")
         if fl_pair is None or cal is None:
@@ -1267,7 +1286,7 @@ def _analyze_single_trial(
             metrics["landing_pf_bw"] = round(l_pf / bw_n, 2)
 
         # ---- Special strict QC for SJ (Squat Jump) ----
-        if tt == "SJ":
+        if tt in ("SJ", "SJA", "SL_SJ"):
             # 1) Locate propulsion/movement onset going backward from takeoff or forward from quiet baseline
             thresh = max(15.0, 5.0 * sigma_q)
             # Check continuous stable posture segment prior to movement before idx_to
@@ -1481,6 +1500,12 @@ def _analyze_single_trial(
         # ---- Countermovement Jumps: CMJ, CMJA, SL_CMJ ----
         thresh = max(15.0, 5.0 * sigma_q)
         search_start = q_end if q_start == 0 else (q_start + (q_end - q_start) // 2)
+        # A postural adjustment followed by a new quiet plateau is not jump onset.
+        # Restart the search in the last sustained standing segment before takeoff.
+        stable = _runs_bool(np.abs(fz_tot[:idx_to] - bw_n) <= max(32, .045 * bw_n), round(.35 * fs))
+        if stable:
+            a, b = stable[-1]
+            search_start = max(search_start, a + (b - a) // 2)
         search_end = max(search_start + 1, idx_to - int(round(0.10 * fs)))
         win_sus = max(10, int(round(0.020 * fs)))
         idx_onset = None
@@ -1689,7 +1714,7 @@ def _analyze_single_trial(
     # =========================================================================
     # Branch 2: POGO Continuous Jumps (Strip Initiation Jump, <40ms & >1000ms QC)
     # =========================================================================
-    if tt == "POGO":
+    if tt in ("POGO", "POGO_FREE"):
         target_hops = int(raw_trial.get("target_rebounds") or 5)
         low_runs = _runs_bool(fz_tot < 20.0, max(2, int(round(0.008 * fs))))
         pseudo_flights: list[dict[str, float]] = []
@@ -1797,6 +1822,8 @@ def _analyze_single_trial(
                 "series": _build_downsampled_series(t_s, fz_tot, fz_l, fz_r, None, ref_bw_kg * G_ACCEL if ref_bw_kg else None),
             }
 
+        if tt == "POGO_FREE":
+            target_hops = min(10, max(3, len(valid_hops)))
         scored_hops = valid_hops[:target_hops] if len(valid_hops) == target_hops else valid_hops
         best_hop = max(scored_hops, key=lambda x: x["rsi_jh_raw"])
         mean_rsi_jh = float(np.mean([x["rsi_jh_raw"] for x in scored_hops]))
@@ -2521,6 +2548,16 @@ def _aggregate_athlete_day(
         payload["tts_r_ms"] = round(tts_r_med_s * 1000.0, 1)
 
     payload.update(iso_peaks(trials))
+    # Separate legs and protocols even when both were tested on the same plate.
+    for kind, leg, key, field in (
+        ("SL_SJ", "L", "sl_sj_l_h_cm", "h_imp_cm_raw"), ("SL_SJ", "R", "sl_sj_r_h_cm", "h_imp_cm_raw"),
+        ("SJA", None, "sja_h_cm", "h_imp_cm_raw"), ("ASH_I", "L", "ash_i_l_n", "pf_n"),
+        ("ASH_I", "R", "ash_i_r_n", "pf_n"), ("POGO_FREE", None, "pogo_free_rsr", "ft_gct"),
+    ):
+        values = [t["metrics"][field] for t in by_type[kind] if t["qc_status"] == QC_VALID
+                  and (not leg or t.get("tested_leg") == leg) and t["metrics"].get(field) is not None]
+        if values:
+            payload[key] = max(values)
 
     # Remove None values from workbench_payload so optional unmeasured fields remain genuinely absent/null
     clean_payload = {k: v for k, v in payload.items() if v is not None}
@@ -2724,6 +2761,12 @@ def process_partner_csv(
         default_is_prefiltered=default_is_prefiltered,
         overrides=ov,
     )
+    return process_trials(parsed, bw_kg_override=bw_kg_override, allow_light_smooth=allow_light_smooth,
+                          sj_min_quiet_s=sj_min_quiet_s)
+
+
+def process_trials(parsed, *, bw_kg_override=None, allow_light_smooth=False, sj_min_quiet_s=2.0):
+    """Pool compatible files before mass calibration and trial selection."""
     raw_trials = parsed["trials"]
 
     # Group raw trials by (athlete_id, test_date) for same-day mass calibration, drift detection & DJ/TTS backfill
@@ -2749,13 +2792,13 @@ def process_partner_csv(
             if al is None:
                 continue
             tt = rt["test_type"]
-            if tt in ("SJ", "CMJ", "CMJA", "SL_CMJ"):
+            if tt in ("SJ", "SJA", "SL_SJ", "CMJ", "CMJA", "SL_CMJ"):
                 fz_l, fz_r, fz_tot, _ = _auto_tare_dual(al["fz_left"], al["fz_right"], al["fs"])
-                fl = _find_primary_flight(fz_tot, al["fs"], min_flight_s=0.08 if tt == "SL_CMJ" else 0.10)
+                fl = _find_primary_flight(fz_tot, al["fs"], min_flight_s=0.08 if tt in ("SL_CMJ", "SL_SJ") else 0.10)
                 lim = fl[0] if fl is not None else int(fz_tot.size * 0.6)
                 cal = _calibrate_quiet_standing(fz_tot, al["fs"], lim)
                 rt["_standing_cal"] = cal
-                if cal is not None:
+                if cal is not None and rt.get("index_row", {}).get("原组测状态") != "未计分":
                     standing_entries.append((i, tt, float(cal["bw_kg"])))
 
         # Compute median standing mass & detect intra-day drift (>2.0 kg or >2.5%)
@@ -2802,7 +2845,8 @@ def process_partner_csv(
             backfill_source = "unavailable"
 
         if backfill_bw_kg is None:
-            explicit = [t["explicit_bw_kg"] for t in g_trials if t.get("explicit_bw_kg")]
+            explicit = [t["explicit_bw_kg"] for t in g_trials if t.get("explicit_bw_kg")
+                        and t.get("index_row", {}).get("原组测状态") != "未计分"]
             if explicit:
                 backfill_bw_kg, backfill_source = float(np.median(explicit)), "trial_metadata"
 
@@ -2837,6 +2881,14 @@ def process_partner_csv(
                 allow_light_smooth=allow_light_smooth,
                 sj_min_quiet_s=sj_min_quiet_s,
             )
+            if rt["test_type"] == "SL_SJ":
+                tr_res["tested_leg"] = rt.get("leg_label") or tr_res.get("tested_leg")
+            tr_res["source_type"] = rt.get("source_type", rt["test_type"])
+            tr_res["sample_rows"] = rt.get("sample_rows", 0)
+            tr_res["sample_counts"] = [len(rt["t_left"]), len(rt["t_right"])]
+            if "index_row" in rt:
+                tr_res["index_row"] = rt["index_row"]
+                tr_res["index_side"] = rt["leg_label"]
             analyzed_trials.append(tr_res)
 
         mass_qc = {
@@ -2846,14 +2898,16 @@ def process_partner_csv(
             "drift_warnings": session_mass_warnings,
         }
 
+        selected = [t for t in analyzed_trials if t.get("index_row", {}).get("原组测状态", "已采用") == "已采用"]
         agg = _aggregate_athlete_day(
             athlete_id=aid,
             athlete_name=g_trials[0]["athlete_name"],
             test_date=t_date,
-            trials=analyzed_trials,
+            trials=selected or analyzed_trials,
             ref_bw_kg=backfill_bw_kg,
             mass_qc=mass_qc,
         )
+        agg["trials"] = analyzed_trials
         athlete_sessions.append(agg)
 
     return {

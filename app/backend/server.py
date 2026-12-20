@@ -39,7 +39,7 @@ from urllib.parse import parse_qs, urlparse, unquote, quote
 import numpy as np
 
 from datetime import date
-from . import APP_VERSION, athlete_overview, standards
+from . import APP_VERSION, athlete_overview, group_csv, standards
 from .gateway import Gateway
 from .license_store import GateError
 from .coach import coach_brief, coach_squad_tags, coach_status
@@ -316,6 +316,8 @@ class WorkbenchService:
             last_macro_archetype=last_macro,
             waveform_data=latest.get("waveform"),
         )
+        if isinstance(payload.get("csv_results"), dict):
+            diag["csv_results"] = payload["csv_results"]
         decisions = self.db.get_coach_decisions(athlete_id, latest["id"])
         prescription = generate_prescription_diff(diag, coach_decisions=decisions)
         waveforms = self._build_pb_and_current_waveforms(latest, sessions[:sel_idx + 1], diag)
@@ -434,6 +436,7 @@ class WorkbenchService:
         if raw_jersey:
             body["jersey"] = str(raw_jersey).strip()
         # Quality badges come from the trial processor, never a summary form or CSV.
+        body.pop("csv_results", None)
         body.pop("radar_qc", None)
         body.pop("radar_pogo", None)
         for key, (label, _, left, right) in RTP_TESTS.items():
@@ -495,6 +498,11 @@ class WorkbenchService:
         Returns both Channel-A compatible batch import summary (`rows`, `imported`, `blocked`)
         and rich per-athlete reports (`athlete_reports`) with `diagnosis` and `coach_brief`.
         """
+        if filename and any(tag in filename.lower() for tag in ("unscored", "未计分")):
+            raise ValueError("未计分文件不能单独写入正式成绩，请同时选择合格波形与试次索引。")
+        decoded, _ = decode_partner_csv_bytes(raw_csv)
+        if group_csv.is_register(decoded):
+            return self.ingest_group([{"name":filename or "index.csv", "text":decoded}], deduplicate, save_to_db)
         processed = process_partner_csv(
             raw_csv,
             filename=filename,
@@ -503,6 +511,12 @@ class WorkbenchService:
             allow_light_smooth=allow_light_smooth,
             overrides=overrides,
         )
+        return self._save_partner(processed, deduplicate, save_to_db)
+
+    def ingest_group(self, files, deduplicate=True, save_to_db=True):
+        return self._save_partner(group_csv.parse_files(files), deduplicate, save_to_db)
+
+    def _save_partner(self, processed, deduplicate, save_to_db):
         rows_out: list[dict[str, Any]] = []
         athlete_reports: list[dict[str, Any]] = []
         imported = 0
@@ -515,7 +529,12 @@ class WorkbenchService:
             payload = dict(sess["workbench_payload"])
             wf = sess["primary_waveform"]
             summary = sess["summary"]
-            payload["radar_qc"] = quality_summary(summary, sess["trials"])
+            scored = [t for t in sess["trials"] if t.get("index_row", {}).get("原组测状态", "已采用") == "已采用"]
+            payload["radar_qc"] = quality_summary(summary, scored)
+            if not summary.get("device_counts"):
+                payload["csv_results"] = group_csv.waveform_results(sess["trials"])
+            if summary.get("device_counts"):
+                payload["radar_qc"]["device"] = summary["device_counts"]
             pogo = sess.get("scored_six_pogo")
             if pogo:
                 payload["radar_pogo"] = pogo
@@ -523,6 +542,9 @@ class WorkbenchService:
                 f"解析试次 {summary['trial_counts']['total']} 条（有效 {summary['trial_counts']['valid']} / "
                 f"参考 {summary['trial_counts']['reference_only']} / 拦截 {summary['trial_counts']['invalid_for_scoring']}）"
             ]
+            if summary.get("device_counts"):
+                counts = summary["device_counts"]
+                align_notes = [f"设备记录 {counts['total']} 次，采用 {counts['已采用']}，合格备选 {counts['合格备选']}，未计分 {counts['未计分']}"]
             if summary["best_jumps"]["sj_qc_status"] == "all_pre_dip":
                 align_notes.append("静蹲跳均存在预下沉，标准 EUR 置空并启用优雅降级")
             elif summary["best_jumps"]["sj_qc_status"] == "insufficient_quiet":
@@ -588,6 +610,11 @@ class WorkbenchService:
                 prior = [s for s in hist_sessions if s["test_date"] <= norm["test_date"]]
                 hist_metrics = self._extract_history_metrics(prior)
                 diag = run_full_diagnosis(payload, history_sessions=hist_metrics, waveform_data=wf)
+                if "csv_results" in payload:
+                    diag["csv_results"] = payload["csv_results"]
+                    align_notes.extend(payload["csv_results"]["notes"])
+                    if diag["derived"].get("eur") is not None:
+                        align_notes.append(f"叉腰 EUR {diag['derived']['eur']:.3f}")
                 presc = generate_prescription_diff(diag)
                 brief = coach_brief(diag, presc, hist_metrics)
 
@@ -599,7 +626,7 @@ class WorkbenchService:
                         for ex in existing:
                             if ex["test_date"] == norm["test_date"]:
                                 ex_n, _ = normalize_vendor_payload(ex["payload"])
-                                if ex_n == norm:
+                                if ex_n == norm and ex["payload"].get("csv_results") == payload.get("csv_results"):
                                     sid = ex["id"]
                                     is_dup = True
                                     break
@@ -623,6 +650,7 @@ class WorkbenchService:
                     "athlete_id": aid,
                     "athlete_name": aname,
                     "accepted": True,
+                    "duplicate": is_dup,
                     "session_id": sid,
                     "tier": diag["tier"]["tier"],
                     "errors": [],
@@ -676,7 +704,7 @@ class WorkbenchService:
     ) -> dict[str, Any]:
         """Channel A batch CSV import + seamless auto-dispatch for Partner Dual-Plate force-time CSVs."""
         decoded_text, _ = decode_partner_csv_bytes(csv_text)
-        if is_partner_waveform_csv(decoded_text):
+        if group_csv.is_register(decoded_text) or is_partner_waveform_csv(decoded_text):
             return self.ingest_partner_csv(
                 decoded_text,
                 filename=filename,
@@ -1006,7 +1034,8 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
 
         def _read_json_body(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 <= length <= 32*1024*1024:
+            limit = group_csv.MAX_BYTES if not commercial and urlparse(self.path).path == "/api/v1/ingest/group" else 32*1024*1024
+            if not 0 <= length <= limit:
                 raise GateError(413, "Payload too large", "请缩短采样片段。")
             raw = self.rfile.read(length) if length > 0 else b"{}"
             ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
@@ -1163,6 +1192,14 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                 if path == "/api/v1/ingest/summary":
                     res = service.ingest_summary(body)
                     return self._send_json(res, status=200 if res["accepted"] else 422)
+
+                if path == "/api/v1/ingest/group":
+                    files = group_csv.from_archive(body["archive"]) if "archive" in body else body.get("files")
+                    dedup = str(body.get("deduplicate", True)).lower() not in ("false", "0", "no")
+                    save_db = str(body.get("save_to_db", True)).lower() not in ("false", "0", "no")
+                    result = service.ingest_group(files, dedup, save_db)
+                    result.pop("athlete_reports", None)
+                    return self._send_json(result)
 
                 if path == "/api/v1/ingest/csv":
                     csv_text = body.get("csv_text", "")

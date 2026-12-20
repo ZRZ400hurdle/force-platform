@@ -4,8 +4,10 @@ from __future__ import annotations
 from math import isclose, isfinite
 
 from .constants import G_ACCEL
+from .measurement_ratios import EXTRA_FIELDS
 
 FIELDS = {
+    **EXTRA_FIELDS,
     "hip_ext_iso_bw": "髋伸等长峰值力（BW）",
     "hip_ext_iso_n": "髋伸等长峰值力（N）",
     "hip_system_weight_n": "髋伸桥式起始支撑力（N）",
@@ -41,6 +43,9 @@ def inputs(pick, weight):
             if values[k] is not None and not isclose(values[k], bw * weight, rel_tol=.01):
                 raise ValueError(f"{k} 的 N 和 BW 数据不一致")
             values[k] = bw * weight
+    shoulders = [x for x in (values["ash_i_l_n"], values["ash_i_r_n"]) if x is not None and x > 0]
+    if shoulders:
+        values["prone_press_peak_n"] = min(shoulders)
     return values
 
 
@@ -131,7 +136,10 @@ def build_overview(raw, n, d, framework, wave=None):
 
     add("imtp", None if d["imtp_is_proxy"] else d.get("imtp_rel"), "BW", limits("imtp_rel_measured"),
         "双腿等长大腿中段拉总峰值力 ÷ 体重力", "工作台分组线 · 排除推算拉力")
-    if d.get("dj30_rsi_jh") is not None or d.get("dj30_rsi_ft") is None:
+    if not d.get("dj30_rsi_jh") and not d.get("dj30_rsi_ft") and n.get("pogo_selected_rsi"):
+        add("rsi", n["pogo_selected_rsi"], "m/s", [1.2, 1.68], "选中直腿反弹的跳高 / 触地时间均值",
+            "自由直腿跳 · 仅作示意，单独设置参考线", provisional=True, protocol="pogo_free")
+    elif d.get("dj30_rsi_jh") is not None or d.get("dj30_rsi_ft") is None:
         add("rsi", d.get("dj30_rsi_jh"), "m/s", [1.2, 1.68], "30 cm 跌落跳的跳高（米）÷ 触地时间（秒）",
             "VALD 高度法 · UKSCA 男子样本均值与均值加两倍标准差，仅作分组参考",
             provisional=female, protocol="jh")
@@ -140,10 +148,10 @@ def build_overview(raw, n, d, framework, wave=None):
             "30 cm 跌落跳的腾空时间 ÷ 触地时间", "工作台时间比标准 · 与高度法分开比较", protocol="ft")
     sj_valid = n.get("sj_qc_status") in (None, "", "valid") and (n.get("sj_pre_dip_pct") or 0) <= 5
     akimbo = n.get("cmj_protocol") == "akimbo"
-    eur = (d.get("eur") or n.get("reported_eur")) if akimbo and sj_valid else None
+    eur = d.get("eur") if akimbo and sj_valid else None
     eur_ref = benchmarks["eur"]
     add("eur", eur, "", [eur_ref["regular_bounds"], eur_ref["elite_bounds"]],
-        "双脚叉腰下蹲跳 ÷ 同测高法静蹲跳" if d.get("eur") else "设备报告的同测法跳高比",
+        "双脚叉腰下蹲跳 ÷ 同测高法静蹲跳",
         "工作台均衡区间 · VALD 提醒结合两项绝对高度")
     hip, note, protocol = _iso(n, raw, "hip")
     support = n.get("hip_system_weight_n")
@@ -172,7 +180,10 @@ def build_overview(raw, n, d, framework, wave=None):
         add("ankle", ankle, "BW", [2.75, 2.9] if female else [3.1, 4], note,
             "VALD 跑姿踝推 · 女子团队项目区间上下限" if female else "VALD 跑姿踝推 · 男子团队与精英田径参考",
             protocol="standing")
-    add("press", n.get("prone_press_peak_n"), "N", [100, 150], "俯卧单臂 I 位手压净峰值力，扣除静置臂重",
+    shoulder_note = "俯卧单臂 I 位手压净峰值力，扣除静置臂重"
+    if n.get("ash_i_l_n") and n.get("ash_i_r_n"):
+        shoulder_note = f"左 {n['ash_i_l_n']:.2f} N / 右 {n['ash_i_r_n']:.2f} N，取较低侧"
+    add("press", n.get("prone_press_peak_n"), "N", [100, 150], shoulder_note,
         "ASH-I 队内示例，未校准前仅显示成绩", provisional=True)
 
     times = [(n.get(f"tts_{s}_ms"), label) for s, label in (("l", "左"), ("r", "右"))]

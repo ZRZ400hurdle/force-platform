@@ -47,6 +47,7 @@ window.WorkbenchAPI = (function () {
     diagnose: (payload) => request("POST", "/api/v1/diagnose", payload),
     ingestSummary: (payload) => request("POST", "/api/v1/ingest/summary", payload),
     ingestCsv: (csvText, deduplicate = false, filename = "") => request("POST", "/api/v1/ingest/csv", { csv_text: csvText, deduplicate, filename }),
+    ingestGroup: (payload) => request("POST", "/api/v1/ingest/group", payload),
     ingestPartnerCsv: (payload) => request("POST", "/api/v1/ingest/partner_csv", payload),
     ingestWaveform: (payload) => request("POST", "/api/v1/ingest/waveform", payload),
     deleteSession: (athleteId, sessionId) => request("POST", "/api/v1/sessions/delete", { athlete_id: athleteId, session_id: sessionId }),

@@ -410,3 +410,21 @@
   .ov-grid-two { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .ov-card,.ov-column article { break-inside:avoid; }
 }
+
+/* Session measurements and the underlying device register. */
+.csv-readings { margin:12px 0; overflow:hidden; font-variant-numeric:tabular-nums; }
+.csv-readings header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; }
+.csv-readings header h3 { font-size:15px; margin:0; }
+.csv-readings > p { margin:10px 0; padding:0 16px; }
+.csv-readings .csv-eur { padding:10px 16px; margin-top:0; font-size:13px; background:var(--teal-soft); color:var(--ink-primary); }
+.csv-eur b { font-size:16px; }
+.csv-readings dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(152px,100%),1fr)); gap:0; margin:0; border-top:1px solid var(--border-hairline); }
+.csv-readings dl > div { padding:10px 15px; border-right:1px solid var(--border-hairline); border-bottom:1px solid var(--border-hairline); }
+.csv-readings dt { font-size:12px; color:var(--ink-secondary); }
+.csv-readings dd { margin:4px 0 0; font-size:15px; font-weight:700; }
+.csv-readings > details { border-top:1px solid var(--border-hairline); padding:12px 16px; }
+.csv-readings summary { font-size:13px; font-weight:650; cursor:pointer; color:var(--cobalt); }
+.csv-readings table { border-collapse:collapse; width:100%; font-size:12px; margin-top:10px; }
+.csv-readings th,.csv-readings td { padding:8px 6px; text-align:left; border-top:1px solid var(--border-hairline); white-space:nowrap; }
+.csv-readings details p,.csv-readings pre { margin:6px 0; color:var(--ink-secondary); font-size:12px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; max-width:min(58vw,580px); }
+.csv-readings pre { max-height:240px; overflow:auto; padding:10px; background:var(--bg-subtle); }

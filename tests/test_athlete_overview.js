@@ -59,3 +59,23 @@ test("offline demo has five tabs and twelve axes from one simulated session", ()
   const details=findings(axes,"regular",full);
   assert.ok(details.weak.length&&details.good.length);
 });
+
+test("the register shows the original pair, trial numbers, audit trail and separate rebound protocol", () => {
+  const {importPanel} = require("../app/frontend/js/athlete-overview.js");
+  const data = {normalized_input:{cmj_protocol:"akimbo",cmj_h_m:.45,sj_h_m:.40},
+    csv_results:{counts:{total:3,已采用:2,合格备选:0,未计分:1},notes:["本地校验"],trials:[
+      {kind:"CMJ",name:"叉腰反向跳",index:2,score:45,status:"已采用",unit:"cm"},
+      {kind:"SJ",name:"静蹲跳",index:3,score:40,status:"已采用",unit:"cm"},
+      {kind:"SJ",name:"<sample>",index:1,reason:"未完成",status:"未计分"}]},
+    ratios:[{key:"eur",label:"CMJ / SJ",numerator:45,denominator:40,value:1.125,unit:""}]};
+  const html = importPanel(data,true);
+  assert.match(html,/CMJ 第 2 次 45 cm ÷ SJ 第 3 次 40 cm/);
+  assert.match(html,/1.125/);
+  assert.match(html,/未完成/);
+  assert.match(html,/&lt;sample&gt;/);
+  assert.doesNotMatch(html,/undefined|NaN|<sample>/);
+  const dataModel = model({ability:[{...row("rsi",1.2,[1,2],"m\/s"),protocol:"pogo_free",provisional:true}],warning:[]});
+  assert.equal(dataModel.ability[0].short,"直腿 RSI");
+  assert.equal(dataModel.ability[0].grade,"observation");
+  assert.equal(importPanel({}),"");
+});

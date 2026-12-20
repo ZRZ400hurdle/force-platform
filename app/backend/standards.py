@@ -633,10 +633,11 @@ def extend_metrics(d, n):
         d["sl_cmj_bilateral_asym_pct"] = round(abs(sl_l - sl_r) / ((sl_l + sl_r) / 2.0) * 100.0, 2)
         if d.get("sl_cmj_lsi_pct") is None:
             d["sl_cmj_lsi_pct"] = round(min(sl_l, sl_r) / max(sl_l, sl_r) * 100.0, 2)
-        if n["cmj_protocol"] != "single" and d.get("cmj_h_cm") and d["cmj_h_cm"] > 0:
-            d["sl_dl_ratio"] = round(min(sl_l, sl_r) / d["cmj_h_cm"], 3)
-            d["sl_l_dl_ratio"] = round(sl_l / d["cmj_h_cm"], 3)
-            d["sl_r_dl_ratio"] = round(sl_r / d["cmj_h_cm"], 3)
+        if n["cmj_protocol"] == "akimbo" and (n.get("cmj_h_m") or 0) > 0:
+            bilateral = n["cmj_h_m"] * 100
+            d["sl_dl_ratio"] = round(min(sl_l, sl_r) / bilateral, 3)
+            d["sl_l_dl_ratio"] = round(sl_l / bilateral, 3)
+            d["sl_r_dl_ratio"] = round(sl_r / bilateral, 3)
         else:
             d["sl_dl_ratio"] = d["sl_l_dl_ratio"] = d["sl_r_dl_ratio"] = None
     else:
