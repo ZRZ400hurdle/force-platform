@@ -15,6 +15,7 @@ import copy
 import re
 from typing import Any
 
+from . import standards
 from .constants import BASELINE_TEMPLATE
 
 
@@ -425,11 +426,16 @@ def generate_prescription_diff(
         else:
             notes.append("暂不推荐箱高，需至少两档完整实测和落地复核。")
         if eur is not None:
-            notes.append("EUR 偏高，侧重最大力量与静止起动，可评估停顿蹲。" if eur > 1.30
-                         else "EUR 偏低，逐步发展反应力量、快速力量。" if eur < 1.10
-                         else "EUR 在 1.10–1.30 内，维持当前训练方向。")
+            eur_lo, eur_hi = standards.get_tier_spec("eur")["regular"]
+            eur_eli_lo, eur_eli_hi = standards.get_tier_spec("eur")["elite"]
+            notes.append(
+                f"EUR 偏高（>{eur_hi:g}，超出平衡区间），侧重静蹲起始力量与动作幅度核查，可评估停顿蹲。" if eur > eur_hi
+                else f"EUR 偏低（<{eur_lo:g}），逐步发展快速转换与反应力量。" if eur < eur_lo
+                else f"EUR 处于理想平衡区 {eur_eli_lo:g}–{eur_eli_hi:g}，维持当前训练方向。" if eur_eli_lo <= eur <= eur_eli_hi
+                else f"EUR 处于合理平衡区 {eur_lo:g}–{eur_hi:g}，结合绝对高度维持当前训练方向。"
+            )
         add_card("P2_MICRO_PARAMS", "P2", "箱高与离心利用率", "DJ / EUR",
-                 f"Γ={gamma} · EUR={eur}", "参考图 2，EUR 边界计入中间档",
+                 f"Γ={gamma} · EUR={eur}", "VALD 2024/25 EUR 平衡区间（非越高越好）",
                  "单次比值需结合 SJ 与 CMJ 绝对高度解读。", "S1_PLYO_HIGH", "原周期安排",
                  " ".join(notes), "仅比较同协议", "normal")
 

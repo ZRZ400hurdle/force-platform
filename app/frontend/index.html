@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>力台数据解读工作台 · 运动员整体分析</title>
+  <meta name="color-scheme" content="light dark">
+  <title>跃力维度 · 力台数据工作台</title>
   <link rel="icon" href="/coach.ico">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/coach.css">
@@ -15,19 +16,21 @@
   <header class="topbar">
     <div class="brand-group">
       <span class="brand-mark" aria-hidden="true">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-          <rect x="1.5" y="11" width="5.5" height="3" stroke="#93c5fd" stroke-width="1.4"/>
-          <rect x="9" y="11" width="5.5" height="3" stroke="#34d399" stroke-width="1.4"/>
-          <path d="M2 9.5L4.5 9.5L6.2 3.2L8.2 8.2L10.4 2.2L12.5 9.5L14 9.5" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/>
+        <svg width="34" height="24" viewBox="0 0 40 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <polygon points="5.5,2 11.4,2 14.8,11.4 23.5,2 29.8,2 17.2,15.6 13.2,26 7.6,26 11.6,15.6" fill="currentColor"/>
+          <polygon points="21.4,13.4 27.8,8.6 23.4,20.8 35.8,20.8 33.9,26 16.8,26" fill="#e67617"/>
         </svg>
       </span>
-        <span class="brand-title">力台数据解读工作台</span>
-        <span class="brand-sub" id="build-label">v3.12</span>
+      <span class="brand-title">跃力维度</span>
+      <span class="brand-sep" aria-hidden="true"></span>
+      <span class="brand-product">力台数据工作台</span>
+      <span class="brand-sub" id="build-label">v4.0</span>
     </div>
 
     <!-- All views share the selected session. -->
     <div class="role-switch" role="tablist" aria-label="视图模式切换">
         <button type="button" class="role-btn" id="btn-role-overview" role="tab" aria-selected="true" aria-controls="view-overview">运动员整体分析</button>
+        <button type="button" class="role-btn" id="btn-role-progress" role="tab" aria-selected="false" aria-controls="view-progress">成长变化</button>
         <button type="button" class="role-btn" id="btn-role-visual" role="tab" aria-selected="false" aria-controls="view-visual">数据可视化</button>
         <button type="button" class="role-btn" id="btn-role-radar" role="tab" aria-selected="false" aria-controls="view-radar">疲劳与力学风险雷达</button>
         <button type="button" class="role-btn" id="btn-role-advisor" role="tab" aria-selected="false" aria-controls="view-advisor">负荷与短板决策参谋</button>
@@ -99,6 +102,7 @@
 
 
           <section id="view-overview" class="team-pane" role="tabpanel" aria-labelledby="btn-role-overview"></section>
+          <section id="view-progress" class="team-pane pr-workspace" role="tabpanel" aria-labelledby="btn-role-progress" hidden></section>
           <section id="view-visual" class="team-pane" role="tabpanel" aria-labelledby="btn-role-visual" hidden>
             <h3 id="visual-tier">本次成绩</h3>
             <div id="coach-comparison" hidden></div>
@@ -928,6 +932,7 @@
 <script src="/js/coach-guidance.js"></script>
 <script src="/js/coach-tools.js"></script>
 <script src="/js/athlete-overview.js"></script>
+<script src="/js/progress-report.js"></script>
   <script src="/js/app.js"></script>
 <div id="radar-print-sheet" aria-hidden="true"></div>
 </body>

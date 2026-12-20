@@ -134,7 +134,7 @@ class StandardCases(unittest.TestCase):
         self.assertIsNone(p["quadrant"])
 
     def test_eur_dsi_and_jump_cohorts(self):
-        for height, expected in [(43.99, "偏低"), (44, "区间内"), (52, "区间内"), (52.01, "偏高")]:
+        for height, expected in [(41.99, "偏低"), (42, "区间内"), (52, "区间内"), (52.01, "偏高")]:
             self.assertEqual(row(assess(cmj_h_cm=height, sj_h_cm=40), "eur")["result"], expected)
         for pf in (3,4):
             self.assertEqual(row(assess(cmj_pf_bw=pf, imtp_pf_bw=5), "dsi")["result"], "区间内")

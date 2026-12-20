@@ -6,7 +6,7 @@ from typing import Any
 
 from .constants import G_ACCEL
 
-VERSION = "2026.12.16-v3.3"
+VERSION = "2026.12.20-v4.0-vald-unified"
 POSITIONS = {
     "basketball_guard": (0.60, 0.69, 0.80, 30, 35),
     "basketball_center": (0.55, 0.65, 0.75, 38, 40),
@@ -33,7 +33,7 @@ NBA = {
 # TT / CADC L2, supplied photo p.208. Never qualify athletes by these values alone.
 JUMP = {
     "sq_rel": ("深蹲", "BW", 2, 2.5),
-    "imtp_rel": ("IMTP 总峰值力", "BW", 4.5, 6),
+    "imtp_rel": ("IMTP 总峰值力", "BW", 4.6, 6),
     "calf_iso_bw": ("坐姿等长提踵", "BW", 4, 5),
     "keiser_squat_w_kg": ("Keiser 深蹲", "W/kg", 45, 55),
     "keiser_calf_w_kg": ("Keiser 坐姿提踵", "W/kg", 12, 18),
@@ -44,18 +44,24 @@ JUMP = {
 }
 
 # ---------------------------------------------------------------------------
-# Widened Two-Tier Population Standards: 普通组 (Regular Squad) & 精英组 (Elite Squad)
-# Grounded in collegiate/varsity S&C databases (Suchomel 2016/2018, Sports 2021,
-# Flanagan & Comyns / Cormack RSI norms, Beattie CMJ/SJ norms) + CADC / NBA elite tables.
-# Used directly by both Professional Analysis (#panel-norms) and Coach Dashboard!
-# polarity:
-#   - "higher" : higher value is better; regular=(reg_lo, reg_hi), elite=(elite_lo, elite_hi)
-#   - "lower"  : lower value is better (e.g. asymmetry %, CT ms, TTS ms, SDI %);
-#                elite=(0/min, elite_max), regular=(0/min, reg_max), danger=hard_warn
-#   - "window" : optimal balanced window; regular=(reg_lo, reg_hi), elite=(elite_lo, elite_hi)
+# SINGLE SOURCE OF TRUTH: Unified VALD ForceDecks × 冠能双力台 Sex-Stratified Standards
+#
+# Rules enforced platform-wide across Overview Radar, Coach Dashboard, Risk Radar,
+# Longitudinal Progress, Standards Table, and Lab Engine:
+#   1. Explicit Male & Female tables (zero crude multiplier rounding hacks).
+#   2. Mutually exclusive boundary convention on raw unrounded values:
+#        higher: Elite x >= E | Regular R <= x < E | Below x < R | Danger x < D
+#        lower:  Elite x <= E | Regular E < x <= R | Caution R < x <= D | Danger x > D
+#        window: Ideal/Elite E_lo <= x <= E_hi | Regular R_lo <= x <= R_hi | Out (<R_lo or >R_hi)
+#   3. EUR is strictly a balanced-ratio WINDOW (Regular 1.05–1.30, Ideal 1.10–1.25),
+#      never higher-is-better (e.g. 1.20 is ideal balance; 1.32 is above-window / high).
+#   4. Bilateral asymmetry uses VALD Technical Glossary V2.0: (L-R)/max(L,R)*100%,
+#      strictly complementary to LSI = min(L,R)/max(L,R)*100% (LSI + |Asym| == 100%).
+#   5. DJ30 RSI_JH thresholds are dynamically derived from DJ30 RSI_FT via exact
+#      kinematics RSI_JH = (g/8) * RSI_FT^2 * CT_s so both views always share 1 grade.
 # ---------------------------------------------------------------------------
 TIER_SPECS: list[dict[str, Any]] = [
-    # === 一、双侧对称性与落地稳定 (Symmetry & Landing) ===
+    # === 一、双侧对称性与落地稳定 (Symmetry & Landing — Sex-Invariant VALD / Bishop) ===
     {
         "key": "ila_rsi_pct",
         "domain": "asymmetry",
@@ -67,7 +73,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "regular": (0.0, 10.0),
         "elite": (0.0, 8.0),
         "danger": 15.0,
-        "source": "Bishop et al. 2018 双侧差综述；LSI ≥90%（左右差 ≤10%）为常用合格线，>15% 需复核",
+        "source": "VALD Glossary V2.0 公式 (L-R)/max；普通 ≤10% (LSI≥90%)，精英 ≤8% (LSI≥92%)，>15% 重点复核",
     },
     {
         "key": "ila_h_pct",
@@ -80,7 +86,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "regular": (0.0, 10.0),
         "elite": (0.0, 8.0),
         "danger": 15.0,
-        "source": "Bishop et al. 2018 双侧差综述；LSI ≥90%（左右差 ≤10%）为常用合格线，>15% 需复核",
+        "source": "VALD Glossary V2.0 公式；普通 ≤10% (LSI≥90%)，精英 ≤8% (LSI≥92%)，>15% 重点复核",
     },
     {
         "key": "sl_ct_diff_ms",
@@ -93,7 +99,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "regular": (0.0, 25.0),
         "elite": (0.0, 15.0),
         "danger": 35.0,
-        "source": "双侧触地同步常模",
+        "source": "双侧触地同步内部参考：普通 ≤25 ms，精英 ≤15 ms，>35 ms 重点复核",
     },
     {
         "key": "hop10_asym_abs",
@@ -106,7 +112,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "regular": (0.0, 10.0),
         "elite": (0.0, 8.0),
         "danger": 15.0,
-        "source": "Bishop et al. 2018 双侧差综述；LSI ≥90%（左右差 ≤10%）为常用合格线，>15% 需复核",
+        "source": "VALD Glossary V2.0 公式；普通 ≤10% (LSI≥90%)，精英 ≤8% (LSI≥92%)，>15% 重点复核",
     },
     {
         "key": "cmj_asym_ecc_abs",
@@ -119,7 +125,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "regular": (0.0, 10.0),
         "elite": (0.0, 8.0),
         "danger": 15.0,
-        "source": "Bishop et al. 2018 双侧差综述；LSI ≥90%（左右差 ≤10%）为常用合格线，>15% 需复核",
+        "source": "VALD ForceDecks 制动不对称：普通 ≤10% (LSI≥90%)，精英 ≤8% (LSI≥92%)，>15% 重点复核",
     },
     {
         "key": "cmj_asym_con_abs",
@@ -131,8 +137,8 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "lower",
         "regular": (0.0, 10.0),
         "elite": (0.0, 6.0),
-        "danger": 14.0,
-        "source": "Bishop et al. 2018 双侧差综述；LSI ≥90%（左右差 ≤10%）为常用合格线，>15% 需复核",
+        "danger": 15.0,
+        "source": "VALD ForceDecks 推蹬不对称：普通 ≤10% (LSI≥90%)，精英 ≤6% (LSI≥94%)，>15% 重点复核",
     },
     {
         "key": "tts_asym_abs",
@@ -145,7 +151,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "regular": (0.0, 15.0),
         "elite": (0.0, 10.0),
         "danger": 20.0,
-        "source": "双板落地缓冲筛查标准",
+        "source": "双板落地冲击峰值筛查（自然变异大于起跳项）：普通 ≤15%，精英 ≤10%，>20% 重点复核",
     },
     {
         "key": "sl_cmj_asym_pct",
@@ -158,7 +164,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "regular": (0.0, 10.0),
         "elite": (0.0, 8.0),
         "danger": 15.0,
-        "source": "单腿纵跳 LSI ≥90%（普通）/ ≥92%（精英）；Bishop et al. 2018",
+        "source": "VALD 单腿纵跳不对称：普通 ≤10% (LSI≥90%)，精英 ≤8% (LSI≥92%)，>15% 重点复核",
     },
     {
         "key": "sl_dl_ratio",
@@ -168,9 +174,9 @@ TIER_SPECS: list[dict[str, Any]] = [
         "plain_label": "单脚跳占双脚跳高度比例",
         "unit": "",
         "polarity": "higher",
-        "regular": (0.45, 0.53),
-        "elite": (0.53, 0.66),
-        "source": "单双腿独立支撑转化常模",
+        "regular": (0.45, 0.51),
+        "elite": (0.51, 0.64),
+        "source": "Kruczek et al. 2026 (n=348 叉腰单双腿 CMJ)：P50=44.8% (普通 45%)，P90=51.0% (精英 51%)",
     },
     {
         "key": "dj30_asym_abs",
@@ -183,7 +189,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "regular": (0.0, 10.0),
         "elite": (0.0, 8.0),
         "danger": 15.0,
-        "source": "Bishop et al. 2018 双侧差综述；LSI ≥90%（左右差 ≤10%）为常用合格线，>15% 需复核",
+        "source": "VALD Glossary V2.0 公式；普通 ≤10% (LSI≥90%)，精英 ≤8% (LSI≥92%)，>15% 重点复核",
     },
     {
         "key": "usr",
@@ -193,9 +199,10 @@ TIER_SPECS: list[dict[str, Any]] = [
         "plain_label": "弱侧单脚相对双脚反弹保持度",
         "unit": "",
         "polarity": "higher",
-        "regular": (0.46, 0.55),
+        "regular": (0.45, 0.55),
         "elite": (0.55, 0.72),
-        "source": "单双腿支撑耦合常模",
+        "danger": 0.40,
+        "source": "单双腿跌落跳支撑耦合内部标准：普通 ≥0.45，精英 ≥0.55，<0.40 重点复核",
     },
     {
         "key": "tts_30_ms",
@@ -208,10 +215,10 @@ TIER_SPECS: list[dict[str, Any]] = [
         "regular": (600.0, 1200.0),
         "elite": (600.0, 950.0),
         "danger": 1300.0,
-        "source": "动态落地稳态控制常模",
+        "source": "±5% BW 连续 500 ms 稳态通道算法（区别于 VALD 15 N SD 法）：精英 ≤950 ms，普通 ≤1200 ms，>1300 ms 重点复核",
     },
 
-    # === 二、下肢绝对力量与纵跳等级对照 (Absolute Strength & Jump Grade) ===
+    # === 二、下肢绝对力量与纵跳等级对照 (Sex-Stratified Male / Female Explicit Tables) ===
     {
         "key": "sq_rel",
         "domain": "strength",
@@ -222,7 +229,9 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "higher",
         "regular": (1.40, 1.95),
         "elite": (1.95, 2.55),
-        "source": "Suchomel, Nimphius & Stone 2016 (Sports Med)：≥2.0 倍体重进入力量储备期；Suchomel 2018",
+        "female_regular": (1.15, 1.60),
+        "female_elite": (1.60, 2.15),
+        "source": "Suchomel 2016/2018 力量储备分档：男 1.40/1.95 BW，女 1.15/1.60 BW",
     },
     {
         "key": "pc_rel",
@@ -234,7 +243,9 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "higher",
         "regular": (0.95, 1.28),
         "elite": (1.28, 1.58),
-        "source": "高校/校队 vs 高水平举重爆发分级",
+        "female_regular": (0.75, 1.05),
+        "female_elite": (1.05, 1.35),
+        "source": "悬挂高翻男女显式分档（与地面高翻区分）：男 0.95/1.28 BW，女 0.75/1.05 BW",
     },
     {
         "key": "floor_clean_rel",
@@ -246,7 +257,9 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "higher",
         "regular": (1.05, 1.38),
         "elite": (1.38, 1.68),
-        "source": "高校/校队 vs CADC 精英高翻常模",
+        "female_regular": (0.85, 1.12),
+        "female_elite": (1.12, 1.42),
+        "source": "地面高翻男女显式分档：男 1.05/1.38 BW，女 0.85/1.12 BW",
     },
     {
         "key": "dl_rel",
@@ -258,7 +271,9 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "higher",
         "regular": (1.70, 2.20),
         "elite": (2.20, 2.80),
-        "source": "后链最大力量分级常模",
+        "female_regular": (1.40, 1.85),
+        "female_elite": (1.85, 2.40),
+        "source": "后链最大力量男女显式分档：男 1.70/2.20 BW，女 1.40/1.85 BW",
     },
     {
         "key": "imtp_rel_measured",
@@ -270,31 +285,37 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "higher",
         "regular": (3.60, 4.60),
         "elite": (4.60, 6.00),
-        "source": "Comfort / Suchomel IMTP 研究：高校队 3.6–4.5 倍体重，精英 4.6 倍以上",
+        "female_regular": (3.00, 3.90),
+        "female_elite": (3.90, 5.10),
+        "source": "VALD ForceDecks IMTP 总力口径（含 1 BW 体重，净力减 1）：男 3.60/4.60 BW，女 3.00/3.90 BW",
     },
     {
         "key": "cmj_h_cm",
         "domain": "strength",
         "domain_label": "二、下肢绝对力量与弹跳对照",
-        "label": "CMJ 反向跳高度（弹跳对照基准）",
+        "label": "CMJ 反向跳高度（冲量法基准）",
         "plain_label": "原地快速下蹲跳高度",
         "unit": "cm",
         "polarity": "higher",
         "regular": (36.0, 47.0),
         "elite": (47.0, 62.0),
-        "source": "叉腰冲量法：职业篮球中位约 42–46 cm（VALD NBA 数据）；深蹲 ≥2 倍体重者本队要求 ≥60 cm",
+        "female_regular": (28.0, 36.0),
+        "female_elite": (36.0, 48.0),
+        "source": "VALD ForceDecks 叉腰冲量法：男 36/47 cm，女 28/36 cm（腾空法通常偏高 1–4 cm 需同法对比）",
     },
     {
         "key": "sj_h_cm",
         "domain": "strength",
         "domain_label": "二、下肢绝对力量与弹跳对照",
-        "label": "SJ 静蹲跳高度（纯蹬伸弹跳基准）",
+        "label": "SJ 静蹲跳高度（冲量法基准）",
         "plain_label": "蹲好停稳起跳高度",
         "unit": "cm",
         "polarity": "higher",
         "regular": (32.0, 42.0),
         "elite": (42.0, 56.0),
-        "source": "叉腰静蹲跳：EUR≈1.1 推算为 CMJ 的 85%–92%（McGuigan et al. 2006）",
+        "female_regular": (25.0, 32.0),
+        "female_elite": (32.0, 44.0),
+        "source": "VALD ForceDecks 叉腰静蹲跳（与 CMJ 同口径配套，已废除混用橄榄球样本）：男 32/42 cm，女 25/32 cm",
     },
 
     # === 三、弹性利用率、快速发力与增强式反应 (Elasticity, RFD/RFDI, RSI, MCP) ===
@@ -306,9 +327,9 @@ TIER_SPECS: list[dict[str, Any]] = [
         "plain_label": "下蹲借力比（下蹲跳 ÷ 停稳跳）",
         "unit": "",
         "polarity": "window",
-        "regular": (1.08, 1.28),
-        "elite": (1.10, 1.24),
-        "source": "McGuigan et al. 2006 (JSCR)：团队项目 EUR 多在 1.10–1.20",
+        "regular": (1.05, 1.30),
+        "elite": (1.10, 1.25),
+        "source": "VALD 2024/25 EUR 专题 & McGuigan 2006：平衡区间指标（非越高越好），合理区 1.05–1.30，理想平衡区 1.10–1.25，>1.30 属偏高需核查静蹲跳力量与下蹲幅度",
     },
     {
         "key": "dsi_measured",
@@ -320,7 +341,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "window",
         "regular": (0.60, 0.80),
         "elite": (0.60, 0.80),
-        "source": "Sheppard & Chapman 2011；Comfort et al. 2018：<0.60 练快速爆发，>0.80 练最大力量",
+        "source": "VALD ForceDecks 官方 DSI 报告：训练方向窗口 0.60–0.80（<0.60 补快速爆发，>0.80 补最大力量）",
     },
     {
         "key": "rfdi_pct",
@@ -330,9 +351,9 @@ TIER_SPECS: list[dict[str, Any]] = [
         "plain_label": "0.25秒瞬间发力兑现比例",
         "unit": "%",
         "polarity": "higher",
-        "regular": (70.0, 80.0),
-        "elite": (80.0, 94.0),
-        "source": "早期快速募集效率常模",
+        "regular": (72.0, 82.0),
+        "elite": (82.0, 95.0),
+        "source": "Comfort et al. 2024 (男 71% / 女 73% 净力基准)：男女统一普通 ≥72%，高水平目标 ≥82%",
     },
     {
         "key": "rfd_bw_s",
@@ -344,19 +365,23 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "higher",
         "regular": (10.0, 15.5),
         "elite": (15.5, 24.0),
-        "source": "体重归一化快速发力率常模",
+        "female_regular": (8.0, 12.5),
+        "female_elite": (12.5, 19.5),
+        "source": "体重归一化快速发力率（受采样与滤波影响，仅作同设备横向参考）：男 10.0/15.5，女 8.0/12.5 BW/s",
     },
     {
         "key": "mcp_w_kg",
         "domain": "elasticity",
         "domain_label": "三、弹性借力与快速反弹转化",
-        "label": "向心爆发机械功率 MCP",
+        "label": "向心峰值机械功率 CMJ Peak Power",
         "plain_label": "起跳蹬伸爆发功率",
         "unit": "W/kg",
         "polarity": "higher",
         "regular": (46.0, 62.0),
         "elite": (62.0, 78.0),
-        "source": "高校队 (46–62) vs 职业精英 (62+) 相对功率常模",
+        "female_regular": (36.0, 49.0),
+        "female_elite": (49.0, 65.0),
+        "source": "VALD ForceDecks 相对向心峰值功率（仅实测波形计分，力-速估算不计分档）：男 46/62，女 36/49 W/kg",
     },
     {
         "key": "bcr",
@@ -366,9 +391,9 @@ TIER_SPECS: list[dict[str, Any]] = [
         "plain_label": "高翻占深蹲重量转化比",
         "unit": "",
         "polarity": "higher",
-        "regular": (0.56, 0.65),
+        "regular": (0.60, 0.65),
         "elite": (0.65, 0.78),
-        "source": "重训慢力向快速三关节爆发转化常模",
+        "source": "悬挂高翻 / 深蹲结构参考（与男女杠铃精英线一致）：普通 ≥0.60，精英 ≥0.65",
     },
     {
         "key": "rsi_mod",
@@ -378,9 +403,11 @@ TIER_SPECS: list[dict[str, Any]] = [
         "plain_label": "原地起跳快慢效率",
         "unit": "m/s",
         "polarity": "higher",
-        "regular": (0.45, 0.68),
-        "elite": (0.68, 0.92),
-        "source": "Sole et al. 2018 / VALD NBA P25–P75 0.52–0.69；普通 0.45 起，精英 0.68 起",
+        "regular": (0.45, 0.65),
+        "elite": (0.65, 0.90),
+        "female_regular": (0.34, 0.50),
+        "female_elite": (0.50, 0.72),
+        "source": "VALD ForceDecks & Sole et al. 2018（男女精英档对应同等 ~720 ms 起跳耗时）：男 0.45/0.65，女 0.34/0.50 m/s",
     },
     {
         "key": "dj30_rsi_ft",
@@ -392,7 +419,9 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "higher",
         "regular": (1.50, 2.35),
         "elite": (2.35, 3.30),
-        "source": "Flanagan & Comyns 2008 (SCJ)：<1.5 偏低，1.5–2.0 一般，2.0–2.5 良好，≥2.5–3.0 精英",
+        "female_regular": (1.20, 1.90),
+        "female_elite": (1.90, 2.65),
+        "source": "VALD & Flanagan 30 cm 跌落跳 FT/CT（高度法 JH/CT 按实测触地时间等式动态换算确保评级零冲突）：男 1.50/2.35，女 1.20/1.90",
     },
     {
         "key": "dj30_ct_ms",
@@ -405,7 +434,7 @@ TIER_SPECS: list[dict[str, Any]] = [
         "regular": (130.0, 250.0),
         "elite": (130.0, 200.0),
         "danger": 300.0,
-        "source": "Flanagan & Comyns 2008：快速拉长-缩短循环触地 <250 ms；精英 <200 ms",
+        "source": "VALD & Flanagan 快速 SSC 分界：快速触地 ≤250 ms（理想 <250 ms），短触地精英 ≤200 ms，>300 ms 复核策略",
     },
     {
         "key": "gamma_dj",
@@ -417,7 +446,8 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "higher",
         "regular": (0.88, 0.96),
         "elite": (0.96, 1.15),
-        "source": "高低箱抗离心屈服常模",
+        "danger": 0.80,
+        "source": "高低箱抗离心屈服内部参考：普通 ≥0.88，精英 ≥0.96，<0.80 锁箱复核",
     },
     {
         "key": "sdi_10_pct",
@@ -429,10 +459,87 @@ TIER_SPECS: list[dict[str, Any]] = [
         "polarity": "lower",
         "regular": (0.0, 18.0),
         "elite": (0.0, 12.0),
-        "danger": 22.0,
-        "source": "连续快速弹跳刚度耐力常模",
+        "danger": 25.0,
+        "source": "连续十跳刚度耐力内部参考：精英 ≤12%，普通 ≤18%，>25% 重点复核",
     },
 ]
+
+TIER_SPEC_MAP: dict[str, dict[str, Any]] = {spec["key"]: spec for spec in TIER_SPECS}
+
+# VALD Specialty Isometric Norms for Athlete Overview Radar (Single Source of Truth)
+# - Hip & Ankle Standing: Matched Alex Natera VALD Run-Specific Isometric Testing (RSIT)
+#   Team-Sport Good Bands for BOTH sexes (fixes prior Male Track vs Female Team-Sport mismatch!).
+# - Ankle Seated: Separate seated 90° soleus study benchmark (provisional).
+# - ASH-I: VALD ForceDecks / Ashworth sex + body-mass normalized (N/kg -> converted to N by bw_kg).
+OVERVIEW_ISO_SPECS: dict[str, dict[str, Any]] = {
+    "hip_xsw": {
+        "male": (2.20, 2.50),
+        "female": (1.95, 2.15),
+        "source": "VALD Alex Natera RSIT 团体项目标准（按支撑重 ×SW 换算，男女同人群口径）",
+    },
+    "ankle_standing_bw": {
+        "male": (3.10, 3.30),
+        "female": (2.75, 2.90),
+        "source": "VALD Alex Natera RSIT 站姿跑姿踝推团体项目标准（男女同人群口径）",
+    },
+    "ankle_seated_bw": {
+        "male": (1.63, 1.86),
+        "female": (1.63, 1.86),
+        "source": "坐姿 90° 踝推研究样本参考（与站姿分开比较，需队内校准）",
+    },
+    "ash_i_n_kg": {
+        "male": (1.50, 1.95),
+        "female": (1.20, 1.57),
+        "source": "VALD ForceDecks / Ashworth ASH-I 按性别与体重参考（男 1.50/1.95，女 1.20/1.57 N/kg，未校准前作示意）",
+    },
+}
+
+
+def normalize_sex(sex: Any = "male") -> str:
+    raw = str(sex or "male").strip().lower()
+    return "female" if raw in ("female", "f", "女", "女子", "女生") else "male"
+
+
+def get_tier_spec(key: str, sex: Any = "male") -> dict[str, Any]:
+    """Return resolved sex-specific tier bounds for any metric key in TIER_SPECS."""
+    spec = TIER_SPEC_MAP[key]
+    is_female = normalize_sex(sex) == "female"
+    reg = spec["female_regular"] if (is_female and "female_regular" in spec) else spec["regular"]
+    eli = spec["female_elite"] if (is_female and "female_elite" in spec) else spec["elite"]
+    return {
+        **spec,
+        "sex": "female" if is_female else "male",
+        "regular": tuple(reg),
+        "elite": tuple(eli),
+    }
+
+
+def get_tier_pair(key: str, sex: Any = "male") -> tuple[float, float]:
+    """Return (regular_cutoff, elite_cutoff) scalar pair for higher/lower metrics."""
+    spec = get_tier_spec(key, sex)
+    if spec["polarity"] == "lower":
+        return float(spec["regular"][1]), float(spec["elite"][1])
+    return float(spec["regular"][0]), float(spec["elite"][0])
+
+
+def dj30_rsi_jh_limits(ct_s: float | None = None, sex: Any = "male") -> list[float]:
+    """
+    Exact kinematic conversion from unified DJ30 RSI_FT (FT/CT) to RSI_JH (H_m / CT_s):
+      RSI_JH = (g / 8) * RSI_FT^2 * CT_s
+    Guarantees zero grade contradiction between RSI_FT and RSI_JH across all contact times.
+    When CT is unavailable, uses reference CT = 0.21 s (Regular) and 0.185 s (Elite).
+    """
+    ft_reg, ft_eli = get_tier_pair("dj30_rsi_ft", sex)
+    factor = G_ACCEL / 8.0
+    if ct_s is not None and ct_s > 0:
+        return [
+            round(factor * (ft_reg ** 2) * ct_s, 2),
+            round(factor * (ft_eli ** 2) * ct_s, 2),
+        ]
+    return [
+        round(factor * (ft_reg ** 2) * 0.21, 2),
+        round(factor * (ft_eli ** 2) * 0.185, 2),
+    ]
 
 FIELDS = {
     **{k: f"{v[0]} ({v[1]})" for k, v in NBA.items() if k not in ("rsi_mod", "cmj_asym_ecc")},
@@ -669,15 +776,15 @@ def extend_metrics(d, n):
 
 def _extract_tier_value(d: dict[str, Any], key: str) -> float | None:
     if key == "cmj_asym_ecc_abs":
-        return round(abs(d["cmj_asym_ecc"]), 2) if d.get("cmj_asym_ecc") is not None else None
+        return abs(float(d["cmj_asym_ecc"])) if d.get("cmj_asym_ecc") is not None else None
     if key == "cmj_asym_con_abs":
-        return round(abs(d["cmj_asym_con"]), 2) if d.get("cmj_asym_con") is not None else None
+        return abs(float(d["cmj_asym_con"])) if d.get("cmj_asym_con") is not None else None
     if key == "tts_asym_abs":
-        return round(abs(d["tts_asym"]), 2) if d.get("tts_asym") is not None else None
+        return abs(float(d["tts_asym"])) if d.get("tts_asym") is not None else None
     if key == "hop10_asym_abs":
-        return round(abs(d["hop10_asym_pct"]), 2) if d.get("hop10_asym_pct") is not None else None
+        return abs(float(d["hop10_asym_pct"])) if d.get("hop10_asym_pct") is not None else None
     if key == "dj30_asym_abs":
-        return round(abs(d["dj30_asym_pct"]), 2) if d.get("dj30_asym_pct") is not None else None
+        return abs(float(d["dj30_asym_pct"])) if d.get("dj30_asym_pct") is not None else None
     if key == "imtp_rel_measured":
         return None if d.get("imtp_is_proxy") else d.get("imtp_rel")
     if key == "dsi_measured":
@@ -694,47 +801,41 @@ def _fmt_range(lo: float, hi: float, unit: str, polarity: str, is_elite: bool = 
     return f"{lo:g}–{hi:g}{u}"
 
 
-_FEMALE_SCALE = {
-    "cmj_h_cm": 0.78,
-    "sj_h_cm": 0.78,
-    "sq_rel": 0.80,
-    "pc_rel": 0.80,
-    "floor_clean_rel": 0.80,
-    "dl_rel": 0.82,
-    "imtp_rel_measured": 0.84,
-    "mcp_w_kg": 0.82,
-    "rsi_mod": 0.82,
-    "dj30_rsi_ft": 0.85,
-}
-
-
 def evaluate_tier_benchmarks(d: dict[str, Any], sex: str = "male") -> list[dict[str, Any]]:
     """
-    Evaluates all 26 key indicators against widened Regular (普通组) and Elite (精英组) bands.
-    Applies female collegiate/elite scaling when sex == 'female'.
+    Evaluates all 30 unified VALD/冠能 indicators against explicit sex-stratified
+    Regular (普通组) and Elite (精英组) bands on raw unrounded values.
+    Estimated peak power (`mcp_is_est`) is reported transparently but excluded from official grading.
     """
     out: list[dict[str, Any]] = []
-    is_female = sex == "female"
-    for spec in TIER_SPECS:
+    sex_canon = normalize_sex(sex)
+    for raw_spec in TIER_SPECS:
+        spec = get_tier_spec(raw_spec["key"], sex_canon)
         val = _extract_tier_value(d, spec["key"])
-        scale = _FEMALE_SCALE.get(spec["key"], 1.0) if is_female else 1.0
-        reg_lo, reg_hi = round(spec["regular"][0] * scale, 2), round(spec["regular"][1] * scale, 2)
-        eli_lo, eli_hi = round(spec["elite"][0] * scale, 2), round(spec["elite"][1] * scale, 2)
+        reg_lo, reg_hi = float(spec["regular"][0]), float(spec["regular"][1])
+        eli_lo, eli_hi = float(spec["elite"][0]), float(spec["elite"][1])
         pol = spec["polarity"]
+        is_estimated_mcp = (spec["key"] == "mcp_w_kg") and bool(d.get("mcp_is_est"))
 
         grade = "unmeasured"
         grade_label = "未测"
         meets_regular = None
         meets_elite = None
 
-        if val is not None:
+        if val is not None and is_estimated_mcp:
+            grade = "estimated"
+            grade_label = "仅估算（不计分档）"
+        elif val is not None:
             if pol == "higher":
+                danger = spec.get("danger")
                 meets_regular = val >= reg_lo
                 meets_elite = val >= eli_lo
                 if val >= eli_lo:
                     grade, grade_label = "elite", "达精英组"
                 elif val >= reg_lo:
                     grade, grade_label = "regular", "达普通组"
+                elif danger is not None and val < danger:
+                    grade, grade_label = "severe", "显著偏低"
                 else:
                     grade, grade_label = "below_regular", "低于普通组"
             elif pol == "lower":
@@ -749,20 +850,20 @@ def evaluate_tier_benchmarks(d: dict[str, Any], sex: str = "male") -> list[dict[
                     grade, grade_label = "below_regular", "超出普通组"
                 else:
                     grade, grade_label = "severe", "显著超标"
-            else:  # window
+            else:  # window (balanced ratio — e.g. EUR, DSI; NOT higher-is-better)
                 meets_regular = reg_lo <= val <= reg_hi
                 meets_elite = eli_lo <= val <= eli_hi
                 if val < reg_lo:
-                    grade, grade_label = "below_regular", "偏低（低于区间）"
+                    grade, grade_label = "below_regular", "偏低（低于平衡区）"
                 elif val > reg_hi:
-                    grade, grade_label = "above_window", "偏高（高于区间）"
+                    grade, grade_label = "above_window", "偏高（超出平衡区）"
                 elif eli_lo <= val <= eli_hi:
-                    grade, grade_label = "elite", "精英均衡区"
+                    grade, grade_label = "elite", "理想平衡区"
                 else:
-                    grade, grade_label = "regular", "普通均衡区"
+                    grade, grade_label = "regular", "合理平衡区"
 
         label = spec["label"]
-        if spec["key"] == "mcp_w_kg" and d.get("mcp_is_est") and val is not None:
+        if is_estimated_mcp and val is not None:
             label += "（力-速估算）"
 
         out.append({
@@ -773,6 +874,8 @@ def evaluate_tier_benchmarks(d: dict[str, Any], sex: str = "male") -> list[dict[
             "plain_label": spec["plain_label"],
             "unit": spec["unit"],
             "polarity": pol,
+            "sex": sex_canon,
+            "estimated": is_estimated_mcp,
             "value": round(float(val), 4) if val is not None else None,
             "regular_bounds": [reg_lo, reg_hi],
             "elite_bounds": [eli_lo, eli_hi],
@@ -806,10 +909,15 @@ def _rsi(x):
 
 def reference_rows(d, pos, eligible):
     rows = []
-    for key, label, lo, hi in (("dsi", "动态力量指数 DSI", .6, .8), ("eur", "离心利用率 EUR", 1.1, 1.3)):
+    dsi_lo, dsi_hi = get_tier_spec("dsi_measured")["regular"]
+    eur_lo, eur_hi = get_tier_spec("eur")["regular"]
+    for key, label, lo, hi, src in (
+        ("dsi", "动态力量指数 DSI", dsi_lo, dsi_hi, "VALD 官方 DSI 窗口"),
+        ("eur", "离心利用率 EUR", eur_lo, eur_hi, "VALD 2024/25 EUR 平衡窗口"),
+    ):
         x = d[key]
-        rows.append(_row(key, label, "", x, f"{lo}–{hi}", "仅代理估算" if key == "dsi" and d["imtp_is_proxy"]
-                         else _bounds(x, lo, hi), "图 2"))
+        rows.append(_row(key, label, "", x, f"{lo:g}–{hi:g}", "仅代理估算" if key == "dsi" and d["imtp_is_proxy"]
+                         else _bounds(x, lo, hi), src))
     for key, label in (("dj30_rsi_ft", "30 cm DJ"), ("dj45_rsi_ft", "45 cm DJ"), ("rsi_10_5", "十连跳 10/5")):
         rows.append(_row(key, label + " FT/CT", "", d[key], "1.5 / 2 / 2.5 / >3", _rsi(d[key]), "图 2"))
     for key, label, unit, low, start, end, high in (
@@ -1016,10 +1124,11 @@ def evaluate(d: dict[str, Any], n: dict[str, Any], history: list[dict]) -> dict:
         elif d["dsi"] > .8:
             actions.append("DSI 高于 0.80，复核 IMTP 动作与相对最大力量，再安排力量周期。")
     if d["eur"] is not None:
-        if d["eur"] < 1.10:
-            actions.append("EUR 低于 1.10，对比 SJ 与 CMJ 绝对高度，评估快速转换和反应力量。")
-        elif d["eur"] > 1.30:
-            actions.append("EUR 高于 1.30，先检查 SJ 静止起动，再考虑停顿蹲等训练。")
+        eur_lo, eur_hi = get_tier_spec("eur")["regular"]
+        if d["eur"] < eur_lo:
+            actions.append(f"EUR 低于 {eur_lo:g}，对比 SJ 与 CMJ 绝对高度，评估快速转换和反应力量。")
+        elif d["eur"] > eur_hi:
+            actions.append(f"EUR 高于 {eur_hi:g}（超出平衡区间），先检查 SJ 静止起动与下蹲深度，再考虑停顿蹲强化起始力量。")
     if monitoring["asym_alert"]:
         actions.insert(0, "制动不对称较个人基线增加超过 5 个百分点，复核站位、负荷与两侧输出。")
     today = group

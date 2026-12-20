@@ -194,8 +194,17 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     }
     const initialView = new URLSearchParams(location.search).get("view");
     if (initialView === "coach") setRole("visual");
-    else if (["visual", "radar", "advisor", "lab"].includes(initialView)) setRole(initialView);
+    else if (["progress", "visual", "radar", "advisor", "lab"].includes(initialView)) setRole(initialView);
     window.AthleteOverview.bind(state, showToast, loadAthlete);
+    window.ProgressReport?.init({
+      onSelectSession: (sid) => {
+        if (!API.offline && sid && state.activeAthleteId) loadAthlete(state.activeAthleteId, sid);
+      },
+      onSelectAthlete: (aid) => {
+        if (aid) loadAthlete(aid);
+      },
+      onRetest: () => $("btn-coach-retest")?.click(),
+    });
     const [metaRes, squadRes] = await Promise.all([API.getMeta(), API.getSquad()]).catch(() => []);
     if (!metaRes || !squadRes?.ok) {
       showWorkspaceMessage("读取失败，请检查本地工作台是否已启动，然后刷新。");
@@ -460,6 +469,10 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       drawCoachCanvases();
       return;
     }
+    if (state.role === "progress") {
+      window.ProgressReport?.redraw(state);
+      return;
+    }
     if (state.role !== "lab") return;
 
     const diagnosis = state.liveDiag;
@@ -573,14 +586,26 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
         [a.name, a.jersey, a.id].some((str) => String(str || "").toLowerCase().includes(term));
     });
 
+    const shortVerdict = {
+      improved: "进步",
+      slight_up: "微升",
+      stable: "稳定",
+      mixed: "有升有降",
+      caution: "略回落",
+      regressed: "退步",
+    };
     $("coach-roster").innerHTML = rows.map((row) => {
       const a = row.athlete;
       const info = athleteTierInfo(row);
       const label = rosterBadges[info.primary];
-      const badge = label && info.count >= 2 ? `首选${label} · ${info.count}项短板` : label;
+      const badge = label && info.count >= 2 ? `${label}·${info.count}项` : label;
+      const psum = row.progress_summary;
+      const pTag = psum && psum.session_count >= 2 && shortVerdict[psum.verdict_key]
+        ? ` · ${psum.session_count}次${shortVerdict[psum.verdict_key]}`
+        : "";
       return `<button type="button" data-coach-ath="${esc(a.id)}" data-status="${esc(info.primary)}" aria-pressed="${a.id === state.activeAthleteId}">
-        <span><strong>${esc(a.name)}</strong><small>${esc(a.jersey || a.id)} · ${esc(row.test_date)}</small></span>
-        ${badge ? `<span class="coach-badge">${esc(badge)}</span>` : ""}
+        <span class="coach-roster-top"><strong>${esc(a.name)}</strong>${badge ? `<span class="coach-badge">${esc(badge)}</span>` : ""}</span>
+        <small>${esc(a.jersey || a.id)} · ${esc(row.test_date)}${esc(pTag)}</small>
       </button>`;
     }).join("");
     return rows;
@@ -673,6 +698,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
         comparison.pairs.map(p => `<span>${esc(p.label)}　${esc(p.before)} → <b>${esc(p.now)}</b>（${esc(p.change)}）</span>`).join("");
     }
     if (state.role === "overview") window.AthleteOverview.render(state);
+    else if (state.role === "progress") window.ProgressReport?.render(state);
     else if (state.role !== "visual") CoachTools?.render(state);
     $("coach-vis-section").hidden = !dimensions.some(Charts.hasVisualData);
     $("btn-visual-image").disabled = !bundle;
@@ -785,15 +811,18 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     $("diag-bw-date").textContent = `BW ${d.bw_kg} kg (${d.bw_n} N) · ${diag.normalized_input.test_date}`;
     $("diag-bottleneck").textContent = `核心生理瓶颈：${arch.bottleneck}（${arch.note}）`;
 
-    // Gate & Triggered Subtypes Pills
+    // Gate & Triggered Subtypes Pills (pulled from unified sex-specific tier_benchmarks)
+    const tbMap = Object.fromEntries((diag.standards?.tier_benchmarks || []).map(b => [b.key, b]));
+    const rfdiEli = tbMap.rfdi_pct?.elite_bounds?.[0] ?? 82;
+    const rfdReg = tbMap.rfd_bw_s?.regular_bounds?.[0] ?? 10;
     const pills = [
       {
-        txt: d.eta_250 == null ? "" : `250ms 兑现率 ${d.eta_250}% · 参考 80%`,
-        cls: d.eta_250 != null && d.eta_250 < 80 ? "is-fail" : "is-ok",
+        txt: d.eta_250 == null ? "" : `250ms 兑现率 ${d.eta_250}% · 目标 ≥${rfdiEli}%`,
+        cls: d.eta_250 != null && d.eta_250 < rfdiEli ? "is-fail" : "is-ok",
       },
       {
-        txt: d.rfd_peak == null ? "" : `峰值 RFD ${d.rfd_peak} N/s · 项目参考`,
-        cls: d.rfd_peak != null && d.rfd_peak < 12000 ? "is-warn" : "is-ok",
+        txt: d.rfd_bw_s == null ? "" : `相对 RFD ${d.rfd_bw_s} BW/s · 参考 ≥${rfdReg}`,
+        cls: d.rfd_bw_s != null && d.rfd_bw_s < rfdReg ? "is-warn" : "is-ok",
       },
       {
         txt: readings([["单腿叉腰失衡", d.ila_rsi_pct, "%"], ["30cm TTS", d.tts_30_ms, " ms"]]),
@@ -840,14 +869,18 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
        `实测候选中 FT/CT 最高的合格档为 ${bc.optimal_box_cm} cm（FT/CT ${fmt(bc.optimal_rsi)}，触地 ${fmt(bc.optimal_ct_ms,1)} ms）。`;
 
     // Cap 6: 30cm Tri-State Phase Space
-    const fragile = (d.dj30_rsi_ft || 0) >= 2.35 && (d.tts_30_ms || 0) > 1300;
+    const tbMapC = Object.fromEntries((diag.standards?.tier_benchmarks || []).map(b => [b.key, b]));
+    const djEliC = tbMapC.dj30_rsi_ft?.elite_bounds?.[0] ?? 2.35;
+    const eurLoC = tbMapC.eur?.regular_bounds?.[0] ?? 1.05;
+    const eurHiC = tbMapC.eur?.regular_bounds?.[1] ?? 1.30;
+    const fragile = (d.dj30_rsi_ft || 0) >= djEliC && (d.tts_30_ms || 0) > 1300;
     $("cap-tristate").className = "decision-caption" + ((fragile || (d.usr != null && d.usr < 0.45)) ? " is-alert" : "");
     $("cap-tristate").textContent = readings([["30 cm DJ FT/CT", d.dj30_rsi_ft], ["单腿弱侧保有率", d.usr], ["落地 TTS", d.tts_30_ms, " ms"]]);
     $("cap-hop10").textContent = h10.available ? `刚度衰减 ${fmt(h10.sdi_10_pct)}% · 实测拐点 ${h10.inflection_k ?? "未见"}` : "";
     $("cap-hop10-decay").textContent = h10.available ?
       `触地 <250 ms 共 ${h10.fast_count} 次（不足 5 次不计分） · FT/CT ${fmt(h10.rsi_10_5)} · H/CT ${fmt(h10.rsi_10_5_jh)} m/s。` : "";
-    $("cap-ssc").className = "decision-caption" + (d.eur != null && (d.eur < 1.10 || d.eur > 1.30) ? " is-alert" : "");
-    $("cap-ssc").textContent = d.eur == null ? "" : `EUR ${fmt(d.eur)} · ${d.eur > 1.3 ? "侧重静止起动与最大力量" : d.eur < 1.1 ? "侧重快速及反应力量" : "区间内，维持当前方向"} · 起跳耗时 ${fmt(d.cmj_ttt_ms)} ms。`;
+    $("cap-ssc").className = "decision-caption" + (d.eur != null && (d.eur < eurLoC || d.eur > eurHiC) ? " is-alert" : "");
+    $("cap-ssc").textContent = d.eur == null ? "" : `EUR ${fmt(d.eur)} · ${d.eur > eurHiC ? "偏高（超平衡区，复核静蹲起动）" : d.eur < eurLoC ? "偏低（侧重快速及反应力量）" : "平衡区间内，维持当前方向"} · 起跳耗时 ${fmt(d.cmj_ttt_ms)} ms。`;
 
     // Cap 10: Anterior-Posterior & Bilateral Deficit
     const chainWarn = (d.apr != null && (d.apr > 0.93 || d.apr < 0.74)) || (d.usr != null && d.usr < 0.45);
@@ -887,17 +920,21 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
         <div class="mono" style="font-size:15px;font-weight:700;color:var(--cobalt);white-space:nowrap;">ROI ${r.roi_score}</div>
       </div>`).join("");
 
-    // 11-Metric + Derived White-Box Ledger
+    // 11-Metric + Derived White-Box Ledger (sex-stratified via tier_benchmarks)
     const n = diag.normalized_input;
+    const tbL = Object.fromEntries((diag.standards?.tier_benchmarks || []).map(b => [b.key, b]));
+    const sqRegL = tbL.sq_rel?.regular_bounds?.[0] ?? 1.40;
+    const eurLoL = tbL.eur?.regular_bounds?.[0] ?? 1.05;
+    const eurHiL = tbL.eur?.regular_bounds?.[1] ?? 1.30;
     const tiles = [
-      { k: "1. 深蹲 1RM / SQ_rel", values: [["1RM", n.sq_1rm, " kg"], ["SQ_rel", d.sq_rel, " BW"]], f: "SQ_1RM / BW_kg", warn: d.sq_rel != null && d.sq_rel < 1.6 },
+      { k: "1. 深蹲 1RM / SQ_rel", values: [["1RM", n.sq_1rm, " kg"], ["SQ_rel", d.sq_rel, " BW"]], f: "SQ_1RM / BW_kg", warn: d.sq_rel != null && d.sq_rel < sqRegL },
       { k: "2. 硬拉 1RM / APR", values: [["1RM", n.dl_1rm, " kg"], ["APR", d.apr]], f: ft.apr || "SQ / DL", warn: d.apr != null && (d.apr > 0.93 || d.apr < 0.74) },
       { k: "3. 悬挂高翻 / BCR", values: [["高翻", n.pc_1rm, " kg"], ["BCR", d.bcr]], f: ft.bcr || "PC / SQ", warn: d.bcr != null && d.bcr < 0.60 },
       { k: "4. IMTP 峰值力", values: [[d.imtp_is_proxy ? "IMTP（L2 回归代理）" : "IMTP", d.imtp_rel, " BW"], ["η250", d.eta_250, "%"]], f: ft.imtp_rel || "PF_IMTP / BW_N" },
       { k: "5. CMJ / DSI", values: [["跳高", d.cmj_h_cm, " cm"], ["峰值力", d.cmj_pf_bw, " BW"], ["DSI", d.dsi]], f: ft.dsi || "PF_CMJ / PF_IMTP", warn: d.dsi != null && (d.dsi < 0.60 || d.dsi > 0.80) },
-      { k: "6. SJ / 离心利用 EUR", values: [["跳高", d.sj_h_cm, " cm"], ["EUR", d.eur]], f: ft.eur || "H_CMJ / H_SJ", warn: d.eur != null && (d.eur > 1.30 || d.eur < 1.10) },
+      { k: "6. SJ / 离心利用 EUR", values: [["跳高", d.sj_h_cm, " cm"], ["EUR", d.eur]], f: ft.eur || "H_CMJ / H_SJ", warn: d.eur != null && (d.eur > eurHiL || d.eur < eurLoL) },
       { k: "CMJ-RSImod / TTT", values: [["mRSI", d.rsi_mod, " m/s"], ["TTT", d.cmj_ttt_ms, " ms"]], f: ft.rsi_mod || "H_CMJ / TTT", warn: diag.standards?.group === "WHITE" },
-      { k: "7. 30cm 跌落跳", values: [["RSI", d.dj30_rsi_ft], ["CT", d.dj30_ct_ms, " ms"]], f: ft.dj30_rsi_ft || "FT / CT", warn: d.dj30_ct_ms > 220 },
+      { k: "7. 30cm 跌落跳", values: [["RSI", d.dj30_rsi_ft], ["CT", d.dj30_ct_ms, " ms"]], f: ft.dj30_rsi_ft || "FT / CT", warn: d.dj30_ct_ms > 250 },
       { k: "8. 45cm 高箱 DJ / Γ", values: [["RSI", d.dj45_rsi_ft], ["Γ", d.gamma_dj]], f: ft.gamma_dj || "RSI_45 / RSI_30", warn: d.gamma_dj != null && d.gamma_dj < 0.88 },
       { k: "9. 叉腰单腿跌落跳", values: [["失衡", d.ila_rsi_pct, "%"], ["USR", d.usr]], f: ft.ila_rsi || "|L-R|/max", alert: d.ila_rsi_pct > 15 },
       { k: "10. 十连跳叉腰刚度", values: [["K_rel", d.k_rel, " BW/m"], ["SDI₁₀", d.sdi_10_pct, "%"]], f: ft.sdi_10 || "Morin 弹簧刚度模型", warn: d.sdi_10_pct > 18 },
@@ -1146,7 +1183,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   // =========================================================================
   function bindEvents() {
     $("show-standards").addEventListener("click", () => document.querySelector('[data-tab="norms"]').click());
-    for (const role of ["overview", "visual", "radar", "advisor"]) {
+    for (const role of ["overview", "progress", "visual", "radar", "advisor"]) {
       $("btn-role-" + role).addEventListener("click", () => setRole(role));
     }
     $("btn-role-lab").addEventListener("click", () => setRole("lab"));
@@ -1689,15 +1726,23 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     const wasLab = state.role === "lab";
     state.role = role;
     document.documentElement.dataset.view = role;
-    const names = { overview: "运动员整体分析", visual: "数据可视化", radar: "疲劳与力学风险雷达", advisor: "负荷与短板决策参谋", lab: "专业分析" };
-    document.title = (API.offline ? "离线副本 · " : "力台数据解读工作台 · ") + names[role];
+    const names = { overview: "运动员整体分析", progress: "成长变化", visual: "数据可视化", radar: "疲劳与力学风险雷达", advisor: "负荷与短板决策参谋", lab: "专业分析" };
+    document.title = (API.offline ? "离线副本 · 跃力维度 · " : "跃力维度 · 力台数据工作台 · ") + names[role];
     for (const key of Object.keys(names)) {
       $("btn-role-" + key).setAttribute("aria-selected", String(key === role));
     }
     $("team-workspace").classList.toggle("hidden", role === "lab");
-    for (const key of ["overview", "visual", "radar", "advisor"]) $("view-" + key).hidden = key !== role;
+    for (const key of ["overview", "progress", "visual", "radar", "advisor"]) $("view-" + key).hidden = key !== role;
     $("team-title").textContent = names[role];
-    $("team-subtitle").hidden = role !== "visual";
+    if (role === "progress") {
+      $("team-subtitle").textContent = "追踪多次导入后的各项数据走势，一眼看清进步、稳定与退步项。";
+      $("team-subtitle").hidden = false;
+    } else if (role === "visual") {
+      $("team-subtitle").textContent = "对照本人上次成绩，查看左右出力、力量和起跳表现。";
+      $("team-subtitle").hidden = false;
+    } else {
+      $("team-subtitle").hidden = true;
+    }
     $("view-lab").classList.toggle("hidden", role !== "lab");
     $("chart-tooltip").style.display = "none";
     if (role === "lab") {
@@ -1716,7 +1761,10 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     } else {
       renderCoachSquad();
       renderVisualDetail();
-      requestAnimationFrame(drawCoachCanvases);
+      requestAnimationFrame(() => {
+        if (state.role === "visual") drawCoachCanvases();
+        else if (state.role === "progress") window.ProgressReport?.redraw(state);
+      });
     }
   }
 

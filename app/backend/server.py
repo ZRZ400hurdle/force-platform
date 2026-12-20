@@ -52,6 +52,7 @@ from .partner_csv import decode_partner_csv_bytes, is_partner_waveform_csv, proc
 from .constants import ARCHETYPE_CATALOG, NORM_LIBRARIES, SUBTYPE_CATALOG
 from .database import WorkbenchDB
 from .prescription_engine import generate_prescription_diff
+from .progress_report import build_progress_report, summarize_squad_progress
 from .report_exporter import generate_latex_report, generate_printable_html_report, generate_squad_leaderboard_html
 from .waveform_engine import analyze_cmj_waveform, generate_synthetic_cmj_waveform
 
@@ -118,6 +119,9 @@ class WorkbenchService:
             metrics, _ = derive_metrics(norm, determine_fallback_tier(norm), [])
             out.append({
                 **metrics, "session_id": s["id"], "test_date": s["test_date"], "tier": s["tier"],
+                "channel": s.get("channel", "A"),
+                "sex": norm.get("sex"),
+                "cmja_h_cm": norm.get("cmja_h_cm"),
                 "cmj_protocol": norm["cmj_protocol"], "cmj_height_method": norm["cmj_height_method"],
                 "baseline_session": norm["baseline_session"],
                 "radar_protocol": protocol_key(norm, s["channel"]),
@@ -175,15 +179,19 @@ class WorkbenchService:
             hist_metrics = self._extract_history_metrics(sessions[:-1])
             payload = dict(latest["payload"])
             payload.setdefault("sport_position", ath["sport_position"])
+            if not payload.get("sex") and ath.get("sex"):
+                payload["sex"] = ath["sex"]
             payload["test_date"] = latest["test_date"]
             diag = run_full_diagnosis(payload, history_sessions=hist_metrics, team_healthy_matrix=team_mat)
             d = diag["derived"]
             tags = coach_squad_tags(diag)
             waveform = self.db.get_session_waveform(latest["id"]) if latest["channel"] == "B" else None
             radar = build_radar(diag, payload, hist_metrics, latest["test_date"], latest["channel"], waveform)
+            all_hist_sq = hist_metrics + self._extract_history_metrics([latest])
             roster.append({
                 "risk_radar": {key: radar[key] for key in ("trend", "qc", "rebound", "sides", "safety", "measures", "monitor")},
                 "coach_status": tags["coach_status"], "coach_tags": tags, "skipped_sessions": skipped,
+                "progress_summary": summarize_squad_progress(ath, all_hist_sq),
                 "athlete": ath,
                 "session_id": latest["id"],
                 "test_date": latest["test_date"],
@@ -307,6 +315,8 @@ class WorkbenchService:
 
         payload = dict(latest["payload"])
         payload["sport_position"] = norm_override or payload.get("sport_position") or ath["sport_position"]
+        if not payload.get("sex") and ath.get("sex"):
+            payload["sex"] = ath["sex"]
         payload["test_date"] = latest["test_date"]
 
         diag = run_full_diagnosis(
@@ -362,9 +372,34 @@ class WorkbenchService:
             "trajectory_3": trajectory,
             "diagnosis": diag,
             "coach_brief": coach_brief(diag, prescription, hist_metrics),
+            "progress_report": build_progress_report(ath, all_hist),
             "prescription": prescription,
             "waveforms": waveforms,
         }
+
+    def get_athlete_progress(
+        self,
+        athlete_id: str,
+        session_id: int | str | None = None,
+    ) -> dict[str, Any]:
+        ath = self.db.get_athlete(athlete_id)
+        if not ath:
+            raise KeyError(f"未找到运动员 ID: {athlete_id}")
+        sessions, skipped = self._usable_sessions(athlete_id, with_waveforms=False)
+        if not sessions:
+            raise KeyError(f"运动员 {athlete_id} 尚无测试记录")
+        sel_idx = len(sessions) - 1
+        if session_id not in (None, ""):
+            target_sid = int(session_id)
+            found_idx = next((i for i, s in enumerate(sessions) if s["id"] == target_sid), None)
+            if found_idx is None:
+                raise KeyError(f"未找到场次 ID: {session_id}")
+            sel_idx = found_idx
+        hist = self._extract_history_metrics(sessions[: sel_idx + 1])
+        report = build_progress_report(ath, hist)
+        report["skipped_sessions"] = skipped
+        report["session_id"] = sessions[sel_idx]["id"]
+        return report
 
     def run_stateless_diagnose(self, body: dict[str, Any]) -> dict[str, Any]:
         """Black-Box API stateless endpoint (also drives interactive sandbox sliders)."""
@@ -425,11 +460,13 @@ class WorkbenchService:
         raw_pos = body.get("sport_position") or body.get("sportPosition") or folded.get("sport_position") or folded.get("sportposition") or folded.get("position")
         raw_team = body.get("team") or folded.get("team") or folded.get("team_name") or ""
         raw_jersey = body.get("jersey") or folded.get("jersey") or folded.get("jersey_no") or ""
+        raw_sex = body.get("sex") or body.get("gender") or folded.get("sex") or folded.get("gender") or (athlete or {}).get("sex")
         body = {
             **body,
             "athlete_id": athlete_id,
             "athlete_name": str(raw_name).strip(),
             "sport_position": (str(raw_pos).strip() if raw_pos else "") or (athlete or {}).get("sport_position") or "general",
+            **({"sex": str(raw_sex).strip()} if raw_sex else {}),
         }
         if raw_team:
             body["team"] = str(raw_team).strip()
@@ -579,6 +616,9 @@ class WorkbenchService:
                 continue
 
             try:
+                existing_ath = self.db.get_athlete(aid)
+                if not payload.get("sex") and existing_ath and existing_ath.get("sex"):
+                    payload["sex"] = existing_ath["sex"]
                 norm, norm_log = normalize_vendor_payload(payload)
                 dirty = validate_dirty_data(norm)
                 if not dirty["passed"]:
@@ -1021,7 +1061,8 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
         def _send_bytes(self, data: bytes, content_type: str, status: int = 200, filename: str | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self.send_header("Pragma", "no-cache")
             self.send_header("X-Content-Type-Options", "nosniff")
             if commercial:
                 self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
@@ -1070,9 +1111,10 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                         "status": "ok",
                         "service": "force-plate-biomechanics-workbench",
                         "engine_mode": "deterministic-blackbox-api",
-                    "version": APP_VERSION,
+                        "version": APP_VERSION,
                         "mode": "gateway" if commercial else "research",
-                    "standards_version": standards.VERSION,
+                        "standards_version": standards.VERSION,
+                        "has_progress_report": True,
                     })
 
                 if gateway.get(self, path, commercial):
@@ -1097,6 +1139,7 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                                 {"method": "POST", "path": "/api/v1/ingest/csv", "desc": "通道 A 批量 CSV 导入（逐行清洗、口径换算、脏数据拦截报告）"},
                                 {"method": "POST", "path": "/api/v1/ingest/waveform", "desc": "通道 B 双板 1000Hz Fz(t) 原始波形切分、冲量积分与 RB-YMFDXA/MBDI 多重分形协同解算"},
                                 {"method": "POST", "path": "/api/v1/prescription/decision", "desc": "记录教练对单条 Diff 覆写的采纳/驳回偏好用于规则调优"},
+                                {"method": "GET", "path": "/api/v1/athletes/<id>/progress", "desc": "多场次纵向变化追踪：返回同协议折线序列、个人最佳 PB 与教练进步/退步报表"},
                                 {"method": "GET", "path": "/api/v1/export/latex?athlete_id=ATH_A", "desc": "导出 XeLaTeX 双语临床诊断评估源码 (.tex)"},
                             ],
                         },
@@ -1111,6 +1154,12 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                     norm_ov = qs.get("norm", [None])[0]
                     sid_ov = qs.get("session_id", [None])[0]
                     return self._send_json(service.get_athlete_analysis(athlete_id, norm_override=norm_ov, session_id=sid_ov))
+
+                if path.startswith("/api/v1/athletes/") and path.endswith("/progress"):
+                    parts = path.strip("/").split("/")
+                    athlete_id = unquote(parts[3])
+                    sid_ov = qs.get("session_id", [None])[0]
+                    return self._send_json(service.get_athlete_progress(athlete_id, session_id=sid_ov))
 
                 if path == "/api/v1/audit/overrides":
                     return self._send_json({"items": service.db.list_override_audit(40)})

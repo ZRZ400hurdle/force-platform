@@ -15,7 +15,7 @@
       getAthleteAnalysis: id => byId.has(id) ? reply(byId.get(id)) : Promise.resolve({ ok: false }),
       getOverrideAudit: () => reply({ items: [] }),
     };
-    document.title = "离线副本 · 力台数据解读工作台";
+    document.title = "离线副本 · 跃力维度 · 力台数据工作台";
     document.getElementById("build-label").textContent = "只读";
     document.getElementById("snapshot-info").hidden = false;
     document.getElementById("snapshot-stamp").textContent =
@@ -23,8 +23,8 @@
   }
 
   // Do not copy the athlete dossier or team audit log into a portable report.
-  function identity({ id, name, jersey, team, sport_position }) {
-    return { id, name, jersey, team, sport_position };
+  function identity({ id, name, jersey, team, sport_position, sex }) {
+    return { id, name, jersey, team, sport_position, sex };
   }
 
   async function collect(api, selectedId, progress, selectedSession) {
@@ -47,7 +47,7 @@
       if (record.athlete.id !== row.athlete.id || record.session_id !== (selected ?? row.session_id)) {
         throw new Error("导出期间测试记录有变化，请刷新后重试。");
       }
-      const { session_id, test_date, trajectory_3, diagnosis, prescription, waveforms, coach_brief, risk_radar, rtp_history } = record;
+      const { session_id, test_date, trajectory_3, diagnosis, prescription, waveforms, coach_brief, risk_radar, rtp_history, progress_report } = record;
       if (single && record.session_id !== row.session_id) {
         historical = true;
         // Do not include a future session's scores or team classification in a historical copy.
@@ -58,7 +58,7 @@
         diagnosis.overview.overrides = window.AthleteOverview.snapshot(diagnosis.overview);
       }
       records.push({ athlete: row.athlete, session_id, test_date, trajectory_3, diagnosis,
-                     prescription, waveforms, coach_brief, risk_radar, rtp_history });
+                     prescription, waveforms, coach_brief, risk_radar, rtp_history, progress_report });
     }
     return {
       created: new Date().toISOString(), records,
@@ -75,8 +75,8 @@
     const [html, base, coach] = await Promise.all([
       readAsset("index.html"), readAsset("styles.css"), readAsset("coach.css"),
     ]);
-    const [overview, guidance, charts, controller, coachTools, icon, snapshot] = await Promise.all([
-      readAsset("js/athlete-overview.js"), readAsset("js/coach-guidance.js"), readAsset("js/charts.js"), readAsset("js/app.js"), readAsset("js/coach-tools.js"), readAsset("coach.ico"),
+    const [overview, progressJs, guidance, charts, controller, coachTools, icon, snapshot] = await Promise.all([
+      readAsset("js/athlete-overview.js"), readAsset("js/progress-report.js"), readAsset("js/coach-guidance.js"), readAsset("js/charts.js"), readAsset("js/app.js"), readAsset("js/coach-tools.js"), readAsset("coach.ico"),
       collect(api, selectedId, progress, selectedSession),
     ]);
     const json = JSON.stringify(snapshot).replaceAll("<", "\\u003c");
@@ -84,7 +84,7 @@
       `<script id="snapshot-data" type="application/json">${json}</script>`,
       `<script>(${openSnapshot.toString()})();</script>`,
       `<script>${charts}</script>`,
-      `<script>${guidance}\n${coachTools}\n${overview}</script>`,
+      `<script>${guidance}\n${coachTools}\n${overview}\n${progressJs}</script>`,
       `<script>${controller}</script>`,
     ].join("\n");
     const policy = "default-src 'none'; connect-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";

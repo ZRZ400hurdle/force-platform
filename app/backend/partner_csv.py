@@ -821,7 +821,7 @@ def parse_partner_csv(
                     or "general"
                 ),
                 "team": overrides.get("team") or row_meta.get("team") or file_meta.get("team") or "",
-                "sex": overrides.get("sex") or row_meta.get("sex") or file_meta.get("sex") or "male",
+                "sex": overrides.get("sex") or row_meta.get("sex") or file_meta.get("sex") or None,
                 "t_left": [],
                 "fz_left": [],
                 "t_right": [],
@@ -2488,7 +2488,7 @@ def _aggregate_athlete_day(
         "test_date": test_date,
         "sport_position": first.get("sport_position") or "general",
         "team": first.get("team") or "",
-        "sex": first.get("sex") or "male",
+        **({"sex": first["sex"]} if first.get("sex") else {}),
         "bw_kg": round(eff_bw_kg, 2) if eff_bw_kg is not None else None,
         "cmj_protocol": cmj_protocol,
         "cmj_height_method": "impulse" if primary_cmj is not None else "unspecified",

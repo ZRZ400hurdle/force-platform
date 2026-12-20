@@ -1,5 +1,7 @@
 """Server-only joint interpretation. Scores are ordinal categories, never injury probabilities."""
+from .constants import G_ACCEL
 from .metrics import SLOTS, Trial, diff
+from .standards import get_tier_pair, get_tier_spec, normalize_sex
 
 SLOT_NAMES = dict(zip(SLOTS, ("双腿反向跳","左腿反向跳","右腿反向跳","静蹲跳","跳深","连续十跳","等长中段拉","落地稳定")))
 DIMENSIONS = ("下肢绝对力量","快速借力与速度","踝刚性与回弹","左右均衡与落地缓冲")
@@ -15,7 +17,8 @@ METRICS = {"heightCm":("跳高","cm"),"flightMs":("腾空时间","ms"),"peakBW":
            "count":("有效反弹","次"),"rsiDecayPct":("后程反弹衰减","%"),"impulseHeightCm":("冲量推算跳高","cm"),"at250Pct":("前 250 毫秒力量兑现","%"),"peakN":("峰值力","N")}
 
 
-def report(trials):
+def report(trials, sex="male"):
+    sex = normalize_sex(sex)
     data = {t.slot:t.metrics for t in trials}
     cmj, sj, pull, land = (data.get(k,{}) for k in ("DL-CMJ","SJ","IMTP","LANDING"))
     singles = {side:data["SL-CMJ-"+side]["heightCm"] for side in ("L","R") if "SL-CMJ-"+side in data}
@@ -39,7 +42,7 @@ def report(trials):
         if value is None:
             return
         gap = round(abs(value),6)
-        level = "red" if gap>15 else "yellow" if gap>=10 else "green"
+        level = "red" if gap > 15 else "yellow" if gap > 10 else "green"
         grade(3, {"red":0,"yellow":1,"green":2}[level])
         lower, higher = ("右","左") if value>0 else ("左","右")
         row(slot,SIDES[key]+"左右差",gap,"%")
@@ -67,12 +70,25 @@ def report(trials):
     if len(singles)==2:
         symmetry("SL-CMJ","singleAsymPct", diff(singles["L"],singles["R"]))
 
+    eur_reg_lo, eur_reg_hi = get_tier_spec("eur")["regular"]
+    eur_eli_lo, eur_eli_hi = get_tier_spec("eur")["elite"]
+    sl_reg, sl_eli = get_tier_pair("sl_dl_ratio", sex)
+    mrsi_reg, mrsi_eli = get_tier_pair("rsi_mod", sex)
+    dj_reg, dj_eli = get_tier_pair("dj30_rsi_ft", sex)
+    ct_reg, _ = get_tier_pair("dj30_ct_ms", sex)
+    imtp_reg, imtp_eli = get_tier_pair("imtp_rel_measured", sex)
+    rfdi_reg, rfdi_eli = get_tier_pair("rfdi_pct", sex)
+    dsi_lo, dsi_hi = get_tier_spec("dsi_measured")["regular"]
+    tts_reg, _ = get_tier_pair("tts_30_ms", sex)
+    tts_danger = get_tier_spec("tts_30_ms")["danger"]
+
     if eur is not None:
         row("联合","离心利用率 EUR",eur)
-        grade(1,0 if eur<1.08 else 2 if eur>1.18 else 1)
+        eur_grade = 2 if (eur_eli_lo <= eur <= eur_eli_hi) else 1 if (eur_reg_lo <= eur <= eur_reg_hi) else 0
+        grade(1, eur_grade)
         if not ratios:
-            finding(40,"EUR","下蹲回弹借力好，静止起跳相对弱" if eur>1.18 else
-                    "下蹲没有充分转化为跳高" if eur<1.08 else "静止起跳与下蹲借力差距不大",
+            finding(40,"EUR","借力比偏高，静蹲起跳相对偏弱" if eur > eur_reg_hi else
+                    "下蹲没有充分转化为跳高" if eur < eur_reg_lo else "静止起跳与下蹲借力在平衡区间内",
                     [f"反向跳 {cmj['heightCm']:.1f} 厘米", f"静蹲跳 {sj['heightCm']:.1f} 厘米", f"借力比 {eur:.2f}"],
                     "补测左右单腿跳，区分单侧支撑和快速发力短板。")
     for side,ratio in ratios.items():
@@ -81,18 +97,18 @@ def report(trials):
         side = min(ratios,key=ratios.get)
         name = "左腿" if side=="L" else "右腿"
         ratio = ratios[side]
-        low = ratio<.50
-        grade(0,0 if low else 1 if ratio<=.62 else 2)
+        low = ratio < sl_reg
+        grade(0, 0 if low else 2 if ratio >= sl_eli else 1)
         chain = [f"{name}是双腿的 {ratio:.0%}"+(" · 偏低" if low else " · 够用")]
         if eur is not None:
-            chain.append(f"借力比 {eur:.2f}"+(" · 偏高" if eur>1.18 else " · 偏低" if eur<1.08 else ""))
-        if low and eur is not None and eur>1.18:
+            chain.append(f"借力比 {eur:.2f}"+(" · 偏高" if eur > eur_reg_hi else " · 偏低" if eur < eur_reg_lo else ""))
+        if low and eur is not None and eur > 1.18:
             finding(80,"A_STRENGTH","回弹借力好，短板在单侧绝对力量",chain,
                     f"不必再盲目加练快速弹跳。增加下肢绝对力量训练的比例，尤其是{name}单侧负重支撑。")
-        elif low and eur is not None and eur<1.08:
+        elif low and eur is not None and eur < eur_reg_lo:
             finding(80,"A_BOTH","单腿支撑和快速借力都偏弱",chain,
                     "先增加单腿基础力量和下蹲制动控制，再逐渐加入快速回弹练习。")
-        elif not low and eur is not None and eur<1.08:
+        elif not low and eur is not None and eur < eur_reg_lo:
             finding(80,"A_SPEED","单腿支撑够用，下蹲后不会快速借力",chain,
                     "适当减少慢速深蹲的比重，增加快速伸缩跳和速度力量练习。")
         else:
@@ -106,7 +122,7 @@ def report(trials):
             continue
         is_cmj = slot=="DL-CMJ"
         gct, stiffness = m.get("gctMs"), m.get("stiffnessNm")
-        weak = m["rsiMod"]<.52 if is_cmj else m["rsi"]<1.5
+        weak = m["rsiMod"] < mrsi_reg if is_cmj else m["rsi"] < dj_reg
         low_k = stiffness is not None and stiffness < (6094 if is_cmj else 25000)
         if is_cmj:
             chain = [f"跳高 {m['heightCm']:.1f} 厘米", f"起跳用时 {m['takeoffMs']:.0f} 毫秒"]
@@ -114,7 +130,7 @@ def report(trials):
                 chain.append("下肢刚度偏低")
         else:
             chain = [f"反弹指数 {m['rsi']:.2f}",f"触地 {gct:.0f} 毫秒"]
-        if weak and ((gct is not None and gct>250) or low_k):
+        if weak and ((gct is not None and gct > ct_reg) or low_k):
             grade(2,0)
             finding(74,"B_STIFF","回弹偏慢，优先复核踝刚性" if is_cmj else "触地卸力、回弹慢，踝刚性可能不足",
                     chain,"适当上调踝刚性和短触地快速反弹练习的比例，先保证落地可控。")
@@ -125,7 +141,7 @@ def report(trials):
                     "保持短触地节奏，增加下肢向心爆发蹬伸练习的比例。")
         elif is_cmj:
             if eur is None:
-                grade(1,0 if weak else 2 if m["rsiMod"]>=.69 else 1)
+                grade(1, 0 if weak else 2 if m["rsiMod"] >= mrsi_eli else 1)
             slow_squat = m["takeoffMs"] > 820
             fast_snap = m["takeoffMs"] <= 720 and not weak
             cmj_head = (
@@ -144,31 +160,31 @@ def report(trials):
                         chain + [f"后程衰减 {decay:.0f}%"],
                         "将连续弹跳拆成每组 4–6 次的短簇组练习，触地变慢前即停组休息，提升连续回弹耐力。")
             else:
-                grade(2,1 if weak or gct>250 else 2)
+                grade(2, 1 if weak or gct > ct_reg else 2)
                 finding(38,"REBOUND","反弹偏弱，需对照跳高和触地节奏" if weak else "反弹表现尚可，继续保持落地控制",
                         chain,"先稳定每次落地和反弹的节奏，再比较相同条件的测试。")
 
     if pull:
         peak, early = pull["peakBW"], pull["at250Pct"]
-        grade(0,2 if peak>=4.5 else 0)
+        grade(0, 2 if peak >= imtp_eli else 1 if peak >= imtp_reg else 0)
         row("联合","动态力量指数 DSI",dsi)
         chain = [f"峰值拉力是体重的 {peak:.2f} 倍"]
         if dsi is not None:
             chain.append(f"动态力量比 {dsi:.2f}")
         if early is not None:
             chain.append(f"前 250 毫秒用出 {early:.0f}%")
-        if peak>=4.5 and ((dsi is not None and dsi<.60) or (early is not None and early<80)):
+        if peak >= imtp_reg and ((dsi is not None and dsi < dsi_lo) or (early is not None and early < rfdi_eli)):
             grade(1,0)
             finding(78,"C_SPEED","有劲使不出，起动和速度转化偏慢",chain,
                     "暂缓追大重量，上调轻中负荷快速发力和速度力量训练的比例。")
-        elif peak<4.5 and dsi is not None and dsi>.80:
+        elif peak < imtp_reg and dsi is not None and dsi > dsi_hi:
             finding(78,"C_MAX","爆发已经接近上限，缺最大绝对力量",chain,
                     "增加下肢最大力量训练的比例，把力量上限拉高。")
         else:
-            finding(41,"PULL","最大拉力偏低，先补基础力量" if peak<4.5 else "最大拉力够用，继续观察起动表现",
-                    chain,"适当增加基础力量训练。" if peak<4.5 else "保持力量训练，配合双腿反向跳复核转化表现。")
+            finding(41,"PULL","最大拉力偏低，先补基础力量" if peak < imtp_reg else "最大拉力够用，继续观察起动表现",
+                    chain,"适当增加基础力量训练。" if peak < imtp_reg else "保持力量训练，配合双腿反向跳复核转化表现。")
 
-    prolonged = land.get("ttsMs") is not None and land["ttsMs"]>1300 and land.get("dropCm")==30
+    prolonged = land.get("ttsMs") is not None and land["ttsMs"] > tts_danger and land.get("dropCm")==30
     slow = cmj and cmj["brakeRfd"]<80
     if cmj and cmj["peakBW"]>=2.5 and (slow or prolonged):
         grade(3,0)
@@ -180,8 +196,8 @@ def report(trials):
     if land:
         tts = land.get("ttsMs")
         if tts is not None and land["dropCm"]==30:
-            grade(3,0 if prolonged else 1 if tts>1100 else 2)
-            if tts>1100 and not any(r["slot"]=="LANDING" for r in risks):
+            grade(3, 0 if prolonged else 1 if tts > tts_reg else 2)
+            if tts > tts_reg and not any(r["slot"]=="LANDING" for r in risks):
                 risks.append(dict(level="red" if prolonged else "yellow",slot="LANDING",
                                   label=f"落地后用时 {tts:.0f} 毫秒才站稳，复核减速控制。"))
         if tts is None:
@@ -245,13 +261,13 @@ def diagnose(body):
     if ref_kg is None:
         ref_bw = next((t.bw for t in trials if t.slot in ("DL-CMJ", "SJ") and t.bw is not None), None)
         if ref_bw is not None:
-            ref_kg = round(ref_bw / 9.80665, 3)
+            ref_kg = round(ref_bw / G_ACCEL, 3)
     if ref_kg is not None and len(trials) > 1:
         rebuilt = []
         for r, t in zip(records, trials):
             has_explicit_mass = any(r.get(k) not in (None, "") for k in ("massKg", "bw_kg", "mass_kg"))
             needs_mass = (not has_explicit_mass) and (
-                t.bw is None or (t.slot == "IMTP" and t.bw > ref_kg * 9.80665 * 1.06)
+                t.bw is None or (t.slot == "IMTP" and t.bw > ref_kg * G_ACCEL * 1.06)
             )
             if needs_mass:
                 t_new = Trial({**r, "massKg": ref_kg})
@@ -260,4 +276,5 @@ def diagnose(body):
             else:
                 rebuilt.append(t)
         trials = rebuilt
-    return report([t.measure() for t in trials])
+    sex = normalize_sex(body.get("sex") or body.get("gender") or "male")
+    return report([t.measure() for t in trials], sex=sex)

@@ -15,20 +15,20 @@ window.WorkbenchCharts = (function () {
     const isDark = document.documentElement.getAttribute("data-theme") === "dark";
     return {
       isDark,
-      bg: get("--bg-panel", "#ffffff"),
-      subtle: get("--bg-subtle", "#f8fafc"),
-      ink: get("--ink-primary", "#0f172a"),
-      ink2: get("--ink-secondary", "#334155"),
-      muted: get("--ink-muted", "#64748b"),
-      grid: isDark ? "rgba(148,163,184,0.14)" : "rgba(15,23,42,0.08)",
-      axis: isDark ? "rgba(148,163,184,0.38)" : "rgba(15,23,42,0.28)",
-      cobalt: get("--cobalt", "#1d4ed8"),
-      teal: get("--teal", "#0f766e"),
-      amber: get("--amber", "#b45309"),
-      crimson: get("--crimson", "#b91c1c"),
-      slate: get("--slate-trace", "#64748b"),
-      sky: isDark ? "#38bdf8" : "#0284c7",
-      violet: isDark ? "#a78bfa" : "#6d28d9",
+      bg: get("--bg-panel", isDark ? "#161c24" : "#ffffff"),
+      subtle: get("--bg-subtle", isDark ? "#1d2530" : "#f4f6f9"),
+      ink: get("--ink-primary", isDark ? "#f1f5f9" : "#111827"),
+      ink2: get("--ink-secondary", isDark ? "#cbd5e1" : "#475569"),
+      muted: get("--ink-muted", isDark ? "#94a3b8" : "#64748b"),
+      grid: isDark ? "rgba(241,245,249,0.10)" : "rgba(17,24,39,0.08)",
+      axis: isDark ? "rgba(241,245,249,0.34)" : "rgba(17,24,39,0.28)",
+      cobalt: get("--cobalt", isDark ? "#5ca0f2" : "#1d63c6"),
+      teal: get("--teal", isDark ? "#34c49c" : "#0d8a6a"),
+      amber: get("--amber", isDark ? "#f09446" : "#d96b16"),
+      crimson: get("--crimson", isDark ? "#f06a76" : "#c82333"),
+      slate: get("--slate-trace", isDark ? "#94a3b8" : "#64748b"),
+      sky: isDark ? "#67b3f5" : "#2563eb",
+      violet: get("--violet", isDark ? "#a982e3" : "#7b4bb8"),
       sans: get("--font-sans", "sans-serif"),
       mono: get("--font-mono", "monospace"),
     };
@@ -187,7 +187,10 @@ window.WorkbenchCharts = (function () {
     ctx.save();
     ctx.beginPath(); ctx.rect(pad.l, pad.t, pw, ph); ctx.clip();
 
-    const x45 = sx(4.5), x60 = sx(6.0);
+    const imtpSpec = (diagnosis.standards?.tier_benchmarks || []).find(b => b.key === "imtp_rel_measured");
+    const imtpEliLo = imtpSpec?.elite_bounds?.[0] ?? 4.6;
+    const imtpEliHi = imtpSpec?.elite_bounds?.[1] ?? 6.0;
+    const x45 = sx(imtpEliLo), x60 = sx(imtpEliHi);
     ctx.fillStyle = alpha(t.teal, 0.08);
     ctx.fillRect(x45, pad.t, x60 - x45, ph);
     ctx.strokeStyle = alpha(t.teal, 0.45);
@@ -985,12 +988,20 @@ window.WorkbenchCharts = (function () {
       ctx.beginPath(); ctx.moveTo(pad.l, sy(v)); ctx.lineTo(pad.l + pw, sy(v)); ctx.stroke();
     });
 
-    // Golden Slow-SSC Corridor (EUR 1.10-1.30, TTT <= 700ms)
-    ctx.fillStyle = alpha(t.teal, 0.10);
-    ctx.fillRect(pad.l, sy(1.30), sx(700) - pad.l, sy(1.10) - sy(1.30));
+    const eurSpec = (diagnosis.standards?.tier_benchmarks || []).find(b => b.key === "eur");
+    const eurRegLo = eurSpec?.regular_bounds?.[0] ?? 1.05;
+    const eurRegHi = eurSpec?.regular_bounds?.[1] ?? 1.30;
+    const eurEliLo = eurSpec?.elite_bounds?.[0] ?? 1.10;
+    const eurEliHi = eurSpec?.elite_bounds?.[1] ?? 1.25;
+
+    // Unified VALD EUR Balanced Corridor (Regular 1.05-1.30, Ideal 1.10-1.25, TTT <= 700ms)
+    ctx.fillStyle = alpha(t.teal, 0.06);
+    ctx.fillRect(pad.l, sy(eurRegHi), sx(700) - pad.l, sy(eurRegLo) - sy(eurRegHi));
+    ctx.fillStyle = alpha(t.teal, 0.12);
+    ctx.fillRect(pad.l, sy(eurEliHi), sx(700) - pad.l, sy(eurEliLo) - sy(eurEliHi));
     // Dead-stop concentric deficit zone (EUR > 1.30)
     ctx.fillStyle = alpha(t.crimson, 0.08);
-    ctx.fillRect(pad.l, pad.t, pw, sy(1.30) - pad.t);
+    ctx.fillRect(pad.l, pad.t, pw, sy(eurRegHi) - pad.t);
     // Slow-frog sluggish zone (TTT > 700ms)
     ctx.fillStyle = alpha(t.amber, 0.08);
     ctx.fillRect(sx(700), pad.t, pad.l + pw - sx(700), ph);
@@ -998,18 +1009,18 @@ window.WorkbenchCharts = (function () {
     ctx.strokeStyle = t.amber; ctx.setLineDash([4, 3]);
     ctx.beginPath(); ctx.moveTo(sx(700), pad.t); ctx.lineTo(sx(700), pad.t + ph); ctx.stroke();
     ctx.strokeStyle = t.crimson;
-    ctx.beginPath(); ctx.moveTo(pad.l, sy(1.30)); ctx.lineTo(pad.l + pw, sy(1.30)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(pad.l, sy(eurRegHi)); ctx.lineTo(pad.l + pw, sy(eurRegHi)); ctx.stroke();
     ctx.setLineDash([]);
 
     ctx.font = `600 10px ${t.sans}`;
     ctx.fillStyle = t.crimson; ctx.textAlign = "left";
-    ctx.fillText("EUR > 1.30 · 复核静止起动", pad.l + 8, pad.t + 14);
+    ctx.fillText(`EUR > ${eurRegHi} · 偏高（复核静蹲起动）`, pad.l + 8, pad.t + 14);
     ctx.fillStyle = t.teal;
-    ctx.fillText("EUR 参考区间 1.10–1.30", pad.l + 8, sy(1.16));
+    ctx.fillText(`理想平衡 ${eurEliLo}–${eurEliHi}（合理 ${eurRegLo}–${eurRegHi}）`, pad.l + 8, sy(0.5 * (eurEliLo + eurEliHi)));
     ctx.fillStyle = t.amber; ctx.textAlign = "right";
     ctx.fillText("TTT > 700ms · 复核下蹲深度", pad.l + pw - 6, pad.t + ph - 8);
     ctx.fillStyle = t.sky; ctx.textAlign = "left";
-    ctx.fillText("EUR < 1.10 · 复核反应力量", pad.l + 8, pad.t + ph - 8);
+    ctx.fillText(`EUR < ${eurRegLo} · 偏低（复核反应力量）`, pad.l + 8, pad.t + ph - 8);
 
     // Squad points
     (squadPoints || []).forEach((pt) => {
@@ -1256,10 +1267,12 @@ window.WorkbenchCharts = (function () {
     ctx.fillStyle = t.ink; ctx.font = `700 11px ${t.sans}`; ctx.textAlign = "left";
     ctx.fillText("体重-力量汇率曲线（固定绝对力下体重 ±3kg 对相对产力的影响）", padT.l, 14);
 
-    // 4.5 BW line if in range
-    if (4.5 >= iMin && 4.5 <= iMax) {
+    // Unified sex-specific IMTP Elite line if in range (Male 4.6 BW / Female 3.9 BW)
+    const imtpSpecS = (diagnosis.standards?.tier_benchmarks || []).find(b => b.key === "imtp_rel_measured");
+    const imtpEli = imtpSpecS?.elite_bounds?.[0] ?? 4.6;
+    if (imtpEli >= iMin && imtpEli <= iMax) {
       ctx.strokeStyle = alpha(t.teal, 0.7); ctx.setLineDash([4, 3]);
-      ctx.beginPath(); ctx.moveTo(padT.l, syI(4.5)); ctx.lineTo(padT.l + pw, syI(4.5)); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(padT.l, syI(imtpEli)); ctx.lineTo(padT.l + pw, syI(imtpEli)); ctx.stroke();
       ctx.setLineDash([]);
     }
 
@@ -2067,7 +2080,9 @@ window.WorkbenchCharts = (function () {
 
       ctx.fillStyle = alpha(t.slate, 0.55);
       ctx.fillRect(barStart, boxY + 11, sjW, 13);
-      const goodGain = jc.gain_pct >= (tierMode === "elite" ? 10 : 8) && jc.gain_pct <= 28;
+      const goodGain = tierMode === "elite"
+        ? (jc.gain_pct >= 10 && jc.gain_pct <= 25)
+        : (jc.gain_pct >= 5 && jc.gain_pct <= 30);
       const gainColor = goodGain ? t.teal : t.amber;
       ctx.fillStyle = alpha(gainColor, 0.85);
       ctx.fillRect(barStart, boxY + 33, cmjW, 13);
@@ -2168,8 +2183,8 @@ window.WorkbenchCharts = (function () {
     const drawings = [];
     const scratch = sheet.getContext("2d");
     let y = 28;
-    const ink = "#11263c", gray = "#415469";
-    const accent = "#125b90";
+    const ink = "#111827", gray = "#475569";
+    const accent = "#1d63c6";
     function paragraph(text, size = 15, color = ink, bold = false) {
       if (!text) return;
       const font = (bold ? "700 " : "400 ") + size + 'px "Microsoft YaHei", sans-serif';
@@ -2188,7 +2203,7 @@ window.WorkbenchCharts = (function () {
       y += 6;
     }
     paragraph([record.athlete.name, record.test_date, bundle.tier_label, "测试 #" + record.session_id].join("    ·    "), 16, gray, true);
-    paragraph("数据可视化", 24, "#125b90", true);
+    paragraph("数据可视化", 24, "#234e70", true);
     const cmp = record.coach_brief.comparison;
     if (cmp?.pairs.length) paragraph("对比 " + cmp.date + "    " + cmp.pairs.map(p =>
       p.label + " " + p.before + " → " + p.now + "（" + p.change + "）").join("    "), 14, gray);
@@ -2205,15 +2220,17 @@ window.WorkbenchCharts = (function () {
       drawings.push({canvas, y});
       y += canvas.height / 2 + 6;
     }
-    paragraph("力台数据解读工作台", 12, gray);
+    paragraph("跃力维度 · 力台数据工作台", 12, gray);
     sheet.width = width * 2;
     sheet.height = Math.ceil(y + 20) * 2;
     const ctx = sheet.getContext("2d");
     ctx.scale(2, 2);
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, width, sheet.height / 2);
-    ctx.fillStyle = accent;
-    ctx.fillRect(0, 0, width, 6);
+    ctx.fillStyle = "#1e293b";
+    ctx.fillRect(0, 0, width, 4);
+    ctx.fillStyle = "#e67617";
+    ctx.fillRect(0, 0, 120, 4);
     ctx.textBaseline = "top";
     for (const item of drawings) {
       if (item.canvas) ctx.drawImage(item.canvas, 28, item.y, width - 56, item.canvas.height / 2);

@@ -712,8 +712,8 @@ def guide(diag, mods, ranked, choices, tier_mode="regular"):
             if diag["gates"]["safety_mahalanobis"]["veto"] and (d.get("tts_30_ms") or 0) > 1300:
                 red_retest = f"先复核落地站稳用时。记录能否从本次 {d['tts_30_ms']:g} 毫秒回到 1300 毫秒以内，保持箱高和落地要求一致。"
             extra_red = []
-            if d.get("cmj_asym_ecc") is not None and abs(d["cmj_asym_ecc"]) >= 18:
-                extra_red.append(f"同步核对下蹲刹住左右出力差能否从本次 {abs(d['cmj_asym_ecc']):g}% 回到 18% 以内。")
+            if d.get("cmj_asym_ecc") is not None and abs(d["cmj_asym_ecc"]) > 15:
+                extra_red.append(f"同步核对下蹲刹住左右出力差能否从本次 {abs(d['cmj_asym_ecc']):g}% 回到 15% 以内。")
             retest = _dedupe([red_retest] + extra_red + ["若本次有疼痛或不适，请先交由专业人员评估。"])
         elif caution:
             action = "今天先复测，暂缓加量。复核通过后，" + action

@@ -50,7 +50,7 @@ class TestAthleteOverview(unittest.TestCase):
         self.assertEqual([m[k]["value"] for k in ("pull", "push", "height", "single")], [80, 90, 95, 47.5])
         self.assertEqual(m["tts"]["value"], 1120)
         self.assertEqual(m["hip"]["value"], .625)
-        self.assertEqual(m["hip"]["limits"], [.55, .75])
+        self.assertEqual(m["hip"]["limits"], [.55, .625])
         self.assertFalse(m["hip"]["provisional"])
         self.assertAlmostEqual(m["eur"]["value"], 40 / 36, places=4)
         self.assertIn("左侧较低", m["pull"]["basis"])

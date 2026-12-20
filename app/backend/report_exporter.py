@@ -154,7 +154,7 @@ def generate_latex_report(
 \\definecolor{{tealok}}{{HTML}}{{0F766E}}
 
 \\title{{\\textbf{{力台神经肌肉生物力学诊断与确定性处方报告}} \\\\ \\large Force Plate Neuromuscular Diagnostics \\& Deterministic Prescription Report}}
-\\author{{力台数据解读工作台 · 确定性算法内核}}
+\\author{{跃力维度 · 力台数据工作台}}
 \\date{{{now_str}}}
 
 \\begin{{document}}
@@ -287,9 +287,11 @@ def generate_printable_html_report(
   th {{ background:#f1f5f9; font-weight:600; }}
   code {{ font-family:Consolas,monospace; font-size:11.5px; }}
     tr, .coach {{ break-inside: avoid; }}
-    .coach {{ border-left:4px solid #0f766e; background:#f0fdfa; padding:10px 14px; }}
+    .coach {{ border-top:2px solid #0d8a6a; background:#f4f6f9; padding:10px 14px; border-radius:4px; }}
     .coach p {{ margin:4px 0; }}
     .coach p:first-child {{ font-size:17px; font-weight:700; }}
+    .yl-header {{ display:flex; align-items:center; justify-content:space-between; border-bottom:2px solid #1e293b; padding-bottom:10px; margin-bottom:14px; }}
+    .yl-brand {{ display:flex; align-items:center; gap:9px; font-weight:800; font-size:16px; color:#111827; }}
     body {{ overflow-wrap:anywhere; }}
   .no-print {{ margin-bottom:14px; }}
   @media print {{ .no-print {{ display:none; }} body {{ margin:0; }} }}
@@ -297,7 +299,16 @@ def generate_printable_html_report(
 </head>
 <body>
 <div class="no-print"><button onclick="window.print()" style="padding:6px 14px;cursor:pointer;">打印 / 另存为 PDF (Print to PDF)</button></div>
-<h1>力台神经肌肉生物力学诊断与确定性处方报告 <span style="font-size:12px;font-weight:400;color:#475569;">Force Plate Clinical Diagnostic Report</span></h1>
+<div class="yl-header">
+  <div class="yl-brand">
+    <svg width="32" height="22" viewBox="0 0 40 28" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="5.5,2 11.4,2 14.8,11.4 23.5,2 29.8,2 17.2,15.6 13.2,26 7.6,26 11.6,15.6" fill="#181b22"/><polygon points="21.4,13.4 27.8,8.6 23.4,20.8 35.8,20.8 33.9,26 16.8,26" fill="#e67617"/></svg>
+    <span>跃力维度</span>
+    <span style="color:#cbd5e1;font-weight:400;">|</span>
+    <span style="font-weight:600;color:#475569;font-size:13.5px;">测力台测试报告</span>
+  </div>
+  <div style="font-family:monospace;font-size:12px;color:#64748b;">{esc(diagnosis['normalized_input']['test_date'])}</div>
+</div>
+<h1>力台神经肌肉生物力学诊断与训练建议报告 <span style="font-size:12px;font-weight:400;color:#64748b;">Force Plate Clinical Diagnostic Report</span></h1>
 <div class="meta">
   <div><b>运动员:</b> {esc(athlete['name'])} {esc(athlete.get('jersey',''))}</div>
   <div><b>测试日期</b> {esc(diagnosis['normalized_input']['test_date'])}</div>

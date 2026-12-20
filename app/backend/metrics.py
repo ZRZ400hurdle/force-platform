@@ -398,7 +398,8 @@ class Trial:
         if self.l is None or self.slot.startswith("SL-") or b-a < 2:
             return
         def impulse(side):
-            baseline = np.median(side[self.q_start:self.q_end]) if net else 0
+            # Equal BW/2 baseline preserves VALD Net Braking Impulse without static weight-shift distortion
+            baseline = 0.5 * (self.bw or self.rest) if net else 0.0
             return float(trapezoid(side[a:b+1]-baseline, dx=1/self.fs))
         self.metrics[key] = diff(impulse(self.l),impulse(self.r))
         if self.metrics[key] is None:

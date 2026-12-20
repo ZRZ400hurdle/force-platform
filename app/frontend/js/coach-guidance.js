@@ -175,10 +175,9 @@
       if (key === "eur" && value > hi) track = "start";
       if (key === "dsi_measured" && value > hi) track = "strength";
     }
-    // The existing safety floor can be more conservative than a performance grade.
-    if (key === "tts_30_ms" && value > 1100 || key === "cmj_asym_ecc_abs" && value >= 10) watch = true;
-    const grade = regular == null ? "" : elite ? "已达精英组" : regular ? "已达普通组 · 未达精英组" :
-      bounds[0] === "window" && value > bounds[1][1] ? "高于普通组区间" : "未达普通组";
+    // Unified VALD/Guanneng watch boundaries match regular bounds directly (TTS >1200ms, Asym >10%).
+    const grade = regular == null ? "" : elite ? (bounds[0] === "window" ? "理想平衡区" : "已达精英组") : regular ? (bounds[0] === "window" ? "合理平衡区" : "已达普通组 · 未达精英组") :
+      bounds[0] === "window" && value > bounds[1][1] ? "偏高（超出平衡区）" : "未达普通组";
     const gap = (tier === "elite" ? elite : regular) === false || watch;
     const caution = (regular === false || watch) && checks({...row, track}).length > 0;
     const domain = tracks[track].domain;
@@ -199,7 +198,7 @@
     }
     const safetyOrder = r => (r.key === "tts_30_ms" && r.value > 1300 || r.key === "cmj_asym_ecc_abs" && r.value > 15 ||
       r.key === "tts_asym_abs" && r.value > 20 || ["ila_h_pct", "ila_rsi_pct"].includes(r.key) && r.value > 15 ||
-      r.key === "usr" && r.value < .42) ? 0 : 1;
+      r.key === "usr" && r.value < .40) ? 0 : 1;
     rows.sort((a, b) => a.priority - b.priority || safetyOrder(a) - safetyOrder(b) || order.indexOf(a.track) - order.indexOf(b.track));
     const cards = ["asymmetry", "strength", "elasticity"].flatMap(domain => {
       const group = rows.filter(r => r.domain === domain);

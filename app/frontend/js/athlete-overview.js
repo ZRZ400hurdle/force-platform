@@ -104,18 +104,42 @@
       }
       // 60% = primary target, 80% = advanced. Clamp only the plotted radius.
       grade = performance >= elite - 1e-9 ? "elite" : performance >= ordinary - 1e-9 ? "regular" : "below";
-      if (grade === "below") radius = .60 * performance / ordinary;
-      else if (grade === "regular") radius = .60 + .20 * (performance - ordinary) / (elite - ordinary);
-      else radius = .80 + .20 * (performance - elite) / (raw.key === "eur" ?
-        (top[1] - top[0]) / 2 : raw.unit === "%" && raw.key !== "single" ? Math.max(.01,100 - elite) : elite * .25);
+      if (grade === "below") {
+        if (raw.key === "eur") {
+          // Match the inside-band EUR slope (0.05 EUR = 0.20 radius) so out-of-window
+          // readings like 1.32 clearly pull inward instead of overlapping the 0.60 ring.
+          const bandStep = Math.max(0.02, elite - ordinary);
+          const excess = Math.max(0, ordinary - performance);
+          radius = Math.min(0.52, Math.max(0.08, 0.60 - 0.20 * (excess / bandStep)));
+        } else if (raw.unit === "%" && raw.key !== "single") {
+          // LSI axes live near 70-100%; map [ordinary-20, ordinary) onto [0.10, 0.52]
+          // so failing symmetry (e.g. 89.9% or 85%) visibly pulls inside the 0.60 ring.
+          const floor = Math.max(0, ordinary - 20);
+          const frac = Math.max(0, performance - floor) / Math.max(1, ordinary - floor);
+          radius = Math.min(0.52, Math.max(0.10, 0.10 + 0.42 * frac));
+        } else {
+          radius = Math.min(0.54, 0.60 * performance / ordinary);
+        }
+      } else if (grade === "regular") {
+        radius = .60 + .20 * (performance - ordinary) / (elite - ordinary);
+      } else {
+        radius = .80 + .20 * (performance - elite) / (raw.key === "eur" ?
+          (top[1] - top[0]) / 2 : raw.unit === "%" && raw.key !== "single" ? Math.max(.01, 100 - elite) : elite * .25);
+      }
       radius = Math.min(1, Math.max(.035, radius));
       const next = grade === "below" ? base : top;
       gap = grade === "elite" ? 0 : Math.abs(v - (Array.isArray(next) ? next[high ? 1 : 0] : next));
       if (provisional) grade = "observation";
     }
-    const status = {missing:"未测", observation:"仅展示", below:raw.key === "eur" && high ? "高于普通区间" : "未达普通线",
-      regular:"达普通线", elite:"达精英线"}[grade];
-    const label = present ? fmt(v) + unit(raw.unit) : "0 · 未测";
+    const status = {
+      missing: "未测",
+      observation: "仅展示",
+      below: raw.key === "eur" ? (high ? "偏高（超平衡区）" : "偏低（低于平衡区）") : "未达普通线",
+      regular: raw.key === "eur" ? "合理平衡区" : "达普通线",
+      elite: raw.key === "eur" ? "理想平衡区" : "达精英线",
+    }[grade];
+    const eurTag = raw.key === "eur" && present && grade === "below" ? (high ? " 偏高" : " 偏低") : "";
+    const label = present ? fmt(v) + unit(raw.unit) + eurTag : "0 · 未测";
     return {...raw, short,title,label,status,present,grade,radius,gap,high,limits,edited,provisional,
       source: edited ? "本机队内自定线" : raw.source};
   }
@@ -164,7 +188,7 @@
     const below = key => find(key)?.grade === "below";
     const pass = key => ["elite","regular"].includes(find(key)?.grade);
     if (row.key === "eur") {
-      if (row.high && shortfall) return "下蹲跳相对静蹲跳的增幅偏大。先看静蹲跳本身是否偏低，并核对两次跳的测高方法。若静止启动偏慢，优先练停稳后直接蹬起。";
+      if (row.high && shortfall) return "下蹲借力比偏高（>1.30），说明更依赖下蹲惯性、停稳起跳与最大力量储备相对偏弱。建议着重提升最大力量（深蹲/等长拉）与静止起跳，并核对两次跳的测高方法一致。";
       if (below("sj") && !shortfall) return "两种跳的高度比例在目标内，但静蹲跳仍低于普通线。优先提高静止起跳输出，别为了抬高比值牺牲静蹲跳。";
     }
     if (row.key === "sj" && shortfall && pass("imtp")) return "等长拉力已达标，停稳后的起跳高度仍有差距。把部分慢速力量练习换成轻负荷快速起身，关注第一下能否迅速蹬起。";
@@ -284,7 +308,7 @@
       ${offline ? "" : `<div class="ov-buttons"><button type="submit" class="btn btn-primary">保存本机参考线</button>
         <button type="button" class="btn" data-ov-reset>恢复默认参考线</button></div>`}
       </form>
-      <p>参考线是训练对照。稳定时间取较慢一侧，越短越好。左右比取低值除以高值。借力比落在区间内更合适，过高也会向内收。图上各轴分别换算，不能用图形面积估算受伤概率。</p>
+      <p>参考线是训练对照。稳定时间取较慢一侧，越短越好。左右比取低值除以高值（与左右差之和恒为 100%）。借力比（EUR）为平衡区间指标（1.10–1.25 理想平衡，1.05–1.30 合理），数值过高（如 &gt;1.30）表示静蹲跳相对偏弱，图上会向内收并标注“偏高”，并非越高越好。图上各轴分别换算，不能用图形面积估算受伤概率。</p>
       <nav>${sources.map(([label,url])=>`<a href="${url}" target="_blank" rel="noreferrer">${label} ↗</a>`).join("")}</nav>
     </details>`;
   }

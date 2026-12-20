@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from .coach_guidance import build_dimension_advice, comparisons, decision_sections, guide
+from .standards import get_tier_pair, get_tier_spec, normalize_sex
 
 
 def _has_results(d, n):
@@ -52,6 +53,24 @@ def _ruler_lower(val: float, eli_hi: float, reg_hi: float, bad_hi: float) -> flo
     if val <= reg_hi:
         return round(38.0 + 34.0 * ((reg_hi - val) / max(1e-6, reg_hi - eli_hi)), 1)
     return round(_clamp(38.0 * (1.0 - (val - reg_hi) / max(1e-6, bad_hi - reg_hi)), 5.0, 37.5), 1)
+
+
+def _ruler_window(val: float, reg_lo: float, reg_hi: float, eli_lo: float, eli_hi: float) -> float:
+    """Maps a balanced-window metric (like EUR) onto [0, 100]: ideal core >=72, regular window 38..71, outside <38."""
+    if eli_lo <= val <= eli_hi:
+        mid = 0.5 * (eli_lo + eli_hi)
+        half = max(1e-6, 0.5 * (eli_hi - eli_lo))
+        closeness = 1.0 - min(1.0, abs(val - mid) / half)
+        return round(74.0 + 18.0 * closeness, 1)
+    if reg_lo <= val < eli_lo:
+        frac = (val - reg_lo) / max(1e-6, eli_lo - reg_lo)
+        return round(38.0 + 32.0 * frac, 1)
+    if eli_hi < val <= reg_hi:
+        frac = (reg_hi - val) / max(1e-6, reg_hi - eli_hi)
+        return round(38.0 + 32.0 * frac, 1)
+    span = max(0.08, reg_hi - reg_lo)
+    dist = (reg_lo - val) if val < reg_lo else (val - reg_hi)
+    return round(_clamp(36.0 * (1.0 - dist / span), 8.0, 36.0), 1)
 
 
 def _zone_tag(score: float) -> str:
@@ -105,13 +124,15 @@ def conversion_check(
     height_method: str = "unspecified",
     sex: str = "male",
 ) -> dict[str, Any] | None:
-    is_female = sex == "female"
-    req_sq = 1.60 if is_female else STRONG_SQUAT_BW
-    # #6: Impulse-momentum jump height is systematically ~12-14% lower than flight-time height
-    base_target = 52.0 if height_method == "impulse" else CONVERSION_JUMP_CM
-    base_poor = 42.0 if height_method == "impulse" else CONVERSION_POOR_CM
-    target_cm = round(base_target * (0.78 if is_female else 1.0), 1)
-    poor_cm = round(base_poor * (0.78 if is_female else 1.0), 1)
+    is_female = normalize_sex(sex) == "female"
+    req_sq = 1.65 if is_female else STRONG_SQUAT_BW
+    # #6: Impulse-momentum jump height is systematically lower than flight-time height
+    if height_method == "impulse":
+        target_cm = 40.0 if is_female else 52.0
+        poor_cm = 32.0 if is_female else 42.0
+    else:
+        target_cm = 46.0 if is_female else CONVERSION_JUMP_CM
+        poor_cm = 36.0 if is_female else CONVERSION_POOR_CM
     if sq_rel is None or cmj_h is None or sq_rel < req_sq or cmj_h >= target_cm:
         return None
     poor = cmj_h < poor_cm
@@ -145,13 +166,22 @@ def conversion_check(
 # ---------------------------------------------------------------------------
 def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict[str, Any]:
     is_elite_mode = tier_mode == "elite"
-    limit_pct = 8.0 if is_elite_mode else 10.0  # LSI >= 90% (Bishop et al. 2018 review)
-    danger_pct = 15.0
-    con_limit = 6.0 if is_elite_mode else 10.0
-    tts_asym_limit = 10.0 if is_elite_mode else 15.0
-    ct_diff_limit = 15.0 if is_elite_mode else 25.0
-    usr_min = 0.55 if is_elite_mode else 0.46
-    tts_limit_ms = 950.0 if is_elite_mode else 1200.0
+    sex = normalize_sex(n.get("sex", "male"))
+    sl_reg, sl_eli = get_tier_pair("sl_cmj_asym_pct", sex)
+    con_reg, con_eli = get_tier_pair("cmj_asym_con_abs", sex)
+    tts_a_reg, tts_a_eli = get_tier_pair("tts_asym_abs", sex)
+    ct_d_reg, ct_d_eli = get_tier_pair("sl_ct_diff_ms", sex)
+    usr_reg, usr_eli = get_tier_pair("usr", sex)
+    tts_reg, tts_eli = get_tier_pair("tts_30_ms", sex)
+    limit_pct = sl_eli if is_elite_mode else sl_reg
+    danger_pct = float(get_tier_spec("sl_cmj_asym_pct", sex)["danger"])
+    con_limit = con_eli if is_elite_mode else con_reg
+    con_danger = float(get_tier_spec("cmj_asym_con_abs", sex)["danger"])
+    tts_asym_limit = tts_a_eli if is_elite_mode else tts_a_reg
+    tts_asym_danger = float(get_tier_spec("tts_asym_abs", sex)["danger"])
+    ct_diff_limit = ct_d_eli if is_elite_mode else ct_d_reg
+    usr_min = usr_eli if is_elite_mode else usr_reg
+    tts_limit_ms = tts_eli if is_elite_mode else tts_reg
 
     ila_rsi = d.get("ila_rsi_pct")
     ila_h = d.get("ila_h_pct")
@@ -304,7 +334,8 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             penalties.append(42.0 + (gap - limit_pct) * 5.5)
             evidence_notes.append(f"30厘米落台反跳左右出力差 {gap:g}%（超出 {limit_pct:g}% 标准线）")
 
-    sl_dl_min = 0.53 if is_elite_mode else 0.45
+    sl_dl_reg, sl_dl_eli = get_tier_pair("sl_dl_ratio", sex)
+    sl_dl_min = sl_dl_eli if is_elite_mode else sl_dl_reg
     if sl_dl_ratio is not None and sl_dl_ratio < sl_dl_min:
         penalties.append(44.0 + min(28.0, (sl_dl_min - sl_dl_ratio) * 240.0))
         evidence_notes.append(
@@ -356,7 +387,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
     if power_asym is not None:
         gap = round(abs(float(power_asym)), 1)
         l_share, r_share = _share_from_mean_asym(float(power_asym))
-        st = "danger" if gap > danger_pct else ("warn" if gap > limit_pct else "ok")
+        st = "danger" if gap > con_danger else ("warn" if gap > con_limit else "ok")
         bars.append({
             "label": "双脚蹬地爆发功率",
             "left_share": l_share,
@@ -364,19 +395,19 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "diff_pct": gap,
             "weaker_side": "右腿偏弱" if power_asym > 0 else ("左腿偏弱" if power_asym < 0 else "两侧均衡"),
             "detail": f"起跳爆发功率峰值时左腿占 {l_share:g}%、右腿占 {r_share:g}%（差 {gap:g}%）",
-            "status": st, "limit_pct": limit_pct,
+            "status": st, "limit_pct": con_limit,
         })
-        if gap > danger_pct:
-            penalties.append(70.0 + min(22.0, (gap - danger_pct) * 2.2))
+        if gap > con_danger:
+            penalties.append(70.0 + min(22.0, (gap - con_danger) * 2.2))
             evidence_notes.append(f"双脚蹬地爆发功率峰值时左右腿贡献相差 {gap:g}%")
-        elif gap > limit_pct:
-            penalties.append(40.0 + (gap - limit_pct) * 5.0)
-            evidence_notes.append(f"双脚蹬地爆发功率左右差 {gap:g}%（高于 {limit_pct:g}% 标准线）")
+        elif gap > con_limit:
+            penalties.append(40.0 + (gap - con_limit) * 5.0)
+            evidence_notes.append(f"双脚蹬地爆发功率左右差 {gap:g}%（高于 {con_limit:g}% 标准线）")
 
     if con_asym is not None:
         gap = round(abs(float(con_asym)), 1)
         l_share, r_share = _share_from_mean_asym(float(con_asym))
-        st = "danger" if gap > 14.0 else ("warn" if gap > con_limit else "ok")
+        st = "danger" if gap > con_danger else ("warn" if gap > con_limit else "ok")
         bars.append({
             "label": "双脚向上蹬地发力",
             "left_share": l_share,
@@ -386,8 +417,8 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "detail": f"向上发力起跳时左腿占 {l_share:g}%、右腿占 {r_share:g}%（差 {gap:g}%）",
             "status": st, "limit_pct": con_limit,
         })
-        if gap > 14.0:
-            penalties.append(70.0 + min(22.0, (gap - 14.0) * 2.2))
+        if gap > con_danger:
+            penalties.append(70.0 + min(22.0, (gap - con_danger) * 2.2))
             evidence_notes.append(f"双脚蹬地起跳时左右腿出力相差 {gap:g}%")
         elif gap > con_limit:
             penalties.append(40.0 + (gap - con_limit) * 5.0)
@@ -396,7 +427,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
     if tts_asym is not None:
         gap = round(abs(float(tts_asym)), 1)
         l_share, r_share = _share_from_signed(float(tts_asym))
-        st = "danger" if gap > 20.0 else ("warn" if gap > tts_asym_limit else "ok")
+        st = "danger" if gap > tts_asym_danger else ("warn" if gap > tts_asym_limit else "ok")
         tts_tail = f"，落地耗时 {tts_ms/1000:.2f}秒才站稳" if tts_ms else ""
         bars.append({
             "label": "高处落地缓冲分担",
@@ -539,6 +570,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
 # ---------------------------------------------------------------------------
 def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict[str, Any]:
     is_elite_mode = tier_mode == "elite"
+    sex = normalize_sex(n.get("sex", "male"))
     bw = d.get("bw_kg") or 75.0
     sq_rel = d.get("sq_rel")
     dl_rel = d.get("dl_rel")
@@ -554,61 +586,79 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
     pc_kg = n.get("pc_1rm")
     fc_kg = n.get("floor_clean_kg")
 
+    cmj_spec = get_tier_spec("cmj_h_cm", sex)
+    sj_spec = get_tier_spec("sj_h_cm", sex)
+    sq_spec = get_tier_spec("sq_rel", sex)
+    pc_spec = get_tier_spec("pc_rel", sex)
+    fc_spec = get_tier_spec("floor_clean_rel", sex)
+    dl_spec = get_tier_spec("dl_rel", sex)
+    imtp_spec = get_tier_spec("imtp_rel_measured", sex)
+
+    cmj_reg, cmj_eli, cmj_top = cmj_spec["regular"][0], cmj_spec["elite"][0], cmj_spec["elite"][1]
+    sj_reg, sj_eli, sj_top = sj_spec["regular"][0], sj_spec["elite"][0], sj_spec["elite"][1]
+    sq_reg, sq_eli, sq_top = sq_spec["regular"][0], sq_spec["elite"][0], sq_spec["elite"][1]
+    pc_reg, pc_eli, pc_top = pc_spec["regular"][0], pc_spec["elite"][0], pc_spec["elite"][1]
+    fc_reg, fc_eli, fc_top = fc_spec["regular"][0], fc_spec["elite"][0], fc_spec["elite"][1]
+    dl_reg, dl_eli, dl_top = dl_spec["regular"][0], dl_spec["elite"][0], dl_spec["elite"][1]
+    imtp_reg, imtp_eli, imtp_top = imtp_spec["regular"][0], imtp_spec["elite"][0], imtp_spec["elite"][1]
+
     has_strength_metric = any(v is not None for v in (sq_rel, dl_rel, pc_rel, fc_rel, imtp_rel))
     measurable = has_strength_metric
 
-    # Evaluate Jump Grade (0=low, 1=regular, 1.5=upper-regular, 2=elite)
+    # Evaluate Jump Grade (0=low, 1=regular, 1.5=upper-regular, 2=elite) using sex-specific VALD/冠能 limits
     jump_grades: list[float] = []
     if cmj_h is not None:
-        jump_grades.append(2.0 if cmj_h >= 47.0 else (1.5 if cmj_h >= 41.5 else (1.0 if cmj_h >= 36.0 else 0.3)))
+        cmj_mid = 0.5 * (cmj_reg + cmj_eli)
+        jump_grades.append(2.0 if cmj_h >= cmj_eli else (1.5 if cmj_h >= cmj_mid else (1.0 if cmj_h >= cmj_reg else 0.3)))
     if sj_h is not None:
-        jump_grades.append(2.0 if sj_h >= 42.0 else (1.5 if sj_h >= 37.0 else (1.0 if sj_h >= 32.0 else 0.3)))
+        sj_mid = 0.5 * (sj_reg + sj_eli)
+        jump_grades.append(2.0 if sj_h >= sj_eli else (1.5 if sj_h >= sj_mid else (1.0 if sj_h >= sj_reg else 0.3)))
     jump_grade = max(jump_grades) if jump_grades else None
 
-    # Evaluate Barbell Squat / Clean / Pull Grades
+    # Evaluate Barbell Squat / Clean / Pull Grades using sex-specific unified limits
     barbell_grades: list[float] = []
     if sq_rel is not None:
-        barbell_grades.append(2.0 if sq_rel >= 1.95 else (1.3 if sq_rel >= 1.68 else (1.0 if sq_rel >= 1.40 else 0.2)))
-    clean_eff = pc_rel if pc_rel is not None else ((fc_rel - 0.10) if fc_rel is not None else None)
+        barbell_grades.append(2.0 if sq_rel >= sq_eli else (1.3 if sq_rel >= 0.5 * (sq_reg + sq_eli) else (1.0 if sq_rel >= sq_reg else 0.2)))
+    clean_eff = pc_rel if pc_rel is not None else ((fc_rel - (fc_reg - pc_reg)) if fc_rel is not None else None)
     if clean_eff is not None:
-        barbell_grades.append(2.0 if clean_eff >= 1.28 else (1.3 if clean_eff >= 1.12 else (1.0 if clean_eff >= 0.95 else 0.2)))
+        barbell_grades.append(2.0 if clean_eff >= pc_eli else (1.3 if clean_eff >= 0.5 * (pc_reg + pc_eli) else (1.0 if clean_eff >= pc_reg else 0.2)))
     if dl_rel is not None:
-        barbell_grades.append(2.0 if dl_rel >= 2.20 else (1.3 if dl_rel >= 1.95 else (1.0 if dl_rel >= 1.70 else 0.2)))
+        barbell_grades.append(2.0 if dl_rel >= dl_eli else (1.3 if dl_rel >= 0.5 * (dl_reg + dl_eli) else (1.0 if dl_rel >= dl_reg else 0.2)))
     if imtp_rel is not None:
-        barbell_grades.append(2.0 if imtp_rel >= 4.60 else (1.3 if imtp_rel >= 4.10 else (1.0 if imtp_rel >= 3.60 else 0.2)))
+        barbell_grades.append(2.0 if imtp_rel >= imtp_eli else (1.3 if imtp_rel >= 0.5 * (imtp_reg + imtp_eli) else (1.0 if imtp_rel >= imtp_reg else 0.2)))
 
     min_lift_grade = min(barbell_grades) if barbell_grades else None
 
-    # Build ruler gauges for zero-math visual chart (38 = 普通组线, 72 = 精英组线)
+    # Build ruler gauges for zero-math visual chart (38 = 普通组线, 72 = 精英组线) — 100% sex-stratified!
     gauges: list[dict[str, Any]] = []
     if cmj_h is not None:
-        sc = _ruler_higher(cmj_h, 36.0, 47.0, 60.0)
+        sc = _ruler_higher(cmj_h, cmj_reg, cmj_eli, cmj_top)
         gauges.append({
             "group": "弹跳等级",
             "label": "原地快速下蹲跳",
             "current": f"{cmj_h:g} 厘米",
             "score": sc,
             "zone": _zone_tag(sc),
-            "regular_ref": "普通线 36厘米",
-            "elite_ref": "精英线 47厘米",
-            "note": "已达精英弹跳" if cmj_h >= 47 else ("达普通组弹跳" if cmj_h >= 36 else "弹跳待提升"),
+            "regular_ref": f"普通线 {cmj_reg:g}厘米",
+            "elite_ref": f"精英线 {cmj_eli:g}厘米",
+            "note": "已达精英弹跳" if cmj_h >= cmj_eli else ("达普通组弹跳" if cmj_h >= cmj_reg else "弹跳待提升"),
         })
     if sj_h is not None:
-        sc = _ruler_higher(sj_h, 32.0, 42.0, 54.0)
+        sc = _ruler_higher(sj_h, sj_reg, sj_eli, sj_top)
         gauges.append({
             "group": "弹跳等级",
             "label": "蹲好停稳起跳",
             "current": f"{sj_h:g} 厘米",
             "score": sc,
             "zone": _zone_tag(sc),
-            "regular_ref": "普通线 32厘米",
-            "elite_ref": "精英线 42厘米",
-            "note": "已达精英弹跳" if sj_h >= 42 else ("达普通组弹跳" if sj_h >= 32 else "基础起跳偏弱"),
+            "regular_ref": f"普通线 {sj_reg:g}厘米",
+            "elite_ref": f"精英线 {sj_eli:g}厘米",
+            "note": "已达精英弹跳" if sj_h >= sj_eli else ("达普通组弹跳" if sj_h >= sj_reg else "基础起跳偏弱"),
         })
 
-    reg_sq_kg, eli_sq_kg = round(bw * 1.40), round(bw * 1.95)
+    reg_sq_kg, eli_sq_kg = round(bw * sq_reg), round(bw * sq_eli)
     if sq_rel is not None and sq_kg is not None:
-        sc = _ruler_higher(sq_rel, 1.40, 1.95, 2.50)
+        sc = _ruler_higher(sq_rel, sq_reg, sq_eli, sq_top)
         target_kg = eli_sq_kg if is_elite_mode else reg_sq_kg
         gap_kg = round(target_kg - sq_kg)
         gauges.append({
@@ -619,12 +669,12 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
             "zone": _zone_tag(sc),
             "regular_ref": f"普通线 {reg_sq_kg}公斤",
             "elite_ref": f"精英线 {eli_sq_kg}公斤",
-            "note": f"差 {gap_kg} 公斤达{'精英' if is_elite_mode else '普通'}线" if gap_kg > 0 else ("已达精英力量" if sq_rel >= 1.95 else "已达普通组力量"),
+            "note": f"差 {gap_kg} 公斤达{'精英' if is_elite_mode else '普通'}线" if gap_kg > 0 else ("已达精英力量" if sq_rel >= sq_eli else "已达普通组力量"),
         })
 
-    reg_pc_kg, eli_pc_kg = round(bw * 0.95), round(bw * 1.28)
+    reg_pc_kg, eli_pc_kg = round(bw * pc_reg), round(bw * pc_eli)
     if pc_rel is not None and pc_kg is not None:
-        sc = _ruler_higher(pc_rel, 0.95, 1.28, 1.58)
+        sc = _ruler_higher(pc_rel, pc_reg, pc_eli, pc_top)
         target_kg = eli_pc_kg if is_elite_mode else reg_pc_kg
         gap_kg = round(target_kg - pc_kg)
         gauges.append({
@@ -635,11 +685,11 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
             "zone": _zone_tag(sc),
             "regular_ref": f"普通线 {reg_pc_kg}公斤",
             "elite_ref": f"精英线 {eli_pc_kg}公斤",
-            "note": f"差 {gap_kg} 公斤达{'精英' if is_elite_mode else '普通'}线" if gap_kg > 0 else ("已达精英水平" if pc_rel >= 1.28 else "已达普通组水平"),
+            "note": f"差 {gap_kg} 公斤达{'精英' if is_elite_mode else '普通'}线" if gap_kg > 0 else ("已达精英水平" if pc_rel >= pc_eli else "已达普通组水平"),
         })
     elif fc_rel is not None and fc_kg is not None:
-        reg_fc_kg, eli_fc_kg = round(bw * 1.05), round(bw * 1.38)
-        sc = _ruler_higher(fc_rel, 1.05, 1.38, 1.68)
+        reg_fc_kg, eli_fc_kg = round(bw * fc_reg), round(bw * fc_eli)
+        sc = _ruler_higher(fc_rel, fc_reg, fc_eli, fc_top)
         target_kg = eli_fc_kg if is_elite_mode else reg_fc_kg
         gap_kg = round(target_kg - fc_kg)
         gauges.append({
@@ -653,9 +703,9 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
             "note": f"差 {gap_kg} 公斤达{'精英' if is_elite_mode else '普通'}线" if gap_kg > 0 else "已达标",
         })
 
-    reg_dl_kg, eli_dl_kg = round(bw * 1.70), round(bw * 2.20)
+    reg_dl_kg, eli_dl_kg = round(bw * dl_reg), round(bw * dl_eli)
     if dl_rel is not None and dl_kg is not None:
-        sc = _ruler_higher(dl_rel, 1.70, 2.20, 2.75)
+        sc = _ruler_higher(dl_rel, dl_reg, dl_eli, dl_top)
         target_kg = eli_dl_kg if is_elite_mode else reg_dl_kg
         gap_kg = round(target_kg - dl_kg)
         gauges.append({
@@ -666,35 +716,33 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
             "zone": _zone_tag(sc),
             "regular_ref": f"普通线 {reg_dl_kg}公斤",
             "elite_ref": f"精英线 {eli_dl_kg}公斤",
-            "note": f"差 {gap_kg} 公斤达{'精英' if is_elite_mode else '普通'}线" if gap_kg > 0 else ("已达精英力量" if dl_rel >= 2.20 else "已达普通组力量"),
+            "note": f"差 {gap_kg} 公斤达{'精英' if is_elite_mode else '普通'}线" if gap_kg > 0 else ("已达精英力量" if dl_rel >= dl_eli else "已达普通组力量"),
         })
 
     if imtp_rel is not None:
-        sc = _ruler_higher(imtp_rel, 3.60, 4.60, 6.00)
+        sc = _ruler_higher(imtp_rel, imtp_reg, imtp_eli, imtp_top)
         gauges.append({
             "group": "底盘力量",
             "label": "固定杠铃全力上拉",
             "current": f"{imtp_rel:.2f} 倍体重",
             "score": sc,
             "zone": _zone_tag(sc),
-            "regular_ref": "普通线 3.6倍体重",
-            "elite_ref": "精英线 4.6倍体重",
-            "note": "底盘拉力充足" if imtp_rel >= (4.60 if is_elite_mode else 3.60) else "全身最大拉力偏弱",
+            "regular_ref": f"普通线 {imtp_reg:g}倍体重",
+            "elite_ref": f"精英线 {imtp_eli:g}倍体重",
+            "note": "底盘拉力充足" if imtp_rel >= (imtp_eli if is_elite_mode else imtp_reg) else "全身最大拉力偏弱",
         })
 
-    # Compute Deficit Severity Score & Mismatch Detection
+    # Compute Deficit Severity Score & Mismatch Detection from unified sex-specific targets
     penalties: list[float] = []
     evidence_notes: list[str] = []
     mismatch_flag = False
     mismatch_banner = ""
 
-    f_str = 0.80 if n.get("sex") == "female" else 1.0
-    f_imtp = 0.84 if n.get("sex") == "female" else 1.0
-    sq_target = round((1.95 if is_elite_mode else 1.40) * f_str, 2)
-    pc_target = round((1.28 if is_elite_mode else 0.95) * f_str, 2)
-    fc_target = round((1.38 if is_elite_mode else 1.05) * f_str, 2)
-    dl_target = round((2.20 if is_elite_mode else 1.70) * (0.82 if n.get("sex") == "female" else 1.0), 2)
-    imtp_target = round((4.60 if is_elite_mode else 3.60) * f_imtp, 2)
+    sq_target = sq_eli if is_elite_mode else sq_reg
+    pc_target = pc_eli if is_elite_mode else pc_reg
+    fc_target = fc_eli if is_elite_mode else fc_reg
+    dl_target = dl_eli if is_elite_mode else dl_reg
+    imtp_target = imtp_eli if is_elite_mode else imtp_reg
 
     tests = [
         dict(label=label, value=value, reference=reference, kg=kg)
@@ -736,17 +784,16 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
         evidence_notes.append(f"固定杠铃全力上拉峰值仅 {imtp_rel:.2f} 倍体重，低于 {imtp_target:.1f} 倍体重底盘线")
 
     # Cross-metric rule: High Jump Score (CMJ or SJ) + Lagging Squat / Clean / Max Pull
-    f_jmp = 0.78 if n.get("sex") == "female" else 1.0
     jump_scores = []
     if cmj_h is not None:
-        jump_scores.append(_ruler_higher(cmj_h, 36.0 * f_jmp, 47.0 * f_jmp, 60.0 * f_jmp))
+        jump_scores.append(_ruler_higher(cmj_h, cmj_reg, cmj_eli, cmj_top))
     if sj_h is not None:
-        jump_scores.append(_ruler_higher(sj_h, 32.0 * f_jmp, 42.0 * f_jmp, 54.0 * f_jmp))
+        jump_scores.append(_ruler_higher(sj_h, sj_reg, sj_eli, sj_top))
     best_jump_sc = max(jump_scores) if jump_scores else None
 
-    sq_sc = _ruler_higher(sq_rel, 1.40 * f_str, 1.95 * f_str, 2.50 * f_str) if sq_rel is not None else None
-    pc_sc = _ruler_higher(clean_eff, 0.95 * f_str, 1.28 * f_str, 1.58 * f_str) if clean_eff is not None else None
-    imtp_sc = _ruler_higher(imtp_rel, 3.60 * f_imtp, 4.60 * f_imtp, 6.00 * f_imtp) if imtp_rel is not None else None
+    sq_sc = _ruler_higher(sq_rel, sq_reg, sq_eli, sq_top) if sq_rel is not None else None
+    pc_sc = _ruler_higher(clean_eff, pc_reg, pc_eli, pc_top) if clean_eff is not None else None
+    imtp_sc = _ruler_higher(imtp_rel, imtp_reg, imtp_eli, imtp_top) if imtp_rel is not None else None
 
     sq_weak_vs_jump = (best_jump_sc is not None and sq_sc is not None
                        and best_jump_sc >= 55.0 and sq_sc < 54.0 and (best_jump_sc - sq_sc) >= 22.0)
@@ -777,9 +824,9 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
         penalties.append(gap_boost)
         evidence_notes.insert(0, mismatch_banner)
 
-    dsi_ceil = 0.80  # Sheppard & Chapman 2011: DSI > 0.80 -> maximal-strength deficit
-    if dsi is not None and dsi > dsi_ceil and ((imtp_rel or 9) < 4.60 or (sq_rel or 9) < 1.90):
-        penalties.append(62.0 + min(26.0, (dsi - 0.80) * 180.0))
+    dsi_ceil = get_tier_spec("dsi_measured", sex)["regular"][1]  # 0.80: maximal-strength deficit
+    if dsi is not None and dsi > dsi_ceil and ((imtp_rel or 9) < imtp_eli or (sq_rel or 9) < sq_eli):
+        penalties.append(62.0 + min(26.0, (dsi - dsi_ceil) * 180.0))
         evidence_notes.append(
             f"起跳峰值力相当于最大拉力的 {round(dsi*100)}%，已测力量储备偏少。先核对两项测试是否都充分发力。"
         )
@@ -932,36 +979,56 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
 
     measurable = any(v is not None for v in (eur, dsi, rfdi_pct, dj30_rsi, rsi_mod, bcr, sdi))
 
-    # Check if athlete has a solid/strong absolute force base ("绝对力量较强，但弹性利用率低")
+    sex = normalize_sex(n.get("sex", "male"))
+    sq_reg, sq_eli = get_tier_pair("sq_rel", sex)
+    dl_reg, dl_eli = get_tier_pair("dl_rel", sex)
+    imtp_reg, imtp_eli = get_tier_pair("imtp_rel_measured", sex)
+
+    # Check if athlete has a solid/strong absolute force base (sex-stratified!)
     has_strong_base = (
-        (sq_rel is not None and sq_rel >= 1.70)
-        or (dl_rel is not None and dl_rel >= 2.00)
-        or (imtp_rel is not None and imtp_rel >= 4.40)
+        (sq_rel is not None and sq_rel >= round(0.55 * sq_eli + 0.45 * sq_reg, 2))
+        or (dl_rel is not None and dl_rel >= round(0.55 * dl_eli + 0.45 * dl_reg, 2))
+        or (imtp_rel is not None and imtp_rel >= round(0.75 * imtp_eli + 0.25 * imtp_reg, 2))
     )
 
-    eur_min = 1.10 if is_elite_mode else 1.08
-    # Sheppard & Chapman 2011 / Comfort 2018: DSI < 0.60 -> ballistic emphasis, > 0.80 -> max strength emphasis
-    dsi_min = 0.60
-    rfdi_min = 80.0 if is_elite_mode else 70.0
-    rfd_min = 15.5 if is_elite_mode else 10.0
-    dj_rsi_min = 2.35 if is_elite_mode else 1.50
-    # Flanagan & Comyns 2008: fast stretch-shortening cycle requires ground contact < 250 ms
-    dj_ct_max = 200.0 if is_elite_mode else 250.0
-    mrsi_min = 0.68 if is_elite_mode else 0.45
-    bcr_min = 0.65 if is_elite_mode else 0.56
-    mcp_min = 62.0 if is_elite_mode else 46.0
-    gamma_min = 0.96 if is_elite_mode else 0.88
-    sdi_max = 12.0 if is_elite_mode else 18.0
+    eur_spec = get_tier_spec("eur", sex)
+    eur_reg_lo, eur_reg_hi = eur_spec["regular"]
+    eur_eli_lo, eur_eli_hi = eur_spec["elite"]
+    eur_lo_target = eur_eli_lo if is_elite_mode else eur_reg_lo
+    eur_hi_target = eur_eli_hi if is_elite_mode else eur_reg_hi
+
+    dsi_min = get_tier_spec("dsi_measured", sex)["regular"][0]
+    rfdi_reg, rfdi_eli = get_tier_pair("rfdi_pct", sex)
+    rfdi_min = rfdi_eli if is_elite_mode else rfdi_reg
+    rfd_spec = get_tier_spec("rfd_bw_s", sex)
+    rfd_reg, rfd_eli, rfd_top = rfd_spec["regular"][0], rfd_spec["elite"][0], rfd_spec["elite"][1]
+    rfd_min = rfd_eli if is_elite_mode else rfd_reg
+    dj_spec = get_tier_spec("dj30_rsi_ft", sex)
+    dj_reg, dj_eli, dj_top = dj_spec["regular"][0], dj_spec["elite"][0], dj_spec["elite"][1]
+    dj_rsi_min = dj_eli if is_elite_mode else dj_reg
+    dj_ct_reg, dj_ct_eli = get_tier_pair("dj30_ct_ms", sex)
+    dj_ct_max = dj_ct_eli if is_elite_mode else dj_ct_reg
+    mrsi_spec = get_tier_spec("rsi_mod", sex)
+    mrsi_reg, mrsi_eli, mrsi_top = mrsi_spec["regular"][0], mrsi_spec["elite"][0], mrsi_spec["elite"][1]
+    mrsi_min = mrsi_eli if is_elite_mode else mrsi_reg
+    bcr_spec = get_tier_spec("bcr", sex)
+    bcr_reg, bcr_eli, bcr_top = bcr_spec["regular"][0], bcr_spec["elite"][0], bcr_spec["elite"][1]
+    bcr_min = bcr_eli if is_elite_mode else bcr_reg
+    mcp_spec = get_tier_spec("mcp_w_kg", sex)
+    mcp_reg, mcp_eli, mcp_top = mcp_spec["regular"][0], mcp_spec["elite"][0], mcp_spec["elite"][1]
+    mcp_min = mcp_eli if is_elite_mode else mcp_reg
+    gamma_reg, gamma_eli = get_tier_pair("gamma_dj", sex)
+    gamma_min = gamma_eli if is_elite_mode else gamma_reg
+    sdi_reg, sdi_eli = get_tier_pair("sdi_10_pct", sex)
+    sdi_max = sdi_eli if is_elite_mode else sdi_reg
 
     penalties: list[float] = []
     evidence_notes: list[str] = []
     triggers: dict[str, float] = {}
     meters: list[dict[str, Any]] = []
 
-    # 0) Strength-to-jump conversion (力量转化): squat >= 2x body weight is a "strength reserve"
-    #    (Suchomel et al. 2016/2018). Such athletes are expected to jump >= 60 cm; below that the
-    #    strength is not being converted into elastic/explosive output (team rule, coach-defined).
-    conv = conversion_check(sq_rel, cmj_h, sj_h, height_method=n.get("cmj_height_method", "unspecified"), sex=n.get("sex", "male"))
+    # 0) Strength-to-jump conversion (力量转化)
+    conv = conversion_check(sq_rel, cmj_h, sj_h, height_method=n.get("cmj_height_method", "unspecified"), sex=sex)
     if conv:
         meters.append(conv["meter"])
         penalties.append(conv["penalty"])
@@ -969,40 +1036,56 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
         evidence_notes.append(conv["note"])
         measurable = True
 
-    # 1) Squat-down elastic gain (CMJ vs SJ)
+    # 1) Squat-down elastic gain (CMJ vs SJ) — STRICT BALANCED WINDOW (never higher-is-better!)
     jump_compare = None
     if cmj_h is not None and sj_h is not None and eur is not None:
         gain_cm = round(cmj_h - sj_h, 1)
         gain_pct = round((eur - 1.0) * 100.0, 1)
-        sc = _ruler_higher(gain_pct, 8.0, 11.0, 22.0) if eur <= 1.30 else 65.0
+        sc = _ruler_window(eur, eur_reg_lo, eur_reg_hi, eur_eli_lo, eur_eli_hi)
+        reg_lo_pct, reg_hi_pct = round((eur_reg_lo - 1.0) * 100), round((eur_reg_hi - 1.0) * 100)
+        eli_lo_pct, eli_hi_pct = round((eur_eli_lo - 1.0) * 100), round((eur_eli_hi - 1.0) * 100)
         jump_compare = {
             "sj_cm": round(sj_h, 1),
             "cmj_cm": round(cmj_h, 1),
             "gain_cm": gain_cm,
             "gain_pct": gain_pct,
-            "ideal_text": "合理借力提升 8%–25%（多跳约 3–9 厘米）",
+            "ideal_text": f"平衡区间 +{reg_lo_pct}% 至 +{reg_hi_pct}%（理想 +{eli_lo_pct}% 至 +{eli_hi_pct}%，非越高越好）",
         }
+        eur_note = (
+            "下蹲借力偏少（低于平衡区间）" if eur < eur_lo_target else
+            "借力比偏高，停稳起跳相对偏弱（非越高越好）" if eur > eur_hi_target else
+            "下蹲借力处于理想平衡区间" if (eur_eli_lo <= eur <= eur_eli_hi) else
+            "下蹲借力在合理区间内"
+        )
         meters.append({
-            "label": "下蹲借力加分幅度",
+            "label": "下蹲借力平衡区间",
             "current": f"多跳 {gain_cm:+g} 厘米（提升 {gain_pct:g}%）",
             "score": sc,
             "zone": _zone_tag(sc),
-            "regular_ref": "普通线 +8%",
-            "elite_ref": "精英线 +10%以上",
-            "note": "下蹲没借上皮筋回弹劲" if eur < eur_min else ("过度靠深蹲甩动" if eur > 1.30 else "下蹲借力正常"),
+            "regular_ref": f"合理区间 +{reg_lo_pct}% 至 +{reg_hi_pct}%",
+            "elite_ref": f"理想平衡 +{eli_lo_pct}% 至 +{eli_hi_pct}%",
+            "note": eur_note,
         })
-        if eur < eur_min:
-            base_p = 50.0 + min(38.0, (eur_min - eur) * 420.0)
+        if eur < eur_lo_target:
+            base_p = 50.0 + min(38.0, (eur_lo_target - eur) * 420.0)
             penalties.append(base_p)
             triggers["jump_pair"] = penalties[-1]
             evidence_notes.append(
-                f"停稳跳 {sj_h:g} 厘米，快速下蹲跳 {cmj_h:g} 厘米。相差 {gain_pct:g}%，低于本档 {round((eur_min - 1)*100)}% 的参考提升幅度。"
+                f"停稳跳 {sj_h:g} 厘米，快速下蹲跳 {cmj_h:g} 厘米。相差 {gain_pct:g}%，低于本档 {round((eur_lo_target - 1)*100)}% 的参考提升下限。"
+            )
+        elif eur > eur_hi_target:
+            over_gap = eur - eur_hi_target
+            base_p = 44.0 + min(34.0, over_gap * 320.0)
+            penalties.append(base_p)
+            triggers["jump_pair"] = penalties[-1]
+            evidence_notes.append(
+                f"停稳跳 {sj_h:g} 厘米，快速下蹲跳 {cmj_h:g} 厘米。提升 {gain_pct:g}% 超出本档 +{round((eur_hi_target - 1)*100)}% 平衡上限，提示停稳起跳基础发力相对偏弱或下蹲过深。"
             )
 
     # 2) Rapid force ignition & dynamic utilization (RFDI / 250ms / RFD / DSI)
     if rfdi_pct is not None or dsi is not None:
         if rfdi_pct is not None:
-            sc_fast = _ruler_higher(rfdi_pct, 70.0, 80.0, 92.0)
+            sc_fast = _ruler_higher(rfdi_pct, rfdi_reg, rfdi_eli, 95.0)
             cur_txt = f"0.25秒使出 {rfdi_pct:g}% 最大力气"
             if dsi is not None:
                 cur_txt += f"（起跳动用 {round(dsi*100)}%）"
@@ -1014,8 +1097,8 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
             "current": cur_txt,
             "score": sc_fast,
             "zone": _zone_tag(sc_fast),
-            "regular_ref": "普通线 70% / 动用60%",
-            "elite_ref": "精英线 80% / 动用60%+",
+            "regular_ref": f"普通线 {rfdi_reg:g}% / 动用60%",
+            "elite_ref": f"精英线 {rfdi_eli:g}% / 动用60%+",
             "note": "发力启动偏慢，劲使不出来" if (
                 (rfdi_pct is not None and rfdi_pct < rfdi_min) or (dsi is not None and dsi < dsi_min)
             ) else "瞬间发力干脆",
@@ -1033,21 +1116,21 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
                 f"开始发力后的前 0.25 秒仅使出最大力气的 {rfdi_pct:g}%（目标至少 {rfdi_min:g}%），场上短暂触地时间内来不及把力气放出来"
             )
     if rfd_bw_s is not None and rfdi_pct is None:
-        score = _ruler_higher(rfd_bw_s, 10, 15.5, 25)
+        score = _ruler_higher(rfd_bw_s, rfd_reg, rfd_eli, rfd_top)
         meters.append(dict(label="发力提升速度", current=f"每秒增加 {rfd_bw_s:g} 倍体重", score=score,
-                           zone=_zone_tag(score), regular_ref="普通线 10", elite_ref="精英线 15.5",
+                           zone=_zone_tag(score), regular_ref=f"普通线 {rfd_reg:g}", elite_ref=f"精英线 {rfd_eli:g}",
                            note="发力偏慢" if rfd_bw_s < rfd_min else "发力速度达到参考线"))
         if rfd_bw_s < rfd_min:
             penalties.append(42.0 + min(30.0, (rfd_min - rfd_bw_s) * 4.5))
             triggers["force_rise"] = penalties[-1]
             evidence_notes.append(f"力量上升偏慢，每秒增加 {rfd_bw_s:g} 倍体重，低于 {rfd_min:g} 倍参考线")
 
-    # 3) Fast ground rebound & contact crispness (DJ30 RSI / CT / mRSI)
+    # 3) Fast ground rebound & contact crispness (DJ30 RSI / CT / mRSI) — 100% sex-stratified!
     if dj30_rsi is not None or rsi_mod is not None:
         if dj30_rsi is not None:
-            sc_reb = _ruler_higher(dj30_rsi, 1.50, 2.35, 3.10)
+            sc_reb = _ruler_higher(dj30_rsi, dj_reg, dj_eli, dj_top)
             if dj30_ct is not None:
-                sc_ct = _ruler_lower(dj30_ct, 200.0, 250.0, 380.0)
+                sc_ct = _ruler_lower(dj30_ct, dj_ct_eli, dj_ct_reg, 380.0)
                 sc_reb = min(sc_reb, sc_ct)
             ct_str = f" · 脚触地 {dj30_ct/1000:.2f}秒" if dj30_ct else ""
             meters.append({
@@ -1055,8 +1138,8 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
                 "current": f"反弹活力 {dj30_rsi:.2f}{ct_str}",
                 "score": sc_reb,
                 "zone": _zone_tag(sc_reb),
-                "regular_ref": "普通线 1.50（触地≤0.25秒）",
-                "elite_ref": "精英线 2.35（触地≤0.20秒）",
+                "regular_ref": f"普通线 {dj_reg:.2f}（触地≤0.25秒）",
+                "elite_ref": f"精英线 {dj_eli:.2f}（触地≤0.20秒）",
                 "note": "落地粘地偏慢" if (dj30_rsi < dj_rsi_min or (dj30_ct or 0) > dj_ct_max) else "触地反弹干脆",
             })
             if dj30_rsi < dj_rsi_min:
@@ -1065,7 +1148,7 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
                 evidence_notes.append(
                     f"30 厘米跳下快速反弹表现偏低（{dj30_rsi:.2f}，低于 {dj_rsi_min:.2f} 标准线），落地后回弹不够清脆"
                 )
-            elif has_strong_base and dj30_rsi < 1.95:
+            elif has_strong_base and dj30_rsi < round(0.5 * (dj_reg + dj_eli), 2):
                 penalties.append(44.0)
                 triggers["rebound"] = penalties[-1]
                 evidence_notes.append(f"深蹲与底盘力量不错，但 30 厘米跳下反弹（{dj30_rsi:.2f}）没有跟上力量水平")
@@ -1076,7 +1159,7 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
                     f"30 厘米反弹跳的触地用时为 {dj30_ct:g} 毫秒，超过本档 {dj_ct_max:g} 毫秒上限。复测时同时记录跳高。"
                 )
         if rsi_mod is not None:
-            sc_mrsi = _ruler_higher(rsi_mod, 0.45, 0.68, 0.90)
+            sc_mrsi = _ruler_higher(rsi_mod, mrsi_reg, mrsi_eli, mrsi_top)
             ttt_str = f" · 耗时 {ttt_ms/1000:.2f}秒" if ttt_ms else ""
             slow_takeoff = rsi_mod < mrsi_min or (ttt_ms is not None and ttt_ms > (750 if is_elite_mode else 850))
             if slow_takeoff and sc_mrsi >= 38.0 and not is_elite_mode:
@@ -1086,8 +1169,8 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
                 "current": f"起跳效率 {rsi_mod:.2f}{ttt_str}",
                 "score": sc_mrsi,
                 "zone": _zone_tag(sc_mrsi),
-                "regular_ref": "普通线 0.45（耗时≤0.85秒）",
-                "elite_ref": "精英线 0.68（耗时≤0.75秒）",
+                "regular_ref": f"普通线 {mrsi_reg:.2f}（耗时≤0.85秒）",
+                "elite_ref": f"精英线 {mrsi_eli:.2f}（耗时≤0.75秒）",
                 "note": "下蹲蓄力拖太久" if slow_takeoff else "起跳节奏干脆",
             })
             if rsi_mod < mrsi_min:
@@ -1101,33 +1184,34 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
 
     # 4) Barbell speed conversion (BCR), Takeoff Power (MCP), High-box hold (Gamma) & 10-Hop Endurance (SDI)
     if bcr is not None or mcp is not None:
-        if bcr is not None and (sq_rel is None or sq_rel >= 1.50):
-            sc_conv = _ruler_higher(bcr * 100.0, 56.0, 65.0, 76.0)
+        if bcr is not None and (sq_rel is None or sq_rel >= sq_reg):
+            sc_conv = _ruler_higher(bcr * 100.0, bcr_reg * 100.0, bcr_eli * 100.0, bcr_top * 100.0)
             mcp_tail = f" · 起跳爆发火力 {mcp:g}" if mcp else ""
             meters.append({
                 "label": "慢力气转快爆发比例",
                 "current": f"高翻占深蹲 {round(bcr*100)}%{mcp_tail}",
                 "score": sc_conv,
                 "zone": _zone_tag(sc_conv),
-                "regular_ref": "普通线 56%",
-                "elite_ref": "精英线 65%",
+                "regular_ref": f"普通线 {round(bcr_reg*100)}%",
+                "elite_ref": f"精英线 {round(bcr_eli*100)}%",
                 "note": "深蹲重但快速翻不起重量" if bcr < bcr_min else "力量向爆发转化顺畅",
             })
             if bcr < bcr_min:
                 penalties.append(43.0 + min(32.0, (bcr_min - bcr) * 240.0))
                 triggers["clean"] = penalties[-1]
+                bcr_pct_txt = f"{bcr*100:.1f}%" if round(bcr * 100) >= round(bcr_min * 100) else f"{round(bcr*100)}%"
                 evidence_notes.append(
-                    f"高翻重量只占深蹲的 {round(bcr*100)}%（理想应达 {round(bcr_min*100)}% 以上），说明腿部慢力气没能顺畅转化成快速爆发"
+                    f"高翻重量只占深蹲的 {bcr_pct_txt}（理想应达 {round(bcr_min*100)}% 以上），说明腿部慢力气没能顺畅转化成快速爆发"
                 )
         elif mcp is not None:
-            sc_mcp = _ruler_higher(mcp, 46.0, 62.0, 76.0)
+            sc_mcp = _ruler_higher(mcp, mcp_reg, mcp_eli, mcp_top)
             meters.append({
                 "label": "起跳瞬间爆发火力",
                 "current": f"{mcp:g} 瓦/公斤",
                 "score": sc_mcp,
                 "zone": _zone_tag(sc_mcp),
-                "regular_ref": "普通线 46",
-                "elite_ref": "精英线 62",
+                "regular_ref": f"普通线 {mcp_reg:g}",
+                "elite_ref": f"精英线 {mcp_eli:g}",
                 "note": "起跳蹬伸爆发偏弱" if mcp < mcp_min else "起跳爆发功率达标",
             })
             if mcp < mcp_min and has_strong_base:
@@ -1143,14 +1227,14 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
         )
 
     if sdi is not None:
-        sc_sdi = _ruler_lower(sdi, 12.0, 18.0, 30.0)
+        sc_sdi = _ruler_lower(sdi, sdi_eli, sdi_reg, 30.0)
         meters.append({
             "label": "连跳10次连续耐弹力",
             "current": f"后半程掉劲 {sdi:g}%",
             "score": sc_sdi,
             "zone": _zone_tag(sc_sdi),
-            "regular_ref": "普通线 掉劲≤18%",
-            "elite_ref": "精英线 掉劲≤12%",
+            "regular_ref": f"普通线 掉劲≤{sdi_reg:g}%",
+            "elite_ref": f"精英线 掉劲≤{sdi_eli:g}%",
             "note": "跳几下后小腿跟腱迅速泄劲" if sdi > sdi_max else "连续弹跳弹性持久",
         })
         if sdi > sdi_max:
@@ -1368,7 +1452,7 @@ def describe_conversion(d, n):
     if result:
         return {"grade": result["grade"], "note": result["note"] + "。"}
     evidence = f"深蹲达到体重的 {strength:.2f} 倍，双脚下蹲跳 {jump:g} 厘米。"
-    if strength < (1.60 if n.get("sex") == "female" else STRONG_SQUAT_BW):
+    if strength < (1.65 if normalize_sex(n.get("sex", "male")) == "female" else STRONG_SQUAT_BW):
         return {"grade": "暂不分档", "note": evidence + "还未达到这条队内规则的力量前提，结合实测力量和反弹表现分别判断。"}
     return {"grade": "达到转化目标", "note": evidence + "已达到队内的跳高目标。短触地回弹能力还要看反弹测试。"}
 

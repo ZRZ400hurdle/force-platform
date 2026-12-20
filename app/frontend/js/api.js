@@ -44,6 +44,12 @@ window.WorkbenchAPI = (function () {
       const qs = params.toString();
       return request("GET", `/api/v1/athletes/${encodeURIComponent(id)}/analysis${qs ? "?" + qs : ""}`);
     },
+    getAthleteProgress: (id, sessionId) => {
+      const params = new URLSearchParams();
+      if (sessionId != null && sessionId !== "") params.set("session_id", String(sessionId));
+      const qs = params.toString();
+      return request("GET", `/api/v1/athletes/${encodeURIComponent(id)}/progress${qs ? "?" + qs : ""}`);
+    },
     diagnose: (payload) => request("POST", "/api/v1/diagnose", payload),
     ingestSummary: (payload) => request("POST", "/api/v1/ingest/summary", payload),
     ingestCsv: (csvText, deduplicate = false, filename = "") => request("POST", "/api/v1/ingest/csv", { csv_text: csvText, deduplicate, filename }),

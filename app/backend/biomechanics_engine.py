@@ -902,8 +902,8 @@ def run_full_diagnosis(
     # --- 14-Subtype Parallel Boolean Scan ---
     measured = derived if not derived["imtp_is_proxy"] else dict(derived, dsi=None, imtp_rel=None)
     subtype_scan = _evaluate_14_subtypes(measured, norm)
-    archetype = _classify_12_archetype(measured, gate_a, tier_info, last_macro_archetype)
-    l2_24_code = _compute_l2_5d24_code(derived)
+    archetype = _classify_12_archetype(measured, gate_a, tier_info, last_macro_archetype, sex=norm["sex"])
+    l2_24_code = _compute_l2_5d24_code(derived, sex=norm["sex"])
 
     # --- Multi-Box DJ Optimal Curve & 30cm Tri-State Phase Space ---
     box_curve = _build_dj_box_curve(derived, norm)
@@ -1197,8 +1197,9 @@ def _compute_mahalanobis_and_safety_gate(
         reasons.append(f"单腿叉腰跌落跳高度失衡 {derived['ila_h_pct']:.1f}% > 15% 红线")
     if derived["cmj_asym_ecc"] is not None and abs(derived["cmj_asym_ecc"]) > 15.0:
         reasons.append(f"CMJ 离心制动期双侧不对称 {abs(derived['cmj_asym_ecc']):.1f}% > 15% 红线")
-    if derived["usr"] is not None and derived["usr"] < 0.42:
-        reasons.append(f"单腿反应保有率 USR={derived['usr']:.2f} < 0.42 塌陷红线")
+    usr_danger = float(standards.get_tier_spec("usr")["danger"])
+    if derived["usr"] is not None and derived["usr"] < usr_danger:
+        reasons.append(f"单腿反应保有率 USR={derived['usr']:.2f} < {usr_danger:g} 塌陷红线")
 
     complete = all(derived[k] is not None for k in ("cmj_asym_ecc", "ila_rsi_pct", "sl_ct_diff_ms", "tts_30_ms"))
     mahalanobis_triggered = complete and d_m2 > MAHALANOBIS_CHI2_CRITICAL_99
@@ -1207,12 +1208,14 @@ def _compute_mahalanobis_and_safety_gate(
             f"马氏距离隐性代偿预警 D_M²={d_m2:.2f} > χ²(4,0.99)=13.28 (p={p_value:.4f})，多指标联合偏离健康椭球"
         )
 
+    tts_reg, _ = standards.get_tier_pair("tts_30_ms")
+    asym_reg, _ = standards.get_tier_pair("cmj_asym_ecc_abs")
     veto = len(reasons) > 0
     warn = (not veto) and (
         (complete and d_m2 > MAHALANOBIS_CHI2_CRITICAL_95)
-        or (derived["ila_rsi_pct"] or 0.0) > 10.0
-        or (abs(derived["cmj_asym_ecc"] or 0.0) >= 10.0)
-        or (derived["tts_30_ms"] or 0.0) > 1100.0
+        or (derived["ila_rsi_pct"] or 0.0) > asym_reg
+        or (abs(derived["cmj_asym_ecc"] or 0.0) > asym_reg)
+        or (derived["tts_30_ms"] or 0.0) > tts_reg
     )
 
     return {
@@ -1348,6 +1351,19 @@ def _evaluate_14_subtypes(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
     def abs_gt(k: str, v: float) -> bool:
         return d.get(k) is not None and abs(d[k]) > v
 
+    sex = norm.get("sex", "male")
+    sq_reg, sq_eli = standards.get_tier_pair("sq_rel", sex)
+    dl_reg, dl_eli = standards.get_tier_pair("dl_rel", sex)
+    pc_reg, pc_eli = standards.get_tier_pair("pc_rel", sex)
+    imtp_reg, imtp_eli = standards.get_tier_pair("imtp_rel_measured", sex)
+    cmj_reg, cmj_eli = standards.get_tier_pair("cmj_h_cm", sex)
+    dj_reg, dj_eli = standards.get_tier_pair("dj30_rsi_ft", sex)
+    eur_lo, eur_hi = standards.get_tier_spec("eur", sex)["regular"]
+    dsi_lo, dsi_hi = standards.get_tier_spec("dsi_measured", sex)["regular"]
+    usr_reg, _ = standards.get_tier_pair("usr", sex)
+    tts_reg_s = standards.get_tier_pair("tts_30_ms", sex)[0] / 1000.0
+    tts_danger_s = float(standards.get_tier_spec("tts_30_ms", sex)["danger"]) / 1000.0
+
     cmj_h_m = norm.get("cmj_h_m")
     cmj_ttt_s = norm.get("cmj_ttt_s")
     dj30_ct_s = norm.get("dj30_ct_s")
@@ -1358,27 +1374,29 @@ def _evaluate_14_subtypes(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
     evaluations = [
         (
             "TYPE_01",
-            (lt("sq_rel", 1.50) and lt("dl_rel", 1.80)) or lt("imtp_rel", 3.50),
+            (lt("sq_rel", sq_reg) and lt("dl_rel", dl_reg)) or lt("imtp_rel", imtp_reg),
             f"SQ_rel={d['sq_rel']} BW, DL_rel={d['dl_rel']} BW, IMTP_rel={d['imtp_rel']} BW",
         ),
         (
             "TYPE_02",
-            gte("imtp_rel", 4.30) and gte("sq_rel", 1.85) and (lt("dsi", 0.60) or lt("pcr", 0.60) or lt("efr_100", 0.45)),
+            gte("imtp_rel", round(0.70 * imtp_eli + 0.30 * imtp_reg, 2))
+            and gte("sq_rel", round(0.80 * sq_eli + 0.20 * sq_reg, 2))
+            and (lt("dsi", dsi_lo) or lt("pcr", 0.60) or lt("efr_100", 0.45)),
             f"IMTP={d['imtp_rel']}BW, SQ={d['sq_rel']}BW, DSI={d['dsi']}, PCR={d['pcr']}, EFR100={d['efr_100']}",
         ),
         (
             "TYPE_03",
-            gt("eur", 1.30),
+            gt("eur", eur_hi),
             f"EUR={d['eur']}, SSI={d['ssi']}, EFR100={d['efr_100']}",
         ),
         (
             "TYPE_04",
-            gt("dsi", 0.80) and gt("pcr", 0.72) and (lt("imtp_rel", 4.30) or lt("sq_rel", 1.85)),
+            gt("dsi", dsi_hi) and gt("pcr", 0.72) and (lt("imtp_rel", round(0.70 * imtp_eli + 0.30 * imtp_reg, 2)) or lt("sq_rel", round(0.80 * sq_eli + 0.20 * sq_reg, 2))),
             f"DSI={d['dsi']}, PCR={d['pcr']}, IMTP={d['imtp_rel']}BW, SQ={d['sq_rel']}BW",
         ),
         (
             "TYPE_05",
-            gt("straight10_rsi_ft", 2.90) and gt("straight10_stiffness_n_m", 55250) and (dj30_ct_s is not None and dj30_ct_s <= 0.185) and lt("eur", 1.10),
+            gt("straight10_rsi_ft", 2.90) and gt("straight10_stiffness_n_m", 55250) and (dj30_ct_s is not None and dj30_ct_s <= 0.185) and lt("eur", eur_lo),
             f"直膝 FT/CT={d['straight10_rsi_ft']}, 刚度={d['straight10_stiffness_n_m']}N/m, CT30={d['dj30_ct_ms']}ms, EUR={d['eur']}",
         ),
         (
@@ -1390,7 +1408,7 @@ def _evaluate_14_subtypes(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
         ),
         (
             "TYPE_07",
-            ((cmj_h_m is not None and cmj_h_m >= 0.40) and lt("eti", 0.88) and (dj30_ct_s is not None and dj30_ct_s > 0.250))
+            ((cmj_h_m is not None and cmj_h_m >= (cmj_reg + 0.35 * (cmj_eli - cmj_reg)) / 100.0) and lt("eti", 0.88) and (dj30_ct_s is not None and dj30_ct_s > 0.250))
             or (delta_drop is not None and delta_drop < -0.15),
             f"CMJ={d['cmj_h_cm']}cm, ETI={d['eti']}, CT30={d['dj30_ct_ms']}ms, ΔRSI_drop={d['delta_rsi_drop_pct']}%",
         ),
@@ -1402,13 +1420,13 @@ def _evaluate_14_subtypes(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
         ),
         (
             "TYPE_09",
-            (gte("dj30_rsi_ft", 2.10) or gte("sq_rel", 1.85))
-            and (lt("ubr_rsi", 0.52) or lt("usr", 0.45) or gt("bld_h_pct", -2.0) or (sl_ct_mean_s is not None and sl_ct_mean_s > 0.280)),
+            (gte("dj30_rsi_ft", round(0.70 * dj_eli + 0.30 * dj_reg, 2)) or gte("sq_rel", round(0.80 * sq_eli + 0.20 * sq_reg, 2)))
+            and (lt("ubr_rsi", 0.52) or lt("usr", usr_reg) or gt("bld_h_pct", -2.0) or (sl_ct_mean_s is not None and sl_ct_mean_s > 0.280)),
             f"DJ30_RSI={d['dj30_rsi_ft']}, UBR={d['ubr_rsi']}, USR={d['usr']}, BLD={d['bld_h_pct']}%, SL_CT={d['sl_ct_mean_ms']}ms",
         ),
         (
             "TYPE_10",
-            lt("bld_h_pct", -18.0) and gt("ubr_rsi", 0.65) and (lt("sq_rel", 1.90) or lt("dsi", 0.68)),
+            lt("bld_h_pct", -18.0) and gt("ubr_rsi", 0.65) and (lt("sq_rel", sq_eli) or lt("dsi", 0.68)),
             f"BLD_H={d['bld_h_pct']}%, UBR={d['ubr_rsi']}, SQ_rel={d['sq_rel']}BW, DSI={d['dsi']}",
         ),
         (
@@ -1418,18 +1436,18 @@ def _evaluate_14_subtypes(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
         ),
         (
             "TYPE_12",
-            gt("apr", 0.93) or (gte("sq_rel", 1.90) and lt("dl_rel", 2.00) and lt("pc_rel", 1.15)),
+            gt("apr", 0.93) or (gte("sq_rel", sq_eli) and lt("dl_rel", round(0.60 * dl_eli + 0.40 * dl_reg, 2)) and lt("pc_rel", round(0.60 * pc_eli + 0.40 * pc_reg, 2))),
             f"APR={d['apr']}, SQ_rel={d['sq_rel']}BW, DL_rel={d['dl_rel']}BW, PC_rel={d['pc_rel']}BW",
         ),
         (
             "TYPE_13",
-            lt("apr", 0.74) and gte("dl_rel", 2.10) and (lt("eti", 0.92) or (tts_30_s is not None and tts_30_s > 1.15)),
+            lt("apr", 0.74) and gte("dl_rel", round(0.80 * dl_eli + 0.20 * dl_reg, 2)) and (lt("eti", 0.92) or (tts_30_s is not None and tts_30_s > tts_reg_s)),
             f"APR={d['apr']}, DL_rel={d['dl_rel']}BW, ETI={d['eti']}, TTS={d['tts_30_ms']}ms",
         ),
         (
             "TYPE_14",
-            (tts_30_s is not None and tts_30_s > 1.30)
-            or (tts_30_s is not None and tts_30_s > 1.10 and gt("land_pf_bw", 4.50))
+            (tts_30_s is not None and tts_30_s > tts_danger_s)
+            or (tts_30_s is not None and tts_30_s > tts_reg_s and gt("land_pf_bw", 4.50))
             or abs_gt("tts_asym", 20.0),
             f"TTS30={d['tts_30_ms']}ms, LAND_PF={d['land_pf_bw']}BW, TTS_ASYM={d['tts_asym']}%",
         ),
@@ -1463,6 +1481,7 @@ def _classify_12_archetype(
     gate_a: dict[str, Any],
     tier_info: dict[str, Any],
     last_macro_archetype: dict[str, Any] | None,
+    sex: str = "male",
 ) -> dict[str, Any]:
     """
     Deterministic Primary Coupled Archetype (A01..A12) from the 4 Cross-Test Differential Clusters.
@@ -1475,11 +1494,24 @@ def _classify_12_archetype(
             "note": "L3 赛季高频监控模式：宏观周期画像已冻结继承最近一次全量评测结果，当前仅动态微调周容量与强度系数。",
         }
 
+    imtp_reg, imtp_eli = standards.get_tier_pair("imtp_rel_measured", sex)
+    sq_reg, sq_eli = standards.get_tier_pair("sq_rel", sex)
+    dl_reg, dl_eli = standards.get_tier_pair("dl_rel", sex)
+    dj_reg, dj_eli = standards.get_tier_pair("dj30_rsi_ft", sex)
+    rfd_reg, rfd_eli = standards.get_tier_pair("rfd_bw_s", sex)
+    rfdi_reg, rfdi_eli = standards.get_tier_pair("rfdi_pct", sex)
+    bcr_reg, bcr_eli = standards.get_tier_pair("bcr", sex)
+    usr_reg, _ = standards.get_tier_pair("usr", sex)
+    eur_lo, eur_hi = standards.get_tier_spec("eur", sex)["regular"]
+    dsi_lo, dsi_hi = standards.get_tier_spec("dsi_measured", sex)["regular"]
+    tts_reg, _ = standards.get_tier_pair("tts_30_ms", sex)
+    tts_danger = float(standards.get_tier_spec("tts_30_ms", sex)["danger"])
+
     imtp = d.get("imtp_rel")
     dsi = d.get("dsi")
     bcr = d.get("bcr")
     eta250 = d.get("eta_250")
-    rfd = d.get("rfd_peak")
+    rfd_bw = d.get("rfd_bw_s")
     eur = d.get("eur")
     ttt = d.get("cmj_ttt_ms")
     dj30_rsi = d.get("dj30_rsi_ft")
@@ -1494,44 +1526,44 @@ def _classify_12_archetype(
     sq = d.get("sq_rel")
     dl = d.get("dl_rel")
 
-    # Deterministic hierarchical discrimination across the 12 coupled archetypes
+    # Deterministic hierarchical discrimination across the 12 coupled archetypes (sex-stratified!)
     code = "A01"
-    if (dj30_rsi or 0) >= 2.35 and ((tts or 0) > 1300 or ((tts or 0) > 1100 and (land_pf or 0) > 4.5)):
+    if (dj30_rsi or 0) >= dj_eli and ((tts or 0) > tts_danger or ((tts or 0) > tts_reg and (land_pf or 0) > 4.5)):
         code = "A11"  # 高刚度脆性弹簧型（能弹不能刹）
-    elif (imtp is not None and imtp >= 4.80) and ((dsi is not None and dsi < 0.60) or (eta250 is not None and eta250 < 72) or (rfd is not None and rfd < 9500)):
+    elif (imtp is not None and imtp >= imtp_eli) and ((dsi is not None and dsi < dsi_lo) or (eta250 is not None and eta250 < rfdi_reg) or (rfd_bw is not None and rfd_bw < rfd_reg)):
         code = "A02"  # 绝对力冗余-点火滞后型
-    elif (imtp is not None and imtp < 4.50) and (dsi is not None and dsi > 0.80) and (bcr is not None and bcr < 0.58):
+    elif (imtp is not None and imtp < imtp_eli) and (dsi is not None and dsi > dsi_hi) and (bcr is not None and bcr < bcr_reg):
         code = "A04"  # 空身弹簧-扛荷塌陷型
-    elif (imtp is not None and imtp < 4.50) and (dsi is not None and dsi > 0.80) and ((sq or 9) < 1.65 or (dl or 9) < 1.95):
+    elif (imtp is not None and imtp < imtp_eli) and (dsi is not None and dsi > dsi_hi) and ((sq or 9) < 0.5 * (sq_reg + sq_eli) or (dl or 9) < 0.5 * (dl_reg + dl_eli)):
         code = "A05"  # 纯力量天花板受限型
-    elif (usr is not None and usr < 0.45) or (ila is not None and ila > 15.0):
+    elif (usr is not None and usr < usr_reg) or (ila is not None and ila > 15.0):
         code = "A10"  # 单腿叉腰刚度坍塌型
-    elif (gamma is not None and gamma < 0.88) and (dj30_rsi is not None and dj30_rsi >= 2.0):
+    elif (gamma is not None and gamma < 0.88) and (dj30_rsi is not None and dj30_rsi >= 0.55 * dj_eli + 0.45 * dj_reg):
         code = "A09"  # 高冲击离心屈服型
-    elif (eur is not None and eur > 1.30) and (ttt is not None and ttt > 700):
+    elif (eur is not None and eur > eur_hi) and (ttt is not None and ttt > 700):
         code = "A07"  # 深度反弓依赖-启动迟缓型
-    elif (eur is not None and eur < 1.10) and (imtp is not None and imtp >= 4.5):
+    elif (eur is not None and eur < eur_lo) and (imtp is not None and imtp >= imtp_eli):
         code = "A08"  # 刚性向心-弹性失用型
-    elif (hk is not None and hk > 1.32) and (imtp is not None and imtp >= 4.7):
+    elif (hk is not None and hk > 1.32) and (imtp is not None and imtp >= imtp_eli):
         code = "A06"  # 髋强膝弱-后链偏科型
-    elif (bcr is not None and bcr >= 0.66) and (dj30_ct is not None and dj30_ct > 235):
+    elif (bcr is not None and bcr >= bcr_eli) and (dj30_ct is not None and dj30_ct > 235):
         code = "A03"  # 杠铃内行-空身慢弹型
     elif sdi is not None and sdi > 18.0:
         code = "A12"  # 峰值尚可-连续刚度速衰型
     elif (
-        (imtp is not None and imtp >= 4.90)
-        and (eta250 is None or eta250 >= 80.0)
-        and (rfd is None or rfd >= 12000.0)
-        and (dsi is None or 0.60 <= dsi <= 0.80)
+        (imtp is not None and imtp >= imtp_eli)
+        and (eta250 is None or eta250 >= rfdi_eli)
+        and (rfd_bw is None or rfd_bw >= rfd_eli)
+        and (dsi is None or dsi_lo <= dsi <= dsi_hi)
         and (sdi is None or sdi < 14.0)
         and not gate_a["veto"]
     ):
         code = "A01"  # 六边形全能高阶爆发型
     else:
         # Nearest deterministic bottleneck fallback without randomness
-        if imtp is not None and imtp < 4.50 and dsi is not None and dsi > .80:
+        if imtp is not None and imtp < imtp_eli and dsi is not None and dsi > dsi_hi:
             code = "A05"
-        elif dsi is not None and dsi < 0.60:
+        elif dsi is not None and dsi < dsi_lo:
             code = "A02"
         elif sdi is not None and sdi > 16.0:
             code = "A12"
@@ -1554,22 +1586,28 @@ def _classify_12_archetype(
     }
 
 
-def _compute_l2_5d24_code(d: dict[str, Any]) -> dict[str, str]:
+def _compute_l2_5d24_code(d: dict[str, Any], sex: str = "male") -> dict[str, str]:
     """
     Backward-compatible 5-Dimension 24-Subtype base workbench mapping
     (Strength × Velocity/DSI × SSC × Symmetry × Braking) for L2 field fallback.
     """
+    sq_reg, sq_eli = standards.get_tier_pair("sq_rel", sex)
+    eur_lo, eur_hi = standards.get_tier_spec("eur", sex)["regular"]
+    dsi_lo, dsi_hi = standards.get_tier_spec("dsi_measured", sex)["regular"]
+    asym_reg, _ = standards.get_tier_pair("cmj_asym_ecc_abs", sex)
+    tts_reg, _ = standards.get_tier_pair("tts_30_ms", sex)
+
     sq = d.get("sq_rel")
     dsi = d.get("dsi")
     eur = d.get("eur")
     ila = d.get("ila_rsi_pct") or abs(d.get("cmj_asym_ecc") or 0.0)
     tts = d.get("tts_30_ms")
 
-    dim_str = "S+" if (sq is not None and sq >= 1.80) else "S-"
-    dim_vel = "V-" if (dsi is not None and dsi < 0.60) else ("V+" if (dsi is not None and dsi > 0.80) else "V0")
-    dim_ssc = "E+" if (eur is not None and eur >= 1.10) else "E-"
-    dim_sym = "A!" if ila >= 10.0 else "A0"
-    dim_brk = "B!" if (tts is not None and tts > 1250) else "B0"
+    dim_str = "S+" if (sq is not None and sq >= round(0.75 * sq_eli + 0.25 * sq_reg, 2)) else "S-"
+    dim_vel = "V-" if (dsi is not None and dsi < dsi_lo) else ("V+" if (dsi is not None and dsi > dsi_hi) else "V0")
+    dim_ssc = "E+" if (eur is not None and eur_lo <= eur <= eur_hi) else "E-"
+    dim_sym = "A!" if ila > asym_reg else "A0"
+    dim_brk = "B!" if (tts is not None and tts > tts_reg) else "B0"
 
     # Map (2 × 3 × 2 × 2 = 24 core combinations)
     idx_s = 0 if dim_str == "S+" else 1
@@ -1693,12 +1731,18 @@ def _compute_mass_exchange_and_roi(d: dict[str, Any], norm: dict[str, Any]) -> d
     breakeven_imtp_gain_n = round(2.0 * G_ACCEL * (imtp_n / (bw * G_ACCEL)), 0) if imtp_n else None
 
     # Marginal ROI sensitivity (partial derivative * realistic 6-week trainable increment)
+    sex = norm.get("sex", "male")
+    tts_reg, tts_eli = standards.get_tier_pair("tts_30_ms", sex)
+    imtp_reg, imtp_eli = standards.get_tier_pair("imtp_rel_measured", sex)
+    rfdi_reg, rfdi_eli = standards.get_tier_pair("rfdi_pct", sex)
+    bcr_reg, bcr_eli = standards.get_tier_pair("bcr", sex)
+    sdi_reg, sdi_eli = standards.get_tier_pair("sdi_10_pct", sex)
     candidates = []
-    if d["tts_30_ms"] is not None and d["tts_30_ms"] > 1100:
-        gap = (d["tts_30_ms"] - 980.0) / 150.0
+    if d["tts_30_ms"] is not None and d["tts_30_ms"] > tts_reg:
+        gap = (d["tts_30_ms"] - tts_eli) / 150.0
         candidates.append({
             "target": "30cm 落地刹停与本体减速控制 (TTS)",
-            "metric": f"当前 {d['tts_30_ms']:.0f}ms → 目标 <1050ms",
+            "metric": f"当前 {d['tts_30_ms']:.0f}ms → 目标 ≤{tts_reg:g}ms（精英 ≤{tts_eli:g}ms）",
             "roi_score": round(min(98.0, 62.0 + gap * 16.0), 1),
             "leverage_type": "P0 安全解锁",
             "why": "解除 P0 熔断红线后方能解锁高冲击增强式收益，损伤风险下降边际回报最高。",
@@ -1707,13 +1751,13 @@ def _compute_mass_exchange_and_roi(d: dict[str, Any], norm: dict[str, Any]) -> d
         gap = (d["ila_rsi_pct"] - 8.0) / 4.0
         candidates.append({
             "target": f"单腿叉腰跌落对称与 {d['weak_side']} 补强",
-            "metric": f"当前失衡 {d['ila_rsi_pct']:.1f}% → 目标 <8%",
+            "metric": f"当前失衡 {d['ila_rsi_pct']:.1f}% → 目标 ≤8%",
             "roi_score": round(min(96.0, 58.0 + gap * 14.0), 1),
             "leverage_type": "P0/P1 动力链对称",
             "why": "消除健侧代偿泄漏，单脚起跳与变向推进力传递效率直接提升。",
         })
     if not d["imtp_is_proxy"] and d["dsi"] is not None and d["dsi"] > .80:
-        gap = max(0.0, 4.85 - d["imtp_rel"]) + max(0.0, (d["dsi"] or 0.7) - 0.75) * 4.0
+        gap = max(0.0, imtp_eli - d["imtp_rel"]) + max(0.0, (d["dsi"] or 0.7) - 0.75) * 4.0
         candidates.append({
             "target": "绝对最大力量底盘扩容 (IMTP / 后深蹲)",
             "metric": f"IMTP {d['imtp_rel']:.2f}BW (DSI {d['dsi']})",
@@ -1722,19 +1766,19 @@ def _compute_mass_exchange_and_roi(d: dict[str, Any], norm: dict[str, Any]) -> d
             "why": "当前神经动用率已接近上限，每增 +0.3BW 等长峰值力可直接拉升纵跳天花板。",
         })
     if not d["imtp_is_proxy"] and d["dsi"] is not None and d["dsi"] < .60:
-        gap = max(0.0, 0.65 - (d["dsi"] or 0.65)) * 18.0 + max(0.0, 80.0 - (d["eta_250"] or 80.0)) * 0.15
+        gap = max(0.0, 0.65 - (d["dsi"] or 0.65)) * 18.0 + max(0.0, rfdi_eli - (d["eta_250"] or rfdi_eli)) * 0.15
         candidates.append({
             "target": "250ms 早期点火速率与弹道转化 (高翻 / VBT)",
-            "metric": f"DSI {d['dsi']} · η250 {d['eta_250']}% · RFD {d['rfd_peak']}N/s",
+            "metric": f"DSI {d['dsi']} · η250 {d['eta_250']}% · RFD {d['rfd_bw_s']}BW/s",
             "roi_score": round(min(95.0, 60.0 + gap * 12.0), 1),
             "leverage_type": "P1 速度转化",
             "why": "沉睡力量库存巨大，释放 250ms 内有效募集无需增重即可立竿见影提升实战爆发。",
         })
-    if d["sdi_10_pct"] is not None and d["sdi_10_pct"] > 15.0:
-        gap = (d["sdi_10_pct"] - 12.0) / 5.0
+    if d["sdi_10_pct"] is not None and d["sdi_10_pct"] > sdi_reg:
+        gap = (d["sdi_10_pct"] - sdi_eli) / 5.0
         candidates.append({
             "target": "连续反应刚度耐力 (十连跳叉腰簇组)",
-            "metric": f"SDI10 {d['sdi_10_pct']}% → 目标 <12%",
+            "metric": f"SDI10 {d['sdi_10_pct']}% → 目标 ≤{sdi_eli:g}%",
             "roi_score": round(min(90.0, 54.0 + gap * 15.0), 1),
             "leverage_type": "P3 刚度维持",
             "why": "锁死末节高疲劳状态下的跟腱串联弹性刚度，降低跟腱炎与后程掉速。",
@@ -1748,11 +1792,11 @@ def _compute_mass_exchange_and_roi(d: dict[str, Any], norm: dict[str, Any]) -> d
             "leverage_type": "P2 离心抗冲击",
             "why": "脱敏腱器官保护性抑制，将 30cm 以上的下落动能真正转化为向上反弹冲量。",
         })
-    if d["bcr"] is not None and d["bcr"] < 0.62:
+    if d["bcr"] is not None and d["bcr"] < bcr_reg:
         candidates.append({
             "target": "外负荷对抗传力 (悬挂高翻 BCR 提升)",
-            "metric": f"BCR {d['bcr']:.2f} → 目标 0.65+",
-            "roi_score": round(min(87.0, 55.0 + (0.65 - d["bcr"]) * 180.0), 1),
+            "metric": f"BCR {d['bcr']:.2f} → 目标 ≥{bcr_eli:.2f}",
+            "roi_score": round(min(87.0, 55.0 + (bcr_eli - d["bcr"]) * 180.0), 1),
             "leverage_type": "P1 躯干传力",
             "why": "提升有对抗、带负荷场景下的下肢到躯干三关节动量传递效率。",
         })

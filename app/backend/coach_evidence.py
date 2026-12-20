@@ -1,6 +1,9 @@
 """Only observations from this session, shared by the roster and individual views."""
 from __future__ import annotations
 
+from .signal_core import compute_bilateral_asymmetry
+from .standards import get_tier_pair
+
 from math import isfinite
 
 
@@ -143,9 +146,11 @@ def collect_measures(diag, rtp, landing):
             if key == "land_pf_bw" and _valid(value):
                 bounds = ["watch", 4.5]
             if key in ("tts_l_ms", "tts_r_ms") and not _valid(d.get("tts_30_ms")):
-                bounds = ["watch", 1100]
+                tts_reg, _ = get_tier_pair("tts_30_ms")
+                bounds = ["watch", tts_reg]
             if key == "dj45_ct_ms":
-                bounds = ["watch", 250]
+                ct_reg, _ = get_tier_pair("dj30_ct_ms")
+                bounds = ["watch", ct_reg]
             if key == "straight10_rsi_ft":
                 bounds = ["floor", 2.1]
             if key == "straight10_stiffness_n_m":
@@ -153,17 +158,20 @@ def collect_measures(diag, rtp, landing):
             add(key, track, label, value, unit, bounds=bounds)
 
     if protocol != "single":
-        difference("cmj_asym_power", "push", "蹬伸峰值功率左右差", d.get("cmj_asym_power"), 10, 6)
+        con_reg, con_eli = get_tier_pair("cmj_asym_con_abs")
+        difference("cmj_asym_power", "push", "蹬伸峰值功率左右差", d.get("cmj_asym_power"), con_reg, con_eli)
     if landing:
-        difference("wave_landing", "landing", "落地后 200 毫秒内两板峰值差", landing["pct"], 15, 10)
+        land_reg, land_eli = get_tier_pair("tts_asym_abs")
+        difference("wave_landing", "landing", "落地后 200 毫秒内两板峰值差", landing["pct"], land_reg, land_eli)
+    iso_reg, iso_eli = get_tier_pair("sl_cmj_asym_pct")
     for key, entry in rtp.items():
         if key == "sl_cmj":
             continue
         track = "calf" if "ankle" in key else "posterior" if key == "posterior_iso" else "push"
         left, right = entry["left"], entry["right"]
         if left and right:
-            difference(key, track, entry["label"] + "左右差", 200 * (left - right) / (left + right),
-                       10, 6 if key == "hip_iso" else 8)
+            asym = compute_bilateral_asymmetry(left, right)["signed_asym_pct"]
+            difference(key, track, entry["label"] + "左右差", asym, iso_reg, iso_eli)
         else:
             add(key, track, ("左" if left else "右") + entry["label"], left or right, entry["unit"])
     # A team may import just one side, one box or one early force sample.

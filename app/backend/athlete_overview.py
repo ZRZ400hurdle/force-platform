@@ -5,6 +5,12 @@ from math import isclose, isfinite
 
 from .constants import G_ACCEL
 from .measurement_ratios import EXTRA_FIELDS
+from .standards import (
+    OVERVIEW_ISO_SPECS,
+    dj30_rsi_jh_limits,
+    get_tier_pair,
+    normalize_sex,
+)
 
 FIELDS = {
     **EXTRA_FIELDS,
@@ -121,7 +127,8 @@ def _iso(n, raw, name):
 def build_overview(raw, n, d, framework, wave=None):
     """Keep nulls in storage/API. The renderer alone draws nulls at the origin."""
     benchmarks = {item["key"]: item for item in framework["tier_benchmarks"]}
-    female = n.get("sex") == "female"
+    sex = normalize_sex(n.get("sex", "male"))
+    female = sex == "female"
     rows = []
 
     def add(key, value, unit, limits, basis, source, *, provisional=False, protocol=""):
@@ -135,34 +142,42 @@ def build_overview(raw, n, d, framework, wave=None):
         return [row[group + "_bounds"][i] for group in ("regular", "elite")]
 
     add("imtp", None if d["imtp_is_proxy"] else d.get("imtp_rel"), "BW", limits("imtp_rel_measured"),
-        "双腿等长大腿中段拉总峰值力 ÷ 体重力", "工作台分组线 · 排除推算拉力")
+        "双腿等长大腿中段拉总峰值力 ÷ 体重力", benchmarks["imtp_rel_measured"]["source"])
     if not d.get("dj30_rsi_jh") and not d.get("dj30_rsi_ft") and n.get("pogo_selected_rsi"):
-        add("rsi", n["pogo_selected_rsi"], "m/s", [1.2, 1.68], "选中直腿反弹的跳高 / 触地时间均值",
+        pogo_lims = [0.60, 0.95] if female else [0.80, 1.25]
+        add("rsi", n["pogo_selected_rsi"], "m/s", pogo_lims, "选中直腿反弹的跳高 / 触地时间均值",
             "自由直腿跳 · 仅作示意，单独设置参考线", provisional=True, protocol="pogo_free")
     elif d.get("dj30_rsi_jh") is not None or d.get("dj30_rsi_ft") is None:
-        add("rsi", d.get("dj30_rsi_jh"), "m/s", [1.2, 1.68], "30 cm 跌落跳的跳高（米）÷ 触地时间（秒）",
-            "VALD 高度法 · UKSCA 男子样本均值与均值加两倍标准差，仅作分组参考",
-            provisional=female, protocol="jh")
+        ct_s = n.get("dj30_ct_s")
+        jh_lims = dj30_rsi_jh_limits(ct_s=ct_s, sex=sex)
+        ft_reg, ft_eli = get_tier_pair("dj30_rsi_ft", sex)
+        jh_src = (
+            f"VALD/冠能 30 cm 跌落跳统一标准（由 FT/CT {ft_reg:g}/{ft_eli:g} 按实测触地 {ct_s*1000:.0f} ms 精确换算，两口径评级一致）"
+            if ct_s and ct_s > 0
+            else f"VALD/冠能 30 cm 跌落跳高度法参考（由 FT/CT {ft_reg:g}/{ft_eli:g} 换算）"
+        )
+        add("rsi", d.get("dj30_rsi_jh"), "m/s", jh_lims, "30 cm 跌落跳的跳高（米）÷ 触地时间（秒）",
+            jh_src, provisional=False, protocol="jh")
     else:
         add("rsi", d["dj30_rsi_ft"], "FT/CT", limits("dj30_rsi_ft"),
-            "30 cm 跌落跳的腾空时间 ÷ 触地时间", "工作台时间比标准 · 与高度法分开比较", protocol="ft")
+            "30 cm 跌落跳的腾空时间 ÷ 触地时间", benchmarks["dj30_rsi_ft"]["source"], protocol="ft")
     sj_valid = n.get("sj_qc_status") in (None, "", "valid") and (n.get("sj_pre_dip_pct") or 0) <= 5
     akimbo = n.get("cmj_protocol") == "akimbo"
     eur = d.get("eur") if akimbo and sj_valid else None
     eur_ref = benchmarks["eur"]
     add("eur", eur, "", [eur_ref["regular_bounds"], eur_ref["elite_bounds"]],
-        "双脚叉腰下蹲跳 ÷ 同测高法静蹲跳",
-        "工作台均衡区间 · VALD 提醒结合两项绝对高度")
+        "双脚叉腰下蹲跳 ÷ 同测高法静蹲跳（平衡区间指标，过高属静蹲跳偏弱而非更优）",
+        eur_ref["source"])
     hip, note, protocol = _iso(n, raw, "hip")
     support = n.get("hip_system_weight_n")
     weight_ratio = support / n["bw_n"] if _positive(support) else .25
-    base = [1.95, 2.15] if female else [2.2, 3.0]
+    hip_spec = OVERVIEW_ISO_SPECS["hip_xsw"]
+    base = list(hip_spec[sex])
     add("hip", hip, "BW", [round(x * weight_ratio, 4) for x in base], note,
-        ("VALD 桥式支撑力换算" + (" · 女子团队项目区间上下限" if female else " · 男子团队与精英田径参考"))
-        if support else "按支撑力约占体重 25% 示意，录入桥式起始支撑力或设定队内线后分级",
+        hip_spec["source"] if support else "按支撑力约占体重 25% 示意，录入桥式起始支撑力或设定队内线后分级",
         provisional=not bool(support), protocol="hip")
-    add("sj", n["sj_h_m"] * 100 if sj_valid and n.get("sj_h_m") else None, "cm", limits("sj_h_cm") if female else [38.3, 45.8],
-        "静止半蹲后直接起跳的高度", "工作台女子标准" if female else "VALD 美式橄榄球样本 · NCAA 中位数 / NFL 第 75 百分位")
+    add("sj", n["sj_h_m"] * 100 if sj_valid and n.get("sj_h_m") else None, "cm", limits("sj_h_cm"),
+        "静止半蹲后直接起跳的高度", benchmarks["sj_h_cm"]["source"])
     left, right = n.get("sl_cmj_l_h_cm"), n.get("sl_cmj_r_h_cm")
     legs = [v for v in (left, right) if _positive(v)]
     single = n.get("sl_dl_cmj_pct") if akimbo else None
@@ -171,20 +186,24 @@ def build_overview(raw, n, d, framework, wave=None):
         single = min(legs) / (n["cmj_h_m"] * 100) * 100
         desc = "较低侧" if len(legs) == 2 else "只测左侧" if left else "只测右侧"
         note = f"{desc} {min(legs):g} cm ÷ 双脚 {d['cmj_h_cm']:g} cm"
-    add("single", single, "%", [round(v * 100, 2) for v in limits("sl_dl_ratio")], note, "工作台单脚 / 双脚标准")
+    add("single", single, "%", [round(v * 100, 2) for v in limits("sl_dl_ratio")], note, benchmarks["sl_dl_ratio"]["source"])
     ankle, note, protocol = _iso(n, raw, "ankle")
     if protocol in ("calf_iso_bw", "seated_ankle"):
-        add("ankle", ankle, "BW", [1.63, 1.86], note, "坐姿踝伸研究样本均值，仅作对照，需队内校准",
+        seated_spec = OVERVIEW_ISO_SPECS["ankle_seated_bw"]
+        add("ankle", ankle, "BW", list(seated_spec[sex]), note, seated_spec["source"],
             provisional=True, protocol="seated")
     else:
-        add("ankle", ankle, "BW", [2.75, 2.9] if female else [3.1, 4], note,
-            "VALD 跑姿踝推 · 女子团队项目区间上下限" if female else "VALD 跑姿踝推 · 男子团队与精英田径参考",
+        stand_spec = OVERVIEW_ISO_SPECS["ankle_standing_bw"]
+        add("ankle", ankle, "BW", list(stand_spec[sex]), note, stand_spec["source"],
             protocol="standing")
     shoulder_note = "俯卧单臂 I 位手压净峰值力，扣除静置臂重"
     if n.get("ash_i_l_n") and n.get("ash_i_r_n"):
         shoulder_note = f"左 {n['ash_i_l_n']:.2f} N / 右 {n['ash_i_r_n']:.2f} N，取较低侧"
-    add("press", n.get("prone_press_peak_n"), "N", [100, 150], shoulder_note,
-        "ASH-I 队内示例，未校准前仅显示成绩", provisional=True)
+    ash_spec = OVERVIEW_ISO_SPECS["ash_i_n_kg"]
+    bw_kg = n.get("bw_kg") or (75.0 if not female else 62.0)
+    ash_lims = [round(ash_spec[sex][0] * bw_kg, 1), round(ash_spec[sex][1] * bw_kg, 1)]
+    add("press", n.get("prone_press_peak_n"), "N", ash_lims, shoulder_note,
+        ash_spec["source"], provisional=True)
 
     times = [(n.get(f"tts_{s}_ms"), label) for s, label in (("l", "左"), ("r", "右"))]
     times = [(v, label) for v, label in times if _positive(v)]
@@ -195,8 +214,16 @@ def build_overview(raw, n, d, framework, wave=None):
         tts = None
     text = " / ".join(f"{side} {v:g} ms" for v, side in times)
     add("tts", tts, "ms", limits("tts_30_ms"), text or "30 cm 单腿落地至站稳",
-        "工作台稳定时间上限 · 两侧取较慢值")
-    for key, prefix in (("pull", "sl_imtp"), ("push", "cmj_pf")):
+        benchmarks["tts_30_ms"]["source"])
+    # Bilateral symmetry LSI = 100% - Asymmetry%, unified directly with TIER_SPECS!
+    con_reg, con_eli = get_tier_pair("cmj_asym_con_abs", sex)
+    sl_reg, sl_eli = get_tier_pair("sl_cmj_asym_pct", sex)
+    lsi_push = [round(100.0 - con_reg, 2), round(100.0 - con_eli, 2)]  # [90, 94]
+    lsi_single = [round(100.0 - sl_reg, 2), round(100.0 - sl_eli, 2)]  # [90, 92]
+    for key, prefix, lsi_lims, lsi_src in (
+        ("pull", "sl_imtp", lsi_single, "VALD 对称标准 · 低侧 ÷ 高侧（普通 ≥90% / 精英 ≥92%，与左右差 ≤10%/≤8% 等价）"),
+        ("push", "cmj_pf", lsi_push, "VALD 推蹬对称标准 · 低侧 ÷ 高侧（普通 ≥90% / 精英 ≥94%，与左右差 ≤10%/≤6% 等价）"),
+    ):
         value, note = _pair(n.get(prefix + "_l_n"), n.get(prefix + "_r_n"), "N")
         if value is None and n.get(prefix + "_lsi_pct"):
             value, note = n[prefix + "_lsi_pct"], "设备报告的低侧 / 高侧"
@@ -208,8 +235,9 @@ def build_overview(raw, n, d, framework, wave=None):
                 if peaks:
                     value, note = _pair(*peaks, "BW")
                     note = "历史曲线采样估算 · " + note
-        add(key, value, "%", [90, 95], note, "队内对称性目标 · 低侧 ÷ 高侧")
+        add(key, value, "%", lsi_lims, note, lsi_src)
     value, note = _pair(left, right, "cm")
-    add("height", value or n.get("sl_cmj_lsi_pct"), "%", [90, 95],
-        note or "设备报告的单腿跳高对称指数", "队内对称性目标 · 低侧 ÷ 高侧")
-    return {"sex": n.get("sex", "male"), "ability": rows[:8], "warning": rows[8:]}
+    add("height", value or n.get("sl_cmj_lsi_pct"), "%", lsi_single,
+        note or "设备报告的单腿跳高对称指数",
+        "VALD 单腿对称标准 · 低侧 ÷ 高侧（普通 ≥90% / 精英 ≥92%，与左右差 ≤10%/≤8% 等价）")
+    return {"sex": sex, "ability": rows[:8], "warning": rows[8:]}

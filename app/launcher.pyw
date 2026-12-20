@@ -26,16 +26,28 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 APP_DIR = ROOT_DIR / "app"
 PROFILE_DIR = ROOT_DIR / "data" / "app_window_profile"
 
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
 
 def service_version() -> str | None:
     try:
+        from backend import standards
+
         # Always reach the local workbench directly, including when a system proxy is offline.
         direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with direct.open(HEALTH_URL, timeout=1.5) as resp:
             info = json.load(resp)
             desired = "gateway" if "--gateway" in sys.argv else "research"
-            if (info.get("service") == "force-plate-biomechanics-workbench"
-                    and info.get("status") == "ok" and info.get("mode") == desired):
+            if (
+                info.get("service") == "force-plate-biomechanics-workbench"
+                and info.get("status") == "ok"
+                and info.get("mode") == desired
+            ):
+                if info.get("standards_version") != standards.VERSION:
+                    return "legacy-standards"
+                if desired == "research" and not info.get("has_progress_report"):
+                    return "legacy-no-progress"
                 return info.get("version", "legacy")
             return None
     except (OSError, ValueError, AttributeError):
@@ -62,7 +74,7 @@ def start_backend_if_needed() -> None:
     # A detached previous build can survive closing its window. Leave it alone.
     free = None
     # Keep the web bookmark stable across restarts, without taking over other services.
-    for candidate in (18767, 18765, 18766, *range(18768, 18775)):
+    for candidate in (18767, 18765, 18766, *range(18768, 18785)):
         PORT = candidate
         BASE_URL = f"http://{HOST}:{PORT}"
         HEALTH_URL = f"{BASE_URL}/api/v1/health"

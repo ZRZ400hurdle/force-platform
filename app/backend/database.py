@@ -24,6 +24,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
+from .standards import normalize_sex
+
 
 class WorkbenchDB:
     def __init__(self, db_path: Path) -> None:
@@ -56,6 +58,7 @@ class WorkbenchDB:
                     jersey TEXT DEFAULT '',
                     team TEXT DEFAULT '西南大学附中篮球队',
                     sport_position TEXT NOT NULL DEFAULT 'basketball_guard',
+                    sex TEXT NOT NULL DEFAULT 'male',
                     profile_tag TEXT DEFAULT '',
                     notes TEXT DEFAULT '',
                     created_at TEXT NOT NULL
@@ -93,6 +96,9 @@ class WorkbenchDB:
                 );
                 """
             )
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(athletes)").fetchall()}
+            if "sex" not in cols:
+                conn.execute("ALTER TABLE athletes ADD COLUMN sex TEXT NOT NULL DEFAULT 'male'")
 
     def _seed_if_empty(self) -> None:
         with self._conn() as conn:
@@ -363,16 +369,19 @@ class WorkbenchDB:
     def upsert_athlete(self, data: dict[str, Any]) -> dict[str, Any]:
         now = datetime.now().isoformat(timespec="seconds")
         aid = data["id"].strip()
+        raw_sex = data.get("sex") or data.get("gender")
         with self._conn() as conn:
-            exists = conn.execute("SELECT id FROM athletes WHERE id = ?", (aid,)).fetchone()
+            exists = conn.execute("SELECT id, sex FROM athletes WHERE id = ?", (aid,)).fetchone()
+            sex_val = normalize_sex(raw_sex) if raw_sex else (exists["sex"] if exists else "male")
             if exists:
                 conn.execute(
-                    "UPDATE athletes SET name=?, jersey=?, team=?, sport_position=?, profile_tag=?, notes=? WHERE id=?",
+                    "UPDATE athletes SET name=?, jersey=?, team=?, sport_position=?, sex=?, profile_tag=?, notes=? WHERE id=?",
                     (
                         data.get("name", aid),
                         data.get("jersey", ""),
                         data.get("team", "西南大学附中篮球队"),
                         data.get("sport_position", "basketball_guard"),
+                        sex_val,
                         data.get("profile_tag", ""),
                         data.get("notes", ""),
                         aid,
@@ -380,13 +389,14 @@ class WorkbenchDB:
                 )
             else:
                 conn.execute(
-                    "INSERT INTO athletes (id, name, jersey, team, sport_position, profile_tag, notes, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                    "INSERT INTO athletes (id, name, jersey, team, sport_position, sex, profile_tag, notes, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
                     (
                         aid,
                         data.get("name", aid),
                         data.get("jersey", ""),
                         data.get("team", "西南大学附中篮球队"),
                         data.get("sport_position", "basketball_guard"),
+                        sex_val,
                         data.get("profile_tag", ""),
                         data.get("notes", ""),
                         now,
@@ -429,16 +439,20 @@ class WorkbenchDB:
             if profile is not None:
                 # Serialize the identity check and session insert as a single transaction.
                 conn.execute("BEGIN IMMEDIATE")
-                row = conn.execute("SELECT name FROM athletes WHERE id=?", (athlete_id,)).fetchone()
+                row = conn.execute("SELECT name, sex FROM athletes WHERE id=?", (athlete_id,)).fetchone()
                 name = profile.get("athlete_name")
+                raw_sex = profile.get("sex") or profile.get("gender")
                 if row and name and row["name"] != name:
                     raise ValueError(f"编号 {athlete_id} 已登记为其他姓名。请核对编号，新队员请换一个编号。")
+                if row and raw_sex:
+                    conn.execute("UPDATE athletes SET sex=? WHERE id=?", (normalize_sex(raw_sex), athlete_id))
                 if not row:
                     conn.execute(
-                        "INSERT INTO athletes (id,name,jersey,team,sport_position,profile_tag,notes,created_at) "
-                        "VALUES (?,?,?,?,?,'','',?)",
+                        "INSERT INTO athletes (id,name,jersey,team,sport_position,sex,profile_tag,notes,created_at) "
+                        "VALUES (?,?,?,?,?,?,'','',?)",
                         (athlete_id, name or athlete_id, profile.get("jersey", ""),
-                         profile.get("team") or "测试接入队列", profile["sport_position"], now),
+                         profile.get("team") or "测试接入队列", profile["sport_position"],
+                         normalize_sex(raw_sex) if raw_sex else "male", now),
                     )
             cur = conn.execute(
                 "INSERT INTO test_sessions (athlete_id, test_date, channel, tier, payload_json, waveform_json, created_at) VALUES (?,?,?,?,?,?,?)",

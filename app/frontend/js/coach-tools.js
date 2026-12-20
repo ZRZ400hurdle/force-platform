@@ -8,7 +8,7 @@
     ["elasticity", "借力与快速反弹"],
   ];
   const labels = { red: "红灯", amber: "黄灯", green: "绿灯", observed: "实测", unknown: "核对数据" };
-  const colors = { red: "#a52537", amber: "#98600b", green: "#157457", observed: "#24588b", unknown: "#526276" };
+  const colors = { red: "#b0352a", amber: "#a85c14", green: "#1f6f54", observed: "#234e70", unknown: "#6f6a60" };
   const levers = {
     red: "暂停下肢高负荷，改做技术练习、上肢训练或主动恢复。",
     amber: "若动作稳定且无不适，保留主要动作强度，总量下调 20%–30%，少做跳深和急停。",
@@ -290,7 +290,7 @@
       ${rest.length ? `<details class="insight-more"><summary>展开其余 ${rest.length} 项实测解读</summary>${evidenceList(rest, rows)}</details>` : ""}
       <details class="insight-more"><summary>指标定义与判断依据</summary>
         <p>动作与指标名称参考 VALD ForceDecks。分组、观察线和减量幅度来自工作台或队内设置。单次数据用于调整训练，连续同协议记录才用于判断个人变化。侧差大不等于高值侧受伤。</p>
-        <p>站稳用时超过 1100 毫秒、制动左右差达到 10% 即提示观察。训练保护线和分组目标分别判断。</p>
+        <p>站稳用时超过 1200 毫秒、制动左右差超过 10% 即提示观察。训练保护线和分组目标统一按 VALD / 冠能性别标准执行。</p>
         <div class="insight-links">${Object.values(guidance.sources).map(([title, url]) => link(url, title)).join("")}</div>
       </details></section>`;
   }
