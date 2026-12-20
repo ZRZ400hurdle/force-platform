@@ -244,4 +244,146 @@ def build_overview(raw, n, d, framework, wave=None):
     add("height", value or n.get("sl_cmj_lsi_pct"), "%", lsi_single,
         note or "设备报告的单腿跳高对称指数",
         f"VALD 单腿对称标准 · 低侧 ÷ 高侧（普通 ≥{lsi_single[0]:g}% / 精英 ≥{lsi_single[1]:g}%，与左右差 ≤{sl_reg:g}%/≤{sl_eli:g}% 等价）")
-    return {"sex": sex, "ability": rows[:8], "warning": rows[8:]}
+
+    # Coach-selectable extended metric pool (for custom 3-gon..N-gon radar assembly without cluttering default report)
+    extra_ability = []
+    extra_warning = []
+
+    def add_pool(target_list, key, value, unit, lims, basis, source, *, provisional=False, protocol="", group="other", allow_zero=False):
+        ok_v = (isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) and (value >= 0 if allow_zero else value > 0))
+        target_list.append(dict(
+            key=key,
+            value=round(value, 5) if ok_v else None,
+            unit=unit,
+            limits=lims,
+            basis=basis,
+            source=source,
+            provisional=provisional,
+            protocol=protocol,
+            group=group,
+        ))
+
+    dsi_val = None if d.get("imtp_is_proxy") else d.get("dsi")
+    dsi_spec = benchmarks["dsi_measured"]
+    add_pool(
+        extra_ability, "dsi", dsi_val, "",
+        [dsi_spec["regular_bounds"], dsi_spec["elite_bounds"]],
+        "CMJ 向心峰值力 ÷ IMTP 等长峰值力（0.60–0.80 为常规均衡参考；<0.60 提示快速发力/弹道空间，>0.80 提示最大力量空间，由专项教练决策）",
+        dsi_spec["source"],
+        group="profile",
+    )
+    add_pool(
+        extra_ability, "cmj", d.get("cmj_h_cm") if akimbo else None, "cm",
+        limits("cmj_h_cm"),
+        "双脚叉腰下蹲跳高度（作为 EUR 发力特征解读的高度前提）",
+        benchmarks["cmj_h_cm"]["source"],
+        group="jump",
+    )
+    cmj_pf_spec = OVERVIEW_ISO_SPECS["cmj_pf_bw"]
+    add_pool(
+        extra_ability, "cmj_pf", d.get("cmj_pf_bw") if akimbo else None, "BW",
+        list(cmj_pf_spec[sex]),
+        "双脚 CMJ 推蹬峰值力 ÷ 静立体重力（可与相对峰值功率联合排查力量/发力率）",
+        cmj_pf_spec["source"],
+        group="jump",
+    )
+    mcp_measured = None if d.get("mcp_is_est") else d.get("mcp_w_kg")
+    add_pool(
+        extra_ability, "power", mcp_measured if akimbo else None, "W/kg",
+        limits("mcp_w_kg"),
+        "双脚 CMJ 向心阶段相对体重峰值功率（实测值）",
+        benchmarks["mcp_w_kg"]["source"],
+        group="jump",
+    )
+    add_pool(
+        extra_ability, "mrsi", d.get("rsi_mod") if akimbo else None, "m/s",
+        limits("rsi_mod"),
+        "双脚 CMJ 跳高（米）÷ 起跳总耗时（秒）",
+        benchmarks["rsi_mod"]["source"],
+        group="jump",
+    )
+    add_pool(
+        extra_ability, "sq_rel", d.get("sq_rel"), "BW",
+        limits("sq_rel"),
+        "深蹲 1RM 最大重量 ÷ 体重（下肢相对力量对照）",
+        benchmarks["sq_rel"]["source"],
+        group="strength",
+    )
+    for w_ms, pkey, spec_k in (
+        (100, "rfd100", "imtp_rfd_100_kg"),
+        (150, "rfd150", "imtp_rfd_150_kg"),
+        (200, "rfd200", "imtp_rfd_200_kg"),
+        (250, "rfd250", "imtp_rfd_250_kg"),
+    ):
+        spec = OVERVIEW_ISO_SPECS[spec_k]
+        raw_rfd = d.get(f"imtp_rfd_{w_ms}")
+        rel_rfd = d.get(f"imtp_rfd_{w_ms}_kg")
+        note_rfd = (
+            f"IMTP 0–{w_ms} ms 相对发力率（绝对值 {raw_rfd:g} N/s ÷ 体重）"
+            if _positive(raw_rfd)
+            else f"IMTP 0–{w_ms} ms 相对体重发力率"
+        )
+        add_pool(
+            extra_ability, pkey, rel_rfd, "N/s/kg",
+            list(spec[sex]), note_rfd, spec["source"],
+            group="rfd",
+        )
+    con_rfd_spec = OVERVIEW_ISO_SPECS["cmj_con_rfd_100_kg"]
+    add_pool(
+        extra_ability, "con_rfd100", d.get("cmj_con_rfd_100_kg") if akimbo else None, "N/s/kg",
+        list(con_rfd_spec[sex]),
+        "CMJ 向心推进前 100 ms 相对发力率（适用于沙滩排球等纯向心起动观察）",
+        con_rfd_spec["source"],
+        group="rfd",
+    )
+    ecc_rfd_spec = OVERVIEW_ISO_SPECS["cmj_ecc_rfd_100_kg"]
+    ecc_basis = (
+        "CMJ 离心制动前 100 ms 相对发力率"
+        if d.get("cmj_ecc_rfd_source") == "braking_100ms"
+        else "CMJ 离心减速阶段相对发力率 EDRFD"
+    )
+    add_pool(
+        extra_ability, "ecc_rfd100", d.get("cmj_ecc_rfd_100_kg") if akimbo else None, "N/s/kg",
+        list(ecc_rfd_spec[sex]),
+        ecc_basis,
+        ecc_rfd_spec["source"],
+        group="rfd",
+    )
+
+    # Extra selectable warning/asymmetry axes
+    ecc_reg, ecc_eli = get_tier_pair("cmj_asym_ecc_abs", sex)
+    lsi_brake = [round(100.0 - ecc_reg, 2), round(100.0 - ecc_eli, 2)]
+    brake_val = (100.0 - abs(d["cmj_asym_ecc"])) if d.get("cmj_asym_ecc") is not None and akimbo else None
+    brake_side = (
+        "" if d.get("cmj_asym_ecc") is None
+        else ("两侧相同" if d["cmj_asym_ecc"] == 0 else ("右侧偏低" if d["cmj_asym_ecc"] > 0 else "左侧偏低"))
+    )
+    add_pool(
+        extra_warning, "brake_lsi", brake_val, "%", lsi_brake,
+        f"下蹲制动净冲量左右对称率（左右差 {abs(d['cmj_asym_ecc']):.1f}%，{brake_side}）" if d.get("cmj_asym_ecc") is not None else "下蹲制动净冲量对称率",
+        benchmarks["cmj_asym_ecc_abs"]["source"],
+        group="warning",
+    )
+    ila_val = (100.0 - abs(d["ila_rsi_pct"])) if d.get("ila_rsi_pct") is not None else None
+    add_pool(
+        extra_warning, "sl_dj_lsi", ila_val, "%", lsi_single,
+        f"单腿 30 cm 跌落跳反应效率对称率（左右差 {d['ila_rsi_pct']:.1f}%，较弱侧 {d.get('weak_side', '—')}）" if d.get("ila_rsi_pct") is not None else "单腿跌落跳反应对称率",
+        benchmarks["ila_rsi_pct"]["source"],
+        group="warning",
+    )
+    sdi_v = max(0.0, float(d["sdi_10_pct"])) if isinstance(d.get("sdi_10_pct"), (int, float)) and isfinite(d["sdi_10_pct"]) else None
+    add_pool(
+        extra_warning, "sdi10", sdi_v, "%", limits("sdi_10_pct"),
+        "十连跳（叉腰）后段相对前段垂直刚度衰减幅度（越低越稳）",
+        benchmarks["sdi_10_pct"]["source"],
+        group="warning",
+        allow_zero=True,
+    )
+
+    return {
+        "sex": sex,
+        "ability": rows[:8],
+        "warning": rows[8:],
+        "extra_ability": extra_ability,
+        "extra_warning": extra_warning,
+    }

@@ -1,6 +1,6 @@
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
-const {model, radar, valid, findings} = require("../app/frontend/js/athlete-overview.js");
+const {model, radar, valid, findings, selectAxes, proportionalRadius, ABILITY_PRESETS} = require("../app/frontend/js/athlete-overview.js");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -99,4 +99,61 @@ test("the register shows the original pair, trial numbers, audit trail and separ
   assert.equal(dataModel.ability[0].short,"直腿 RSI");
   assert.equal(dataModel.ability[0].grade,"observation");
   assert.equal(importPanel({}),"");
+});
+
+test("coach-customizable 3-gon..N-gon selection preserves proportional scale, DSI 1:1 window and overlay polygon", () => {
+  const baseData = {
+    sex: "male",
+    ability: ["imtp","rsi","eur","hip","sj","single","ankle","press"].map(k => row(k, null, k === "eur" ? [[1.05,1.30],[1.10,1.25]] : [1,2])),
+    extra_ability: [
+      row("dsi", 0.70, [[0.60, 0.80], [0.60, 0.80]]),
+      row("cmj_pf", 2.95, [2.55, 2.95], "BW"),
+      row("power", 61.0, [55.0, 67.0], "W/kg"),
+      row("rfd150", 61.0, [48.0, 74.0], "N/s/kg"),
+      row("rfd200", 78.0, [52.0, 78.0], "N/s/kg"),
+    ],
+    warning: ["tts","pull","push","height"].map(k => row(k, null, k === "tts" ? [1150, 880] : [91, 94], k === "tts" ? "ms" : "%")),
+    extra_warning: [row("sdi10", 0.0, [16.0, 10.5], "%")],
+  };
+  const m = model(baseData);
+  const poolA = [...m.ability, ...m.extra_ability];
+
+  // 1. Triangle (3-gon) from Fan Teacher's exact example: cmj_pf + power + rfd150
+  const tri = selectAxes(poolA, m.ability, ["cmj_pf", "power", "rfd150"]);
+  assert.equal(tri.length, 3);
+  assert.equal(tri[0].radius, 0.80); // 2.95 BW == Elite Blue ring (0.80)
+  assert.equal(tri[1].radius, 0.70); // 61 W/kg == exact midpoint of [55, 67] -> 0.70
+  assert.equal(tri[2].radius, 0.70); // 61 N/s/kg == exact midpoint of [48, 74] -> 0.70
+
+  // 2. Fewer than 3 selected items safely falls back to default 8-gon
+  assert.equal(selectAxes(poolA, m.ability, ["cmj_pf", "power"]).length, 8);
+
+  // 3. DSI maps 1:1 proportionally (0.60 -> green 0.60, 0.70 -> 0.70, 0.80 -> blue 0.80, 0.50 -> 0.50, 0.90 -> 0.90)
+  assert.ok(Math.abs(proportionalRadius("dsi", 0.60, [[0.60, 0.80], [0.60, 0.80]], "") - 0.60) < 1e-9);
+  assert.ok(Math.abs(proportionalRadius("dsi", 0.70, [[0.60, 0.80], [0.60, 0.80]], "") - 0.70) < 1e-9);
+  assert.ok(Math.abs(proportionalRadius("dsi", 0.80, [[0.60, 0.80], [0.60, 0.80]], "") - 0.80) < 1e-9);
+  assert.ok(Math.abs(proportionalRadius("dsi", 0.50, [[0.60, 0.80], [0.60, 0.80]], "") - 0.50) < 1e-9);
+  assert.ok(Math.abs(proportionalRadius("dsi", 0.90, [[0.60, 0.80], [0.60, 0.80]], "") - 0.90) < 1e-9);
+  assert.ok(valid({key:"dsi"}, [[0.60, 0.80], [0.60, 0.80]]));
+
+  // 4. SDI10 == 0.0% is treated as present & elite (not missing 0)
+  assert.equal(m.extra_warning[0].present, true);
+  assert.equal(m.extra_warning[0].grade, "elite");
+  assert.ok(m.extra_warning[0].radius > 0.80);
+
+  // 5. Same-polygon overlay comparison renders compare polygon + 3 points on triangle without NaN
+  const overlay = {
+    label: "历史 2026-11-15",
+    byKey: new Map([
+      ["cmj_pf", { value: 2.55 }],
+      ["power", { value: 55.0 }],
+      ["rfd150", { value: 48.0 }],
+    ]),
+  };
+  const svgTri = radar(tri, "运动能力雷达图", overlay);
+  assert.ok(svgTri.includes('class="ov-compare"'));
+  assert.equal((svgTri.match(/class="ov-axis"/g) || []).length, 3);
+  assert.equal((svgTri.match(/class="ov-compare-point"/g) || []).length, 3);
+  assert.doesNotMatch(svgTri, /undefined|NaN|Infinity/);
+  assert.ok(ABILITY_PRESETS.some(p => p.id === "tri_power" && p.keys.length === 3));
 });

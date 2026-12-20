@@ -1,3 +1,3 @@
 """Force-Plate & Strength Conditioning Clinical Decision Workbench."""
 
-APP_VERSION = "4.1.0"
+APP_VERSION = "4.2.0"

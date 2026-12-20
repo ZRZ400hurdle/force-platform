@@ -1449,10 +1449,15 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
     return WorkbenchHandler
 
 
+class _StrictThreadingHTTPServer(ThreadingHTTPServer):
+    # On Windows, SO_REUSEADDR permits duplicate port binding and silently routes traffic to a stale process.
+    allow_reuse_address = sys.platform != "win32"
+
+
 def run_server(host: str = "127.0.0.1", port: int = 18765, db_path: Path = DB_PATH, *, research=False) -> None:
     service = WorkbenchService(db_path=db_path) if research else None
     gate = Gateway()
-    httpd = ThreadingHTTPServer((host, port), make_handler(service, gateway=gate))
+    httpd = _StrictThreadingHTTPServer((host, port), make_handler(service, gateway=gate))
     print(f"[ForcePlate Workbench] Running at http://{host}:{port}", flush=True)
     try:
         httpd.serve_forever()

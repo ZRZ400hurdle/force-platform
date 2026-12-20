@@ -57,6 +57,9 @@
       }
       if (diagnosis?.overview && typeof window !== "undefined" && window.AthleteOverview) {
         diagnosis.overview.overrides = window.AthleteOverview.snapshot(diagnosis.overview);
+        if (typeof window.AthleteOverview.getSelection === "function") {
+          diagnosis.overview.selected_axes = window.AthleteOverview.getSelection();
+        }
       }
       records.push({ athlete: row.athlete, session_id, test_date, trajectory_3, diagnosis,
                      prescription, waveforms, coach_brief, risk_radar, rtp_history, progress_report });

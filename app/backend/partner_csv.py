@@ -1315,6 +1315,27 @@ def _analyze_single_trial(
             force = peak - baseline if tt == "ASH_I" else peak
             metrics.update(pf_n=round(force, 3), pf_bw=round(force / (ref_bw_kg * G_ACCEL), 5),
                            support_n=round(baseline, 3))
+            if tt == "IMTP":
+                onset_idx = rest + runs[0][0]
+                t_seg = t_s[onset_idx:]
+                f_seg = fz_tot[onset_idx:]
+                if t_seg.size >= 2:
+                    t0 = float(t_seg[0])
+                    dur_iso = float(t_seg[-1] - t0)
+                    seg_dt = np.diff(t_seg)
+                    max_gap_s = max(0.025, 2.5 / fs)
+                    metrics["imtp_start_n"] = round(baseline, 2)
+                    for w_ms in (100, 150, 200, 250):
+                        w_s = w_ms / 1000.0
+                        if dur_iso + 1e-9 < w_s:
+                            continue
+                        t_target = t0 + w_s
+                        hi = int(np.searchsorted(t_seg, t_target, side="right"))
+                        if hi > 1 and np.any(seg_dt[: min(hi, seg_dt.size)] > max_gap_s):
+                            continue
+                        fw = float(np.interp(t_target, t_seg, f_seg))
+                        metrics[f"imtp_f{w_ms}_n"] = round(fw, 2)
+                        metrics[f"imtp_rfd_{w_ms}"] = round((fw - baseline) / w_s, 1)
         return {
             **{k: raw_trial[k] for k in ("athlete_id", "athlete_name", "test_date", "test_time", "test_type",
                                          "trial_index", "is_prefiltered")},
@@ -2471,6 +2492,13 @@ def iso_peaks(trials):
             payload[name] = winner["pf_n"]
             if kind == "HIP_ISO":
                 payload["hip_system_weight_n"] = winner["support_n"]
+            if kind == "IMTP":
+                for extra_k in (
+                    "imtp_start_n", "imtp_f100_n", "imtp_f150_n", "imtp_f200_n", "imtp_f250_n",
+                    "imtp_rfd_100", "imtp_rfd_150", "imtp_rfd_200", "imtp_rfd_250",
+                ):
+                    if winner.get(extra_k) is not None:
+                        payload[extra_k] = winner[extra_k]
     return payload
 
 
@@ -2664,6 +2692,16 @@ def _aggregate_athlete_day(
             cmj_asym_ecc=_r_or_none(bil_c["braking_impulse"]["signed_asym_pct"], 4),
             cmj_asym_power=_r_or_none(bil_c["propulsive_peak_power"]["signed_asym_pct"], 4),
             cmj_asym_con=_r_or_none(bil_c["concentric_impulse"]["signed_asym_pct"], 4),
+            cmj_con_rfd_100_n_s=(
+                round(m_c["rfd_propulsive"]["rfd_0_100_n_s"], 1)
+                if (m_c.get("rfd_propulsive", {}).get("rfd_0_100_n_s") or 0) > 0
+                else None
+            ),
+            cmj_ecc_rfd_100_n_s=(
+                round(m_c["rfd_braking"]["rfd_0_100_n_s"], 1)
+                if (m_c.get("rfd_braking", {}).get("rfd_0_100_n_s") or 0) > 0
+                else None
+            ),
         )
 
     if best_cmja is not None:

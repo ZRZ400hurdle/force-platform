@@ -6,7 +6,7 @@ from typing import Any
 
 from .constants import G_ACCEL
 
-VERSION = "2026.12.20-v4.1-deep-audit"
+VERSION = "2026.12.20-v4.2-custom-radar"
 POSITIONS = {
     "basketball_guard": (0.60, 0.69, 0.80, 30, 35),
     "basketball_center": (0.55, 0.65, 0.75, 38, 40),
@@ -498,6 +498,41 @@ OVERVIEW_ISO_SPECS: dict[str, dict[str, Any]] = {
         "female": (1.28, 1.65),
         "source": "VALD ForceDecks / Ashworth ASH-I 相对体重参考（男 1.60/2.05，女 1.28/1.65 N/kg）",
     },
+    "cmj_pf_bw": {
+        "male": (2.55, 2.95),
+        "female": (2.25, 2.60),
+        "source": "VALD ForceDecks CMJ 起跳相对峰值力参考（含 1 BW 体重：男 2.55/2.95，女 2.25/2.60 BW）",
+    },
+    "imtp_rfd_100_kg": {
+        "male": (42.0, 68.0),
+        "female": (32.0, 52.0),
+        "source": "IMTP 0–100 ms 相对体重发力率参考（Sports 2021 样本换算：男 42/68，女 32/52 N/s/kg）",
+    },
+    "imtp_rfd_150_kg": {
+        "male": (48.0, 74.0),
+        "female": (36.0, 56.0),
+        "source": "IMTP 0–150 ms 相对体重发力率参考（专项爆发参考：男 48/74，女 36/56 N/s/kg）",
+    },
+    "imtp_rfd_200_kg": {
+        "male": (52.0, 78.0),
+        "female": (40.0, 60.0),
+        "source": "IMTP 0–200 ms 相对体重发力率参考（排球/纵跳专项参考：男 52/78，女 40/60 N/s/kg）",
+    },
+    "imtp_rfd_250_kg": {
+        "male": (50.0, 75.0),
+        "female": (38.0, 58.0),
+        "source": "IMTP 0–250 ms 相对体重发力率参考（启动力量窗口参考：男 50/75，女 38/58 N/s/kg）",
+    },
+    "cmj_con_rfd_100_kg": {
+        "male": (60.0, 95.0),
+        "female": (45.0, 72.0),
+        "source": "CMJ 向心推进前 100 ms 相对发力率参考（纯向心起动观察：男 60/95，女 45/72 N/s/kg）",
+    },
+    "cmj_ecc_rfd_100_kg": {
+        "male": (80.0, 137.0),
+        "female": (60.0, 105.0),
+        "source": "VALD CMJ 离心制动 0–100 ms / 减速相对发力率参考（男 80/137，女 60/105 N/s/kg）",
+    },
 }
 
 
@@ -570,7 +605,11 @@ FIELDS = {
     "imtp_start_n": "IMTP 发力起点总力 (N)", "imtp_f50_n": "IMTP 50 ms 总力 (N)",
     "imtp_f150_n": "IMTP 150 ms 总力 (N)", "imtp_f200_n": "IMTP 200 ms 总力 (N)",
     "imtp_rfd_100": "IMTP 0–100 ms RFD (N/s)", "imtp_f100_n": "IMTP 100 ms 力 (N)",
+    "imtp_rfd_150": "IMTP 0–150 ms RFD (N/s)", "imtp_rfd_200": "IMTP 0–200 ms RFD (N/s)",
+    "imtp_rfd_250": "IMTP 0–250 ms RFD (N/s)",
     "imtp_f250_n": "IMTP 250 ms 力 (N)", "sj_rfd": "SJ 峰值 RFD (N/s)",
+    "cmj_con_rfd_100_n_s": "CMJ 向心 0–100 ms RFD (N/s)",
+    "cmj_ecc_rfd_100_n_s": "CMJ 离心制动 0–100 ms RFD (N/s)",
     "run_vertical_pf_bw": "跑姿等长蹬伸 (BW)", "run_vertical_rfd50": "跑姿蹬伸 50 ms RFD (N/s)",
     "run_horizontal_pf_bw": "跑姿等长伸髋 (BW)",
     "cmj_asym_power": "CMJ 蹬伸峰值功率左右差 (%)",
@@ -744,9 +783,34 @@ def extend_metrics(d, n):
     bw_n = n["bw_n"]
     if n["floor_clean_kg"]:
         d["floor_clean_rel"] = round(n["floor_clean_kg"] / mass, 8)
-    if d["imtp_f100_n"] is not None and d["imtp_rfd_100"] is None:
-        start = n["imtp_start_n"] if n["imtp_start_n"] is not None else bw_n
-        d["imtp_rfd_100"] = (d["imtp_f100_n"] - start) / .1
+    start = n["imtp_start_n"] if n["imtp_start_n"] is not None else bw_n
+    for w_ms, f_key, rfd_key in (
+        (100, "imtp_f100_n", "imtp_rfd_100"),
+        (150, "imtp_f150_n", "imtp_rfd_150"),
+        (200, "imtp_f200_n", "imtp_rfd_200"),
+        (250, "imtp_f250_n", "imtp_rfd_250"),
+    ):
+        if d.get(f_key) is not None and d.get(rfd_key) is None:
+            d[rfd_key] = (d[f_key] - start) / (w_ms / 1000.0)
+        d[f"{rfd_key}_kg"] = (
+            round(d[rfd_key] / mass, 2)
+            if (d.get(rfd_key) is not None and mass > 0 and not d.get("imtp_is_proxy"))
+            else None
+        )
+    d["cmj_con_rfd_100_kg"] = (
+        round(d["cmj_con_rfd_100_n_s"] / mass, 2)
+        if (d.get("cmj_con_rfd_100_n_s") is not None and mass > 0)
+        else None
+    )
+    if d.get("cmj_ecc_rfd_100_n_s") is not None and mass > 0:
+        d["cmj_ecc_rfd_100_kg"] = round(d["cmj_ecc_rfd_100_n_s"] / mass, 2)
+        d["cmj_ecc_rfd_source"] = "braking_100ms"
+    elif d.get("cmj_edrfd_n_s_kg") is not None:
+        d["cmj_ecc_rfd_100_kg"] = round(float(d["cmj_edrfd_n_s_kg"]), 2)
+        d["cmj_ecc_rfd_source"] = "edrfd"
+    else:
+        d["cmj_ecc_rfd_100_kg"] = None
+        d["cmj_ecc_rfd_source"] = None
     if n["cmj_fv0_n"] is not None:
         d["cmj_fv0_n_kg"] = n["cmj_fv0_n"] / mass
     elif n["cmj_fv0_n_kg"] is not None:

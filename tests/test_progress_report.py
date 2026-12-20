@@ -5,6 +5,7 @@ import threading
 import unittest
 from urllib.request import urlopen
 
+from app.backend import APP_VERSION, standards
 from app.backend.server import WorkbenchService, make_handler
 from http.server import ThreadingHTTPServer
 from tests.test_coach import FORBIDDEN_JARGON
@@ -159,9 +160,9 @@ class TestProgressReport(unittest.TestCase):
                 self.assertEqual(body["comparisons"]["first"]["verdict_key"], "mixed")
             with urlopen(f"http://127.0.0.1:{port}/api/v1/health", timeout=5) as resp:
                 health = json.loads(resp.read().decode("utf-8"))
-                self.assertEqual(health["version"], "4.0.0")
+                self.assertEqual(health["version"], APP_VERSION)
                 self.assertTrue(health["has_progress_report"])
-                self.assertIn("v4.1", health["standards_version"])
+                self.assertEqual(health["standards_version"], standards.VERSION)
             with urlopen(f"http://127.0.0.1:{port}/index.html", timeout=5) as resp:
                 cc = resp.headers.get("Cache-Control", "")
                 self.assertIn("no-store", cc)

@@ -116,3 +116,51 @@ class TestAthleteOverview(unittest.TestCase):
         fail = process_partner_csv(iso_csv([("ASH_I", "", 18, 18)]))["athlete_sessions"][0]
         self.assertNotIn("prone_press_peak_n", fail["workbench_payload"])
         self.assertEqual(fail["summary"]["trial_counts"]["valid"], 0)
+
+    def test_custom_radar_extended_pool_rfd_windows_and_dsi(self):
+        # Verify IMTP RFD 100/150/200/250ms, CMJ concentric/eccentric 100ms RFD, DSI, and SDI=0
+        diag = run_full_diagnosis({
+            "bw_kg": 80.0,
+            "sex": "male",
+            "imtp_pf_bw": 4.8,
+            "imtp_start_n": 800.0,
+            "imtp_f100_n": 1360.0,
+            "imtp_f150_n": 1760.0,
+            "imtp_f200_n": 2120.0,
+            "imtp_f250_n": 2400.0,
+            "cmj_h_cm": 48.0,
+            "cmj_pf_bw": 3.1,
+            "cmj_peak_power_w_kg": 64.0,
+            "cmj_con_rfd_100_n_s": 6800.0,
+            "cmj_ecc_rfd_100_n_s": 8800.0,
+            "sj_h_cm": 40.0,
+            "cmj_asym_ecc": 4.5,
+            "sdi_10_pct": 0.0,
+        })
+        ov = diag["overview"]
+        # Default fixed 8 + 4 axes stay untouched for backwards compatibility
+        self.assertEqual(len(ov["ability"]), 8)
+        self.assertEqual(len(ov["warning"]), 4)
+        extra_a = {r["key"]: r for r in ov["extra_ability"]}
+        extra_w = {r["key"]: r for r in ov["extra_warning"]}
+        self.assertAlmostEqual(extra_a["dsi"]["value"], 3.1 / 4.8, places=3)
+        self.assertAlmostEqual(extra_a["rfd100"]["value"], (1360.0 - 800.0) / 0.10 / 80.0, places=2)
+        self.assertAlmostEqual(extra_a["rfd150"]["value"], (1760.0 - 800.0) / 0.15 / 80.0, places=2)
+        self.assertAlmostEqual(extra_a["rfd200"]["value"], (2120.0 - 800.0) / 0.20 / 80.0, places=2)
+        self.assertAlmostEqual(extra_a["rfd250"]["value"], (2400.0 - 800.0) / 0.25 / 80.0, places=2)
+        self.assertAlmostEqual(extra_a["con_rfd100"]["value"], 6800.0 / 80.0, places=2)
+        self.assertAlmostEqual(extra_a["ecc_rfd100"]["value"], 8800.0 / 80.0, places=2)
+        self.assertEqual(extra_w["sdi10"]["value"], 0.0)
+        self.assertAlmostEqual(extra_w["brake_lsi"]["value"], 95.5, places=2)
+
+        # IMTP dual-plate CSV automatically extracts 100/150/200/250 ms RFD windows
+        imtp_lines = ["athlete_id,test_date,test_type,trial_index,bw_kg,time_s,fz_left_n,fz_right_n"]
+        for i in range(600):
+            t_s = i / 500.0
+            # Quiet 0..0.5s at 800 N total, then linear ramp +8000 N/s from 0.50s to 0.85s
+            tot = 800.0 if t_s < 0.50 else min(3600.0, 800.0 + 8000.0 * (t_s - 0.50))
+            imtp_lines.append(f"RFD_ATH,2026-12-20,IMTP,1,80,{t_s:.4f},{tot/2:.2f},{tot/2:.2f}")
+        sess = process_partner_csv("\n".join(imtp_lines))["athlete_sessions"][0]
+        wp = sess["workbench_payload"]
+        for w_ms in (100, 150, 200, 250):
+            self.assertAlmostEqual(wp[f"imtp_rfd_{w_ms}"], 8000.0, delta=250.0)

@@ -396,6 +396,16 @@ def analyze_cmj_waveform(
             "cmj_peak_power_w_kg": float(np.max(con_power)),
             "cmj_ecc_peak_power_w_kg": float(np.max(np.abs(power[:rel_brake_end + 1]))),
             "cmj_edrfd_n_s_kg": float((fv0 - seg_fz[rel_min_v]) / (brake_ms / 1000) / bw_kg),
+            "cmj_ecc_rfd_100_n_s": (
+                round(float(fz_tot[idx_unw_end + int(round(0.10 * fs))] - fz_tot[idx_unw_end]) / 0.10, 1)
+                if (idx_brake_end - idx_unw_end) >= int(round(0.10 * fs)) and (idx_unw_end + int(round(0.10 * fs))) < n
+                else None
+            ),
+            "cmj_con_rfd_100_n_s": (
+                round(float(fz_tot[idx_brake_end + int(round(0.10 * fs))] - fz_tot[idx_brake_end]) / 0.10, 1)
+                if (idx_to - idx_brake_end) >= int(round(0.10 * fs)) and (idx_brake_end + int(round(0.10 * fs))) < n
+                else None
+            ),
             "cmj_ecc_duration_s": rel_brake_end * dt,
             "cmj_ecc_peak_velocity_m_s": abs(float(vel[rel_min_v])),
             "cmj_ecc_mean_force_n": float(np.mean(ecc)),
