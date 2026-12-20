@@ -389,6 +389,8 @@
 .ov-axis text { fill:var(--ink-primary); font:650 13.5px "Microsoft YaHei",sans-serif; text-anchor:middle; }
 .ov-axis .ov-reading { fill:var(--ink-secondary); font-size:12.5px; font-family:var(--font-mono); }
 .ov-axis[data-grade="below"] .ov-reading { fill:var(--ov-red); font-weight:700; }
+.ov-axis[data-grade="below"][data-high="true"] .ov-reading { fill:var(--amber); font-weight:700; }
+.ov-axis[data-grade="below"][data-high="true"] .ov-point { fill:var(--amber); stroke:#ffffff; stroke-width:1.8; }
 .ov-axis[data-grade="elite"] .ov-reading { fill:var(--ov-blue); font-weight:700; }
 .ov-axis[data-grade="regular"] .ov-reading { fill:var(--ov-green); font-weight:650; }
 .ov-axis[data-grade="missing"] text { fill:var(--ink-muted); font-weight:500; }

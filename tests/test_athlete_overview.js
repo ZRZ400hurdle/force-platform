@@ -19,26 +19,33 @@ test("empty readings stay null in data, appear at origin, never become weaknesse
   assert.ok(ability.every(item=>item.value===null));
 });
 
-test("lower times, stronger symmetry and balanced ratios face outward", () => {
+test("lower times, stronger symmetry and proportional ratios extend monotonically outward", () => {
   const testRow = (key,x,b,u="") => model({ability:[row(key,x,b,u)],warning:[]}).ability[0];
   assert.ok(testRow("tts",905,[1200,950]).radius > testRow("tts",1600,[1200,950]).radius);
   assert.equal(testRow("pull",95,[90,95],"%").grade,"elite");
   assert.equal(testRow("pull",90,[90,95],"%").radius,.6);
-  assert.ok(testRow("pull",89.9,[90,92],"%").radius <= .53);
+  assert.ok(testRow("pull",89.9,[90,92],"%").radius < .6);
+
+  // EUR is strictly monotonic & proportional outward (never folded backwards inside green ring)
   const eur = v => testRow("eur",v,[[1.05,1.30],[1.10,1.25]]);
   assert.equal(eur(1.20).grade,"elite");
-  assert.ok(eur(1.20).radius > .80);
   assert.equal(eur(1.28).grade,"regular");
-  assert.ok(eur(1.28).radius > .60 && eur(1.28).radius < .80);
-  assert.equal(eur(1.30).radius,.6);
   assert.equal(eur(1.32).grade,"below");
-  assert.ok(eur(1.32).radius <= .53, "EUR 1.32 must pull clearly inside 0.60 regular ring");
-  assert.ok(eur(1.35).radius <= .41);
-  assert.ok(eur(1.02).radius <= .49);
   assert.match(eur(1.32).label,/偏高/);
   assert.match(eur(1.02).label,/偏低/);
-  assert.ok(eur(1.32).radius<eur(1.20).radius);
-  assert.ok(eur(.92).radius<eur(1.05).radius);
+  assert.equal(eur(1.05).radius,.6);
+  assert.equal(eur(1.10).radius,.8);
+  assert.ok(eur(.92).radius < eur(1.02).radius && eur(1.02).radius < .6);
+  assert.ok(eur(1.12).radius > .80 && eur(1.12).radius < eur(1.20).radius);
+  assert.ok(eur(1.20).radius < eur(1.23).radius && eur(1.23).radius < eur(1.32).radius);
+  assert.ok(eur(1.32).radius > 1.0, "EUR 1.32 must extend far outside the 0.80 blue elite ring");
+
+  // Prone press (ASH-I in N) uses fixed uniform scale: 147.6 N > 140 N blue > 133.8 N > 111.5 N > 110 N green
+  const press = v => testRow("press",v,[110,140],"N");
+  assert.ok(press(111.5).radius > .60 && press(111.5).radius < press(133.8).radius);
+  assert.ok(press(133.8).radius < .80, "133.8 N must sit inside the 140 N blue line");
+  assert.ok(press(147.6).radius > .80, "147.6 N must extend outside the 140 N blue line");
+
   assert.ok(!valid({key:"eur"},[[1,1.1],[.9,1.4]]));
   assert.ok(!valid({key:"tts"},[900,1200]));
 });

@@ -52,7 +52,7 @@
   const escape = s => String(s ?? "").replace(/[<>&"']/g, c =>
     ({"<":"&lt;",">":"&gt;","&":"&amp;",'"':"&quot;","'":"&#39;"})[c]);
   const unit = u => u === "%" ? "%" : u ? " " + u : "";
-  const storageKey = "force-platform.overview-targets.v1";
+  const storageKey = "force-platform.overview-targets.v2";
   const id = (data, row) => [data.sex, row.key, row.protocol || row.unit].join("/");
   const get = () => {
     try { return JSON.parse(localStorage.getItem(storageKey)) || {}; } catch { return {}; }
@@ -79,56 +79,72 @@
     return saved;
   }
 
-  // Each axis has independent physical units. Equal radii mean equal grades.
+  // Strictly monotonic proportional radius mapping along every spoke:
+  //   Center (0.00) = 0 | Green ring (0.60) = gVal | Blue ring (0.80) = bVal | Outer ring (1.00) = topScale
+  // Larger measurements (or faster stabilization speed 1000/tts) ALWAYS extend proportionally further outward,
+  // never folding high EUR values backwards inside the green ring.
+  function proportionalRadius(key, v, limits, unitStr) {
+    const [base, top] = limits;
+    let val = v, gVal = base, bVal = top;
+    if (key === "tts") {
+      val = 1000 / v;
+      gVal = 1000 / base;
+      bVal = 1000 / top;
+    } else if (key === "eur") {
+      gVal = base[0];
+      bVal = top[0];
+    }
+    const span = Math.max(1e-6, bVal - gVal);
+    let r;
+    if (val <= gVal) {
+      r = 0.60 * (val / Math.max(1e-6, gVal));
+    } else if (val <= bVal) {
+      r = 0.60 + 0.20 * ((val - gVal) / span);
+    } else {
+      const upperSpan = key === "eur"
+        ? Math.max(0.05, base[1] - top[0])
+        : (unitStr === "%" && key !== "single")
+          ? Math.max(1, 100 - bVal)
+          : span;
+      r = 0.80 + 0.20 * ((val - bVal) / upperSpan);
+    }
+    return Math.min(1.04, Math.max(0.035, r));
+  }
+
+  function evaluateGrade(key, v, limits) {
+    const [base, top] = limits;
+    if (key === "tts") {
+      const grade = v <= top + 1e-9 ? "elite" : v <= base + 1e-9 ? "regular" : "below";
+      const gap = grade === "elite" ? 0 : v - (grade === "below" ? base : top);
+      return { grade, gap, high: false };
+    }
+    if (key === "eur") {
+      const high = v > (top[0] + top[1]) / 2;
+      if (v >= top[0] - 1e-9 && v <= top[1] + 1e-9) {
+        return { grade: "elite", gap: 0, high: false };
+      }
+      if (v >= base[0] - 1e-9 && v <= base[1] + 1e-9) {
+        const gap = v < top[0] ? top[0] - v : v - top[1];
+        return { grade: "regular", gap, high: v > top[1] };
+      }
+      const gap = v < base[0] ? base[0] - v : v - base[1];
+      return { grade: "below", gap, high: v > base[1] };
+    }
+    const grade = v >= top - 1e-9 ? "elite" : v >= base - 1e-9 ? "regular" : "below";
+    const gap = grade === "elite" ? 0 : (grade === "below" ? base : top) - v;
+    return { grade, gap, high: false };
+  }
+
   function evaluate(raw, custom) {
     const edited = valid(raw, custom);
     const limits = edited ? custom : raw.limits;
-    const [base, top] = limits;
     const [short, title] = raw.protocol === "pogo_free" ? ["直腿 RSI","自由直腿跳反应力量"] : names[raw.key];
     const v = raw.value, present = finite(v) && v > 0;
     const provisional = !edited && raw.provisional;
     let radius = 0, grade = "missing", gap = 0, high = false;
     if (present) {
-      let ordinary = base, elite = top, performance = v;
-      if (raw.key === "tts") {
-        performance = 1 / v;
-        ordinary = 1 / base;
-        elite = 1 / top;
-      } else if (raw.key === "eur") {
-        const middle = (top[0] + top[1]) / 2;
-        high = v > middle;
-        const side = high ? 1 : 0;
-        performance = high ? Math.max(0, 2 * middle - v) : v;
-        ordinary = high ? 2 * middle - base[side] : base[side];
-        elite = high ? 2 * middle - top[side] : top[side];
-      }
-      // 60% = primary target, 80% = advanced. Clamp only the plotted radius.
-      grade = performance >= elite - 1e-9 ? "elite" : performance >= ordinary - 1e-9 ? "regular" : "below";
-      if (grade === "below") {
-        if (raw.key === "eur") {
-          // Match the inside-band EUR slope (0.05 EUR = 0.20 radius) so out-of-window
-          // readings like 1.32 clearly pull inward instead of overlapping the 0.60 ring.
-          const bandStep = Math.max(0.02, elite - ordinary);
-          const excess = Math.max(0, ordinary - performance);
-          radius = Math.min(0.52, Math.max(0.08, 0.60 - 0.20 * (excess / bandStep)));
-        } else if (raw.unit === "%" && raw.key !== "single") {
-          // LSI axes live near 70-100%; map [ordinary-20, ordinary) onto [0.10, 0.52]
-          // so failing symmetry (e.g. 89.9% or 85%) visibly pulls inside the 0.60 ring.
-          const floor = Math.max(0, ordinary - 20);
-          const frac = Math.max(0, performance - floor) / Math.max(1, ordinary - floor);
-          radius = Math.min(0.52, Math.max(0.10, 0.10 + 0.42 * frac));
-        } else {
-          radius = Math.min(0.54, 0.60 * performance / ordinary);
-        }
-      } else if (grade === "regular") {
-        radius = .60 + .20 * (performance - ordinary) / (elite - ordinary);
-      } else {
-        radius = .80 + .20 * (performance - elite) / (raw.key === "eur" ?
-          (top[1] - top[0]) / 2 : raw.unit === "%" && raw.key !== "single" ? Math.max(.01, 100 - elite) : elite * .25);
-      }
-      radius = Math.min(1, Math.max(.035, radius));
-      const next = grade === "below" ? base : top;
-      gap = grade === "elite" ? 0 : Math.abs(v - (Array.isArray(next) ? next[high ? 1 : 0] : next));
+      radius = proportionalRadius(raw.key, v, limits, raw.unit);
+      ({ grade, gap, high } = evaluateGrade(raw.key, v, limits));
       if (provisional) grade = "observation";
     }
     const status = {
@@ -159,14 +175,14 @@
     const coords = fraction => rows.map((row, i) => point(i, 116 * (fraction ?? row.radius)).join(",")).join(" ");
     const polygon = (style, r) => `<polygon class="ov-${style}" points="${coords(r)}"/>`;
     return `<svg class="ov-chart" viewBox="0 0 440 352" role="img" aria-label="${heading} · ${n} 项">
-      <title>${heading} · 越靠外表示越接近或超过目标，缺测项在中心</title>
+      <title>${heading} · 各轴按实测数值同比例向外绘制，缺测项在中心</title>
       <g class="ov-grid">${[1,.8,.6,.4,.2].map(r=>polygon("ring",r)).join("")}
         ${rows.map((row,i)=>{const [x,y]=point(i,116); return `<line x1="220" y1="176" x2="${x}" y2="${y}"/>`;}).join("")}
       </g>
       ${polygon("regular",.60)}${polygon("elite",.80)}${polygon("athlete",null)}
       ${rows.map((row,i)=>{
         const [x,y]=point(i,row.radius*116), [tx,ty]=point(i, i % (n/2) === 0 ? 145 : 154);
-        return `<g class="ov-axis" data-key="${row.key}" data-grade="${row.grade}">
+        return `<g class="ov-axis" data-key="${row.key}" data-grade="${row.grade}" data-high="${row.high ? "true" : "false"}">
           <title>${escape(row.title + " · " + row.label + (row.present ? " · " + row.basis : ""))}</title>
           <circle class="ov-point" cx="${x}" cy="${y}" r="${row.present ? 4.4 : 3.4}"/>
           <text x="${tx}" y="${ty-3}">${escape(row.short)}</text>
@@ -308,7 +324,7 @@
       ${offline ? "" : `<div class="ov-buttons"><button type="submit" class="btn btn-primary">保存本机参考线</button>
         <button type="button" class="btn" data-ov-reset>恢复默认参考线</button></div>`}
       </form>
-      <p>参考线是训练对照。稳定时间取较慢一侧，越短越好。左右比取低值除以高值（与左右差之和恒为 100%）。借力比（EUR）为平衡区间指标（1.10–1.25 理想平衡，1.05–1.30 合理），数值过高（如 &gt;1.30）表示静蹲跳相对偏弱，图上会向内收并标注“偏高”，并非越高越好。图上各轴分别换算，不能用图形面积估算受伤概率。</p>
+      <p>参考线是训练对照。各轴均按实测数值同比例向外绘制（绿虚线为普通线，蓝实线为精英线）。稳定时间取较慢一侧，越短越靠外；左右对称率取低值除以高值。借力比（EUR）按比值等比向外延伸（1.10–1.25 理想平衡，1.05–1.30 合理；&gt;1.30 会延伸至蓝线外圈并标注“偏高”，提示着重提升最大力量与静蹲跳）。图上各轴分别换算，不能用图形面积估算受伤概率。</p>
       <nav>${sources.map(([label,url])=>`<a href="${url}" target="_blank" rel="noreferrer">${label} ↗</a>`).join("")}</nav>
     </details>`;
   }
@@ -425,8 +441,8 @@
       <div class="ov-legend"><span class="ov-red">运动员</span><span class="ov-green">普通线</span><span class="ov-blue">精英线</span></div>
     </div>
     <div class="ov-grid-two">
-      ${card(ability,"运动能力雷达图","越靠外越接近较高目标。EUR 看适宜区间，过高或过低都会向内收。")}
-      ${card(warning,"伤病预警雷达图","向内收的已测项优先排查。站稳越快、左右越接近，越靠外。")}
+      ${card(ability,"运动能力雷达图","各轴按实测数值同比例向外延伸（绿虚线=普通线，蓝实线=精英线；EUR 超出 1.30 属偏高，提示补最大力量）。")}
+      ${card(warning,"伤病预警雷达图","向内收的已测项优先排查。站稳越快、左右对称率越高，越靠外。")}
     </div>
     ${neutral.length ? `<p class="ov-neutral">* 仅对照示意线，校准后参与评价。${escape(neutral.join(" "))}</p>` : ""}
     ${targets(data,rows,offline)}

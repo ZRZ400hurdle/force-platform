@@ -199,9 +199,8 @@ def build_overview(raw, n, d, framework, wave=None):
     shoulder_note = "俯卧单臂 I 位手压净峰值力，扣除静置臂重"
     if n.get("ash_i_l_n") and n.get("ash_i_r_n"):
         shoulder_note = f"左 {n['ash_i_l_n']:.2f} N / 右 {n['ash_i_r_n']:.2f} N，取较低侧"
-    ash_spec = OVERVIEW_ISO_SPECS["ash_i_n_kg"]
-    bw_kg = n.get("bw_kg") or (75.0 if not female else 62.0)
-    ash_lims = [round(ash_spec[sex][0] * bw_kg, 1), round(ash_spec[sex][1] * bw_kg, 1)]
+    ash_spec = OVERVIEW_ISO_SPECS["ash_i_n"]
+    ash_lims = [float(ash_spec[sex][0]), float(ash_spec[sex][1])]
     add("press", n.get("prone_press_peak_n"), "N", ash_lims, shoulder_note,
         ash_spec["source"], provisional=True)
 

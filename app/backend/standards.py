@@ -487,10 +487,15 @@ OVERVIEW_ISO_SPECS: dict[str, dict[str, Any]] = {
         "female": (1.63, 1.86),
         "source": "坐姿 90° 踝推研究样本参考（与站姿分开比较，需队内校准）",
     },
+    "ash_i_n": {
+        "male": (110.0, 140.0),
+        "female": (75.0, 100.0),
+        "source": "VALD ForceDecks / Ashworth 2018 ASH-I 单臂净峰值力统一固定刻度（男 110/140 N，女 75/100 N，未校准前作示意）",
+    },
     "ash_i_n_kg": {
         "male": (1.50, 1.95),
         "female": (1.20, 1.57),
-        "source": "VALD ForceDecks / Ashworth ASH-I 按性别与体重参考（男 1.50/1.95，女 1.20/1.57 N/kg，未校准前作示意）",
+        "source": "VALD ForceDecks / Ashworth ASH-I 相对体重参考（男 1.50/1.95，女 1.20/1.57 N/kg）",
     },
 }
 
