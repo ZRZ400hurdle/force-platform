@@ -50,6 +50,7 @@ def generate_prescription_diff(
     """
     coach_decisions = coach_decisions or {}
     d = diagnosis["derived"]
+    sex = standards.normalize_sex((diagnosis.get("normalized_input") or {}).get("sex", "male"))
     tier = diagnosis["tier"]["tier"]
     gate_a = diagnosis["gates"]["safety_mahalanobis"]
     gate_b = diagnosis["gates"]["bayesian_fatigue"]
@@ -247,10 +248,14 @@ def generate_prescription_diff(
     hk = d.get("hk_ratio")
     snatch_kg = d.get("snatch_equiv_kg")
 
+    _, imtp_eli_cut = standards.get_tier_pair("imtp_rel_measured", sex)
+    _, rfdi_eli_cut = standards.get_tier_pair("rfdi_pct", sex)
+    sdi_reg_cut, _ = standards.get_tier_pair("sdi_10_pct", sex)
+    ila_reg_cut, ila_eli_cut = standards.get_tier_pair("ila_rsi_pct", sex)
+    p0_veto = protected or gate_a["veto"]
+
     if (dsi is not None and dsi > .80) or (dsi is None and "TYPE_01" in triggered_codes):
         # P1-1: Expand Maximum Strength Ceiling
-        if not p0_veto:
-            ratios["weights"] = {"max_strength": 50, "ballistic_olympic": 20, "plyometric": 15, "stability_aux": 15}
         is_quad_weak = (hk is not None and hk > 1.30) or ("TYPE_13" in triggered_codes)
         main_ex = "前蹲 / 高杠深蹲 (Front/High-Bar Squat，补膝伸展链)" if is_quad_weak else "大重量后深蹲 + 1/4 超负荷蹲 (Cluster 簇组)"
         add_card(
@@ -271,14 +276,14 @@ def generate_prescription_diff(
             severity="add",
         )
         if coach_decisions.get("P1_MAX_FORCE", {}).get("status") != "rejected":
+            if not p0_veto:
+                ratios["weights"] = {"max_strength": 50, "ballistic_olympic": 20, "plyometric": 15, "stability_aux": 15}
             plan_slots["S1_MAIN_STR"]["exercise"] = main_ex
             plan_slots["S1_MAIN_STR"]["prescription"] = "85%–92% 1RM · 5×3 (Cluster 1+1+1) · 休 240s"
             plan_slots["S1_MAIN_STR"]["override_note"] = "P1-1 最大力量底盘扩容"
 
-    elif (dsi is not None and dsi < .60) or (dsi is None and imtp is not None and imtp >= 4.8 and eta250 is not None and eta250 < 80):
+    elif (dsi is not None and dsi < .60) or (dsi is None and imtp is not None and imtp >= imtp_eli_cut and eta250 is not None and eta250 < rfdi_eli_cut):
         # P1-2: 250ms Ignition & Ballistic Velocity Conversion
-        if not p0_veto:
-            ratios["weights"] = {"max_strength": 15, "ballistic_olympic": 45, "plyometric": 25, "stability_aux": 15}
         snatch_str = f"（高抓按 60% 折算≈{snatch_kg:.0f}kg 速度组）" if snatch_kg else ""
         add_card(
             rule_id="P1_IGNITION_RFD",
@@ -286,7 +291,7 @@ def generate_prescription_diff(
             title="P1-2 250ms 早期点火速率与弹道转化重塑",
             status_tag="RFD & BALLISTIC",
             trigger_metric=f"IMTP={imtp}BW · DSI={dsi} · η250={eta250}% · RFD={rfd} N/s",
-            deviation_expr="DSI <0.60，或缺少 DSI 时结合项目 250 ms 经验线判断",
+            deviation_expr=f"DSI <0.60，或缺少 DSI 时 IMTP ≥{imtp_eli_cut:g}BW 且 η250 <{rfdi_eli_cut:g}%",
             mechanism="结合峰值力与动作时长评估快速发力，峰值 RFD 不替代 0–100 ms RFD。",
             slot_id="S1_MAIN_STR",
             original_action="高杠后深蹲 82%–90% 1RM (4×5 慢速大重量)",
@@ -299,6 +304,8 @@ def generate_prescription_diff(
             severity="add",
         )
         if coach_decisions.get("P1_IGNITION_RFD", {}).get("status") != "rejected":
+            if not p0_veto:
+                ratios["weights"] = {"max_strength": 15, "ballistic_olympic": 45, "plyometric": 25, "stability_aux": 15}
             plan_slots["S1_MAIN_STR"]["exercise"] = "VBT 快速向心深蹲 / 负重蹲跳 (Ballistic VBT)"
             plan_slots["S1_MAIN_STR"]["prescription"] = "45%–60% 1RM · 5×3 · 锚定 VBT ≥ 0.85 m/s · 掉速 10% 即停"
             plan_slots["S1_MAIN_STR"]["override_note"] = "P1-2 点火与速度转化覆写"
@@ -333,7 +340,6 @@ def generate_prescription_diff(
 
     # P1-4: Anterior-Posterior Torque Imbalance (TYPE_12 / TYPE_13) & Bilateral/Unilateral Balance (TYPE_09 / TYPE_10)
     if "TYPE_12" in triggered_codes:
-        ratios["squat"], ratios["hinge"] = 30, 70
         add_card(
             rule_id="P1_POSTERIOR_CHAIN",
             level="P1",
@@ -349,11 +355,11 @@ def generate_prescription_diff(
             severity="warn",
         )
         if coach_decisions.get("P1_POSTERIOR_CHAIN", {}).get("status") != "rejected":
+            ratios["squat"], ratios["hinge"] = 30, 70
             plan_slots["S2_HINGE"]["exercise"] = "罗马尼亚硬拉 (RDL) + 北欧挺离心"
             plan_slots["S2_HINGE"]["prescription"] = "RDL 80% 4×5 + Nordic 3×5 (3s离心)"
             plan_slots["S2_HINGE"]["override_note"] = "P1-4 后链补强"
     elif "TYPE_13" in triggered_codes:
-        ratios["squat"], ratios["hinge"] = 70, 30
         add_card(
             rule_id="P1_ANTERIOR_QUAD",
             level="P1",
@@ -369,12 +375,12 @@ def generate_prescription_diff(
             severity="warn",
         )
         if coach_decisions.get("P1_ANTERIOR_QUAD", {}).get("status") != "rejected":
+            ratios["squat"], ratios["hinge"] = 70, 30
             plan_slots["S2_HINGE"]["exercise"] = "前蹲 (Front Squat) + 斜板深蹲离心"
             plan_slots["S2_HINGE"]["prescription"] = "80% 1RM · 4×5 · 3s 匀速离心退让不后坐"
             plan_slots["S2_HINGE"]["override_note"] = "P1-4 前链膝伸展补强"
 
     if (not p0_veto) and ("TYPE_09" in triggered_codes):
-        ratios["bilateral"], ratios["unilateral"] = 25, 75
         add_card(
             rule_id="P1_UNILAT_COLLAPSE",
             level="P1",
@@ -390,11 +396,11 @@ def generate_prescription_diff(
             severity="warn",
         )
         if coach_decisions.get("P1_UNILAT_COLLAPSE", {}).get("status") != "rejected":
+            ratios["bilateral"], ratios["unilateral"] = 25, 75
             plan_slots["S2_UNILAT"]["exercise"] = "重负荷保加利亚分腿蹲 + 髋锁等长抗旋转"
             plan_slots["S2_UNILAT"]["prescription"] = "等效 82% · 4×5/侧 · 着地骨盆零侧倾"
             plan_slots["S2_UNILAT"]["override_note"] = "P1-5 单侧刚性重塑"
     elif (not p0_veto) and ("TYPE_10" in triggered_codes):
-        ratios["bilateral"], ratios["unilateral"] = 80, 20
         add_card(
             rule_id="P1_BILAT_DEFICIT",
             level="P1",
@@ -409,6 +415,11 @@ def generate_prescription_diff(
             params_badge="双:单→80:20 · 消除双侧抑制",
             severity="add",
         )
+        if coach_decisions.get("P1_BILAT_DEFICIT", {}).get("status") != "rejected":
+            ratios["bilateral"], ratios["unilateral"] = 80, 20
+            plan_slots["S2_UNILAT"]["exercise"] = "双侧同步弹道跳衔接 + 单侧低量维持"
+            plan_slots["S2_UNILAT"]["prescription"] = "4×4 双脚同步跳远衔接 + 单侧分腿蹲 2×4/侧维持"
+            plan_slots["S2_UNILAT"]["override_note"] = "P1-5 双侧同步募集重塑"
 
     # -----------------------------------------------------------------------
     # P2: Fast-SSC Box Height Lock, EUR Dead-Stop Pause SJ & Akimbo Stiffness
@@ -426,8 +437,8 @@ def generate_prescription_diff(
         else:
             notes.append("暂不推荐箱高，需至少两档完整实测和落地复核。")
         if eur is not None:
-            eur_lo, eur_hi = standards.get_tier_spec("eur")["regular"]
-            eur_eli_lo, eur_eli_hi = standards.get_tier_spec("eur")["elite"]
+            eur_lo, eur_hi = standards.get_tier_spec("eur", sex)["regular"]
+            eur_eli_lo, eur_eli_hi = standards.get_tier_spec("eur", sex)["elite"]
             notes.append(
                 f"EUR 偏高（>{eur_hi:g}，超出平衡区间），侧重静蹲起始力量与动作幅度核查，可评估停顿蹲。" if eur > eur_hi
                 else f"EUR 偏低（<{eur_lo:g}），逐步发展快速转换与反应力量。" if eur < eur_lo
@@ -445,7 +456,7 @@ def generate_prescription_diff(
     sdi = d.get("sdi_10_pct")
     rfi = d.get("rfi_10_pct")
     k_inflect = d.get("hop10_inflection_k")
-    if k_inflect and not p0_veto and ((sdi is not None and sdi > 18.0) or (rfi is not None and rfi > 18.0) or ("TYPE_08" in triggered_codes)):
+    if k_inflect and not p0_veto and ((sdi is not None and sdi > sdi_reg_cut) or (rfi is not None and rfi > 18.0) or ("TYPE_08" in triggered_codes)):
         cluster_reps = k_inflect - 1
         add_card(
             rule_id="P3_STIFFNESS_CLUSTER",
@@ -453,7 +464,7 @@ def generate_prescription_diff(
             title=f"P3-1 连续反应刚度抗衰减补丁（拐点第 {k_inflect} 跳前截断簇组）",
             status_tag=f"CLUSTER {cluster_reps}×4",
             trigger_metric=f"十连跳叉腰 SDI₁₀={sdi}% · RFI₁₀={rfi}% · 刚度崩盘拐点=第 {k_inflect} 跳",
-            deviation_expr=f"刚度衰减率 >18% 红线，从第 {k_inflect} 跳起触地时间膨胀、垂直刚度雪崩漂移",
+            deviation_expr=f"刚度衰减率 >{sdi_reg_cut:g}% 预警线，从第 {k_inflect} 跳起触地时间膨胀、垂直刚度雪崩漂移",
             mechanism="去摆臂条件下跟腱-小腿三头肌串联弹性元（SEC）刚性耐力不足，须在崩盘拐点前 1 跳截断组次并以短簇间歇维持高刚度刺激。",
             slot_id="S3_SSC_CONT",
             original_action="周五 30cm 连续跨栏跳 3×8 (长连续力竭跳)",
@@ -468,29 +479,33 @@ def generate_prescription_diff(
             plan_slots["S3_SSC_CONT"]["exercise"] = f"去摆臂高刚度簇组 ({cluster_reps}次×4簇) + 比目鱼肌等长"
             plan_slots["S3_SSC_CONT"]["prescription"] = f"4×[{cluster_reps}次叉腰快跳] 簇间休 12–15s (CT<190ms) + 坐姿提踵等长 4×35s"
             plan_slots["S3_SSC_CONT"]["override_note"] = f"P3-1 拐点第{k_inflect}跳截断补丁"
-    elif (d["ila_rsi_pct"] is not None and d["ila_rsi_pct"] > 10.0) and not p0_veto:
+    elif (d["ila_rsi_pct"] is not None and d["ila_rsi_pct"] > ila_reg_cut) and not p0_veto:
         add_card(
             rule_id="P3_ASYM_WARN_COMP",
             level="P3",
             title=f"P3-2 单侧中度预警补偿（{d['weak_side']} +1 组）",
-            status_tag="ASYM 10-15%",
-            trigger_metric=f"单腿叉腰失衡 {d['ila_rsi_pct']}%（处于 10%–15% 中度预警带）",
+            status_tag=f"ASYM {ila_reg_cut:g}-15%",
+            trigger_metric=f"单腿叉腰失衡 {d['ila_rsi_pct']}%（处于 {ila_reg_cut:g}%–15% 中度预警带）",
             deviation_expr="虽未触及 15% 熔断红线，但已出现明显单侧偏载趋势",
-            mechanism="通过先练弱侧并追加 1 组离心控制与课前 MVIC 激活，将不对称度压回 <8% 安全区。",
+            mechanism=f"通过先练弱侧并追加 1 组离心控制与课前 MVIC 激活，将不对称度压回 ≤{ila_eli_cut:g}% 精英区。",
             slot_id="S2_UNILAT",
             original_action="常规保加利亚分腿蹲 3×6/侧",
             override_action=f"保加利亚分腿蹲先做{d['weak_side']}并额外 +1 组 (4×6)，课前弱侧臀中肌/比目鱼肌 MVIC 激活 4×5s",
             params_badge=f"{d['weak_side']} +1组 · 课前MVIC激活",
             severity="warn",
         )
-    elif sdi is not None and sdi <= 18 and not p0_veto:
+        if coach_decisions.get("P3_ASYM_WARN_COMP", {}).get("status") != "rejected":
+            plan_slots["S2_UNILAT"]["exercise"] = f"保加利亚分腿蹲（先做{d['weak_side']}）+ 课前弱侧 MVIC 激活"
+            plan_slots["S2_UNILAT"]["prescription"] = f"{d['weak_side']} 4×6 / 强侧 3×6 + 课前臀中肌/比目鱼肌 4×5s"
+            plan_slots["S2_UNILAT"]["override_note"] = f"P3-2 {d['weak_side']} +1组纠偏"
+    elif sdi is not None and sdi <= sdi_reg_cut and not p0_veto:
         add_card(
             rule_id="P3_STIFFNESS_MAINT",
             level="P3",
             title="P3 连续刚度维持与周度监测",
             status_tag="MAINTENANCE",
             trigger_metric=f"十连跳 SDI₁₀={sdi}% · 单腿失衡={d['ila_rsi_pct']}%",
-            deviation_expr="连续反应刚度衰减 <18% 且双侧对称受控",
+            deviation_expr=f"连续反应刚度衰减 ≤{sdi_reg_cut:g}% 且双侧对称受控",
             mechanism="精简冗余矫正容量，保留每周 2 组叉腰十连跳作为刚度基准监测与神经敏化刺激。",
             slot_id=None,
             original_action="常规连续跳跃辅助模块",

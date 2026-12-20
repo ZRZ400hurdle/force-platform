@@ -110,10 +110,13 @@ class WorkbenchService:
                 mat.append([ecc, ila, sl_ct_diff, tts])
         return mat
 
-    def _extract_history_metrics(self, sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _extract_history_metrics(self, sessions: list[dict[str, Any]], *, default_sex: str | None = None) -> list[dict[str, Any]]:
         out = []
         for s in sessions:
-            norm, _ = normalize_vendor_payload(s["payload"])
+            pay = dict(s["payload"])
+            if not pay.get("sex") and not pay.get("gender") and default_sex:
+                pay["sex"] = default_sex
+            norm, _ = normalize_vendor_payload(pay)
             if not validate_dirty_data(norm)["passed"]:
                 continue
             metrics, _ = derive_metrics(norm, determine_fallback_tier(norm), [])
@@ -125,8 +128,8 @@ class WorkbenchService:
                 "cmj_protocol": norm["cmj_protocol"], "cmj_height_method": norm["cmj_height_method"],
                 "baseline_session": norm["baseline_session"],
                 "radar_protocol": protocol_key(norm, s["channel"]),
-                "radar_mass_drift": bool(isinstance(s["payload"].get("radar_qc"), dict) and s["payload"]["radar_qc"].get("mass_drift")),
-                "rtp": rtp_values(s["payload"], metrics),
+                "radar_mass_drift": bool(isinstance(pay.get("radar_qc"), dict) and pay["radar_qc"].get("mass_drift")),
+                "rtp": rtp_values(pay, metrics),
                 "session_rpe": norm.get("session_rpe"), "vbt_velocity_loss_pct": norm.get("vbt_velocity_loss_pct"),
             })
         return out
@@ -176,18 +179,19 @@ class WorkbenchService:
             if not sessions:
                 continue
             latest = sessions[-1]
-            hist_metrics = self._extract_history_metrics(sessions[:-1])
+            ath_sex = ath.get("sex")
+            hist_metrics = self._extract_history_metrics(sessions[:-1], default_sex=ath_sex)
             payload = dict(latest["payload"])
             payload.setdefault("sport_position", ath["sport_position"])
-            if not payload.get("sex") and ath.get("sex"):
-                payload["sex"] = ath["sex"]
+            if not payload.get("sex") and ath_sex:
+                payload["sex"] = ath_sex
             payload["test_date"] = latest["test_date"]
             diag = run_full_diagnosis(payload, history_sessions=hist_metrics, team_healthy_matrix=team_mat)
             d = diag["derived"]
             tags = coach_squad_tags(diag)
             waveform = self.db.get_session_waveform(latest["id"]) if latest["channel"] == "B" else None
             radar = build_radar(diag, payload, hist_metrics, latest["test_date"], latest["channel"], waveform)
-            all_hist_sq = hist_metrics + self._extract_history_metrics([latest])
+            all_hist_sq = hist_metrics + self._extract_history_metrics([latest], default_sex=ath_sex)
             roster.append({
                 "risk_radar": {key: radar[key] for key in ("trend", "qc", "rebound", "sides", "safety", "measures", "monitor")},
                 "coach_status": tags["coach_status"], "coach_tags": tags, "skipped_sessions": skipped,
@@ -300,8 +304,9 @@ class WorkbenchService:
         team_mat = self._collect_team_healthy_matrix()
         latest = sessions[sel_idx]
         prior_sessions = sessions[:sel_idx]
-        hist_metrics = self._extract_history_metrics(prior_sessions)
-        all_hist = hist_metrics + self._extract_history_metrics([latest])
+        ath_sex = ath.get("sex")
+        hist_metrics = self._extract_history_metrics(prior_sessions, default_sex=ath_sex)
+        all_hist = hist_metrics + self._extract_history_metrics([latest], default_sex=ath_sex)
 
         # Find last L1/L2 macro archetype in case latest is L3
         last_macro = None
@@ -309,14 +314,16 @@ class WorkbenchService:
             if prev["tier"] in ("L1", "L2"):
                 p_pay = dict(prev["payload"])
                 p_pay["sport_position"] = norm_override or ath["sport_position"]
+                if not p_pay.get("sex") and ath_sex:
+                    p_pay["sex"] = ath_sex
                 prev_diag = run_full_diagnosis(p_pay, team_healthy_matrix=team_mat)
                 last_macro = prev_diag["archetype"]
                 break
 
         payload = dict(latest["payload"])
         payload["sport_position"] = norm_override or payload.get("sport_position") or ath["sport_position"]
-        if not payload.get("sex") and ath.get("sex"):
-            payload["sex"] = ath["sex"]
+        if not payload.get("sex") and ath_sex:
+            payload["sex"] = ath_sex
         payload["test_date"] = latest["test_date"]
 
         diag = run_full_diagnosis(
@@ -348,7 +355,9 @@ class WorkbenchService:
         mechanics = {"support", "landing", "bounce", "repeat", "push", "posterior", "calf"}
         if not any(m["track"] in mechanics for m in radar["measures"]) and not radar["rebound"]:
             for previous in reversed(prior_sessions):
-                prior = previous["payload"]
+                prior = dict(previous["payload"])
+                if not prior.get("sex") and ath_sex:
+                    prior["sex"] = ath_sex
                 if isinstance(prior.get("radar_qc"), dict) and prior["radar_qc"].get("mass_drift"):
                     continue
                 prior_diag = run_full_diagnosis(prior)
@@ -395,7 +404,7 @@ class WorkbenchService:
             if found_idx is None:
                 raise KeyError(f"未找到场次 ID: {session_id}")
             sel_idx = found_idx
-        hist = self._extract_history_metrics(sessions[: sel_idx + 1])
+        hist = self._extract_history_metrics(sessions[: sel_idx + 1], default_sex=ath.get("sex"))
         report = build_progress_report(ath, hist)
         report["skipped_sessions"] = skipped
         report["session_id"] = sessions[sel_idx]["id"]
@@ -408,13 +417,19 @@ class WorkbenchService:
         team_mat = self._collect_team_healthy_matrix()
         hist_metrics: list[dict[str, Any]] = []
         decisions: dict[str, dict[str, Any]] = {}
-        if athlete_id and self.db.get_athlete(athlete_id):
+        ath_rec = self.db.get_athlete(athlete_id) if athlete_id else None
+        if ath_rec:
             sessions, _ = self._usable_sessions(athlete_id)
             body = dict(body)
-            body.setdefault("sport_position", self.db.get_athlete(athlete_id)["sport_position"])
+            body.setdefault("sport_position", ath_rec["sport_position"])
+            if not body.get("sex") and not body.get("gender") and ath_rec.get("sex"):
+                body["sex"] = ath_rec["sex"]
             if body.get("test_date"):
                 sessions = [s for s in sessions if s["test_date"] <= body["test_date"]]
-            hist_metrics = self._extract_history_metrics(sessions[:-1] if body.get("sandbox") else sessions)
+            hist_metrics = self._extract_history_metrics(
+                sessions[:-1] if body.get("sandbox") else sessions,
+                default_sex=ath_rec.get("sex"),
+            )
             if sessions and body.get("sandbox"):
                 decisions = self.db.get_coach_decisions(athlete_id, sessions[-1]["id"])
 
@@ -433,19 +448,62 @@ class WorkbenchService:
         "athlete_id": "athlete_id",
         "athleteid": "athlete_id",
         "athlete_code": "athlete_id",
+        "编号": "athlete_id",
+        "运动员编号": "athlete_id",
         "athlete_name": "athlete_name",
         "athletename": "athlete_name",
         "name": "athlete_name",
+        "姓名": "athlete_name",
+        "运动员姓名": "athlete_name",
+        "sex": "sex",
+        "gender": "sex",
+        "性别": "sex",
         "jersey": "jersey",
         "jersey_no": "jersey",
+        "号码": "jersey",
+        "球衣号": "jersey",
         "team": "team",
         "team_name": "team",
+        "队伍": "team",
+        "队名": "team",
         "sport_position": "sport_position",
         "sportposition": "sport_position",
         "position": "sport_position",
+        "专项": "sport_position",
+        "专项位置": "sport_position",
+        "位置": "sport_position",
         "test_date": "test_date",
         "testdate": "test_date",
         "date": "test_date",
+        "测试日期": "test_date",
+        "日期": "test_date",
+        "体重": "bw_kg",
+        "体重(kg)": "bw_kg",
+        "体重_kg": "bw_kg",
+        "下蹲跳高度": "cmj_h_cm",
+        "下蹲跳高度(cm)": "cmj_h_cm",
+        "cmj高度": "cmj_h_cm",
+        "cmj高度(cm)": "cmj_h_cm",
+        "静蹲跳高度": "sj_h_cm",
+        "静蹲跳高度(cm)": "sj_h_cm",
+        "sj高度": "sj_h_cm",
+        "sj高度(cm)": "sj_h_cm",
+        "起跳耗时": "cmj_ttt_ms",
+        "起跳耗时(ms)": "cmj_ttt_ms",
+        "全力上拉峰值": "imtp_pf_bw",
+        "imtp峰值(bw)": "imtp_pf_bw",
+        "imtp峰值(n)": "imtp_pf_n",
+        "深蹲": "sq_1rm",
+        "深蹲(kg)": "sq_1rm",
+        "深蹲1rm": "sq_1rm",
+        "硬拉": "dl_1rm",
+        "硬拉(kg)": "dl_1rm",
+        "硬拉1rm": "dl_1rm",
+        "高翻": "pc_1rm",
+        "高翻(kg)": "pc_1rm",
+        "高翻1rm": "pc_1rm",
+        "落地稳定时间": "tts_30_ms",
+        "落地稳定时间(ms)": "tts_30_ms",
     }
 
     def ingest_summary(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -476,6 +534,8 @@ class WorkbenchService:
         body.pop("csv_results", None)
         body.pop("radar_qc", None)
         body.pop("radar_pogo", None)
+        if body.get("vendor") == "dual_plate_partner":
+            body.pop("vendor", None)
         for key, (label, _, left, right) in RTP_TESTS.items():
             if key == "sl_cmj":
                 continue
@@ -585,7 +645,7 @@ class WorkbenchService:
             if summary["best_jumps"]["sj_qc_status"] == "all_pre_dip":
                 align_notes.append("静蹲跳均存在预下沉，标准 EUR 置空并启用优雅降级")
             elif summary["best_jumps"]["sj_qc_status"] == "insufficient_quiet":
-                align_notes.append("静蹲跳静止起点不足 2s，标准 EUR 置空并启用优雅降级")
+                align_notes.append("静蹲跳静止起点不足 0.8s，标准 EUR 置空并启用优雅降级")
             align_notes.extend(summary["mass_qc"]["drift_warnings"])
 
             if payload.get("bw_kg") is None or (not summary["trial_counts"]["valid"] and summary.get("isometric_only")):
@@ -646,9 +706,9 @@ class WorkbenchService:
                     })
                     continue
 
-                hist_sessions = self._usable_sessions(aid)[0] if self.db.get_athlete(aid) else []
+                hist_sessions = self._usable_sessions(aid)[0] if existing_ath else []
                 prior = [s for s in hist_sessions if s["test_date"] <= norm["test_date"]]
-                hist_metrics = self._extract_history_metrics(prior)
+                hist_metrics = self._extract_history_metrics(prior, default_sex=payload.get("sex") or (existing_ath or {}).get("sex"))
                 diag = run_full_diagnosis(payload, history_sessions=hist_metrics, waveform_data=wf)
                 if "csv_results" in payload:
                     diag["csv_results"] = payload["csv_results"]
@@ -848,6 +908,8 @@ class WorkbenchService:
                 "athlete_id": aid,
                 "athlete_name": clean_row.get("athlete_name") or aid,
                 "accepted": res["accepted"],
+                "duplicate": bool(res.get("deduplicated")),
+                "session_id": res.get("session_id"),
                 "tier": res.get("tier", {}).get("tier", "-"),
                 "errors": [e["message"] for e in res["dirty_data_gate"]["errors"]],
                 "alignment_notes": res.get("alignment_log", []),
@@ -868,14 +930,27 @@ class WorkbenchService:
         Accepts either JSON arrays {fz_l, fz_r, fs} or raw CSV text {csv_text, fs}
         or demo preset {demo_mode: 'hidden_desync' | 'healthy_elite' | 'sj_cheat'}.
         """
-        fs = int(round(float(body.get("fs") or 1000)))
+        raw_fs = body.get("fs")
+        if raw_fs in (None, ""):
+            fs = 1000
+        else:
+            fs_num = number(raw_fs, positive=True)
+            if fs_num is None:
+                raise ValueError("采样率需在 50 至 5000 Hz 之间。")
+            fs = int(round(fs_num))
+        if not 50 <= fs <= 5000:
+            raise ValueError("采样率需在 50 至 5000 Hz 之间。")
         raw_type = body.get("test_type") or body.get("slot")
         athlete_id = body.get("athlete_id") or body.get("athleteId")
+        if isinstance(athlete_id, str):
+            athlete_id = athlete_id.strip() or None
         save_to_session = str(body.get("save_to_session", "")).lower() in ("true", "1", "yes")
         csv_meta: dict[str, Any] = {}
 
         if body.get("demo_mode"):
-            mode = body["demo_mode"]
+            mode = str(body["demo_mode"]).strip()
+            if mode not in ("hidden_desync", "sj_cheat", "healthy_elite"):
+                raise ValueError("未知演示波形模式。")
             test_type = str(raw_type or "CMJ").upper()
             if mode == "hidden_desync":
                 syn = generate_synthetic_cmj_waveform(
@@ -939,9 +1014,16 @@ class WorkbenchService:
                 test_type = "CMJ"
             if not 100 <= fs <= 5000:
                 raise ValueError("采样率需在 100 至 5000 Hz 之间。")
-            fz_l = np.asarray(body.get("fz_l", []), dtype=np.float64)
-            fz_r = np.asarray(body.get("fz_r", []), dtype=np.float64)
+            try:
+                fz_l = np.asarray(body.get("fz_l", []), dtype=np.float64)
+                fz_r = np.asarray(body.get("fz_r", []), dtype=np.float64)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("左右板力序列须为一维有限数值数组。") from exc
+            if fz_l.ndim != 1 or fz_r.ndim != 1:
+                raise ValueError("左右板力序列须为一维有限数值数组。")
 
+        athlete = self.db.get_athlete(athlete_id) if athlete_id else None
+        resolved_sex = body.get("sex") or body.get("gender") or (athlete or {}).get("sex")
         kind = test_type.replace("-", "_")
         if kind in ISO_TYPES:
             if body.get("demo_mode"):
@@ -950,12 +1032,12 @@ class WorkbenchService:
             trial = isometric_channels(kind, fz_l, fz_r, fs, bw, body.get("leg"))
             metrics = iso_peaks([trial])
             payload = dict(metrics, bw_kg=bw, test_date=body.get("test_date"), athlete_id=athlete_id)
-            if body.get("sex"):
-                payload["sex"] = body["sex"]
+            if resolved_sex:
+                payload["sex"] = resolved_sex
             diag = run_full_diagnosis(payload)
             sid, reason = None, None
             if save_to_session:
-                if not athlete_id or not self.db.get_athlete(athlete_id):
+                if not athlete_id or not athlete:
                     reason = "未找到对应运动员，请核对编号。"
                 elif str(body.get("merge_latest", "")).lower() in ("1", "yes", "true"):
                     reason = "等长波形不覆盖其他测试。请将同日多项试次通过双板 CSV 一并导入。"
@@ -983,15 +1065,20 @@ class WorkbenchService:
                     payload[opt_key] = body[opt_key]
                 elif opt_key in csv_meta:
                     payload[opt_key] = csv_meta[opt_key]
-            athlete = self.db.get_athlete(athlete_id) if athlete_id else None
-            resolved_date = parse_flexible_date(body.get("test_date") or csv_meta.get("test_date")).isoformat()
+            explicit_wf_date = body.get("test_date") or csv_meta.get("test_date")
+            resolved_date = parse_flexible_date(explicit_wf_date).isoformat()
             resolved_pos = body.get("sport_position") or csv_meta.get("sport_position") or (athlete or {}).get("sport_position", "general")
             payload.update(bw_kg=wf_analysis["calibration"]["bw_kg"],
                            test_date=resolved_date,
-                           sport_position=resolved_pos)
+                           sport_position=resolved_pos,
+                           **({"sex": resolved_sex} if resolved_sex else {}))
             histories = self._usable_sessions(athlete_id)[0] if athlete else []
             prior = [s for s in histories if s["test_date"] <= payload["test_date"]]
-            diag = run_full_diagnosis(payload, self._extract_history_metrics(prior), waveform_data=wf_analysis)
+            diag = run_full_diagnosis(
+                payload,
+                self._extract_history_metrics(prior, default_sex=resolved_sex),
+                waveform_data=wf_analysis,
+            )
             decision = diag["standards"]
             wf_analysis["source_test_type"] = test_type
             payload["radar_qc"] = {
@@ -1015,14 +1102,27 @@ class WorkbenchService:
                     merge_latest = str(body.get("merge_latest", "")).lower() in ("true", "1", "yes")
                     if merge_latest and histories:
                         target_s = histories[-1]
-                        merged_payload = {**target_s["payload"], **payload}
-                        merged_diag = run_full_diagnosis(merged_payload, self._extract_history_metrics(histories[:-1]), waveform_data=wf_analysis)
-                        if merged_diag["dirty_data_gate"]["passed"]:
-                            self.db.attach_waveform_to_session(target_s["id"], merged_diag["tier"]["tier"], merged_payload, wf_analysis)
-                            saved_session_id = target_s["id"]
-                            decision = merged_diag["standards"]
+                        target_proto = target_s["payload"].get("cmj_protocol")
+                        wf_proto = payload.get("cmj_protocol")
+                        if explicit_wf_date and resolved_date != target_s["test_date"]:
+                            save_skipped_reason = f"最近一场记录日期 ({target_s['test_date']}) 与本次波形日期 ({resolved_date}) 不同，未覆盖原场次。"
+                        elif target_proto and wf_proto and target_proto != wf_proto:
+                            save_skipped_reason = "起跳协议不一致（叉腰/摆臂/单脚），未覆盖原场次。"
                         else:
-                            save_skipped_reason = "；".join(e["message"] for e in merged_diag["dirty_data_gate"]["errors"])
+                            merged_payload = {**target_s["payload"], **payload, "test_date": target_s["test_date"]}
+                            if not merged_payload.get("sex") and resolved_sex:
+                                merged_payload["sex"] = resolved_sex
+                            merged_diag = run_full_diagnosis(
+                                merged_payload,
+                                self._extract_history_metrics(histories[:-1], default_sex=resolved_sex),
+                                waveform_data=wf_analysis,
+                            )
+                            if merged_diag["dirty_data_gate"]["passed"]:
+                                self.db.attach_waveform_to_session(target_s["id"], merged_diag["tier"]["tier"], merged_payload, wf_analysis)
+                                saved_session_id = target_s["id"]
+                                decision = merged_diag["standards"]
+                            else:
+                                save_skipped_reason = "；".join(e["message"] for e in merged_diag["dirty_data_gate"]["errors"])
                     else:
                         saved_session_id = self.db.add_session(
                             athlete_id=athlete_id, test_date=payload["test_date"], channel="B",
@@ -1169,8 +1269,9 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                     if not aid:
                         raise ValueError("导出前请指定运动员编号。")
                     norm_ov = qs.get("norm", [None])[0]
-                    res = service.get_athlete_analysis(aid, norm_override=norm_ov)
-                    if "session" in qs and str(res["session_id"]) != qs["session"][0]:
+                    sid_ov = qs.get("session_id", [None])[0]
+                    res = service.get_athlete_analysis(aid, norm_override=norm_ov, session_id=sid_ov)
+                    if sid_ov in (None, "") and "session" in qs and str(res["session_id"]) != qs["session"][0]:
                         return self._send_json({"error": "该队员已有更新记录，请刷新后再导出。"}, status=409)
                     tex = generate_latex_report(
                         res["athlete"], res["diagnosis"], res["prescription"],
@@ -1188,8 +1289,9 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                     if not aid:
                         raise ValueError("导出前请指定运动员编号。")
                     norm_ov = qs.get("norm", [None])[0]
-                    res = service.get_athlete_analysis(aid, norm_override=norm_ov)
-                    if "session" in qs and str(res["session_id"]) != qs["session"][0]:
+                    sid_ov = qs.get("session_id", [None])[0]
+                    res = service.get_athlete_analysis(aid, norm_override=norm_ov, session_id=sid_ov)
+                    if sid_ov in (None, "") and "session" in qs and str(res["session_id"]) != qs["session"][0]:
                         return self._send_json({"error": "该队员已有更新记录，请刷新后再导出。"}, status=409)
                     doc = generate_printable_html_report(
                         res["athlete"], res["diagnosis"], res["prescription"],
@@ -1286,33 +1388,51 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                 if path == "/api/v1/sessions/delete":
                     aid = str(body.get("athlete_id") or "").strip()
                     sid = body.get("session_id")
-                    if not aid or sid is None:
-                        raise ValueError("请指定要删除的运动员编号和场次编号。")
-                    ok = service.db.delete_session(aid, int(sid))
+                    if not aid or sid in (None, "") or isinstance(sid, bool):
+                        raise ValueError("请指定要删除的运动员编号和正整数场次编号。")
+                    sid_int = int(sid)
+                    if sid_int <= 0 or str(sid).strip() != str(sid_int):
+                        raise ValueError("场次编号必须为正整数。")
+                    ok = service.db.delete_session(aid, sid_int)
                     if not ok:
                         return self._send_json({"error": "未找到该场次记录。"}, status=404)
                     rem = len(service.db.get_sessions(aid, with_waveforms=False))
-                    return self._send_json({"deleted": True, "athlete_id": aid, "session_id": int(sid), "remaining_sessions": rem})
+                    return self._send_json({"deleted": True, "athlete_id": aid, "session_id": sid_int, "remaining_sessions": rem})
 
                 if path == "/api/v1/ingest/waveform":
                     return self._send_json(service.ingest_waveform(body))
 
                 if path == "/api/v1/prescription/decision":
+                    aid = str(body.get("athlete_id") or "").strip()
+                    rule_id = str(body.get("rule_id") or "").strip()
+                    st_val = str(body.get("status") or "").strip().lower()
+                    if not aid or not rule_id or st_val not in ("accepted", "rejected", "pending"):
+                        raise ValueError("请提供有效的运动员编号、规则节点与确认状态 (accepted/rejected)。")
+                    raw_sid = body.get("session_id")
+                    sid_val = int(raw_sid) if raw_sid not in (None, "") and not isinstance(raw_sid, bool) else None
                     saved = service.db.save_coach_decision(
-                        athlete_id=body["athlete_id"],
-                        session_id=body.get("session_id"),
-                        rule_id=body["rule_id"],
-                        status=body["status"],
-                        reason=body.get("reason", ""),
+                        athlete_id=aid,
+                        session_id=sid_val,
+                        rule_id=rule_id,
+                        status=st_val,
+                        reason=str(body.get("reason") or ""),
                     )
                     return self._send_json(saved)
 
                 if path == "/api/v1/prescription/sync":
+                    aid = str(body.get("athlete_id") or "").strip()
+                    if not aid:
+                        raise ValueError("请提供有效的运动员编号 athlete_id。")
+                    raw_sid = body.get("session_id")
+                    sid_val = int(raw_sid) if raw_sid not in (None, "") and not isinstance(raw_sid, bool) else None
+                    summary_obj = body.get("summary")
+                    if summary_obj is not None and not isinstance(summary_obj, dict):
+                        raise ValueError("同步摘要 summary 须为 JSON 对象。")
                     log = service.db.log_plan_sync(
-                        athlete_id=body["athlete_id"],
-                        session_id=body.get("session_id"),
-                        summary=body.get("summary", {}),
-                        synced_by=body.get("synced_by", "主教练作战屏"),
+                        athlete_id=aid,
+                        session_id=sid_val,
+                        summary=summary_obj or {},
+                        synced_by=str(body.get("synced_by") or "主教练作战屏"),
                     )
                     return self._send_json(log)
 

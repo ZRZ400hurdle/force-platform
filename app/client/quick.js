@@ -275,7 +275,7 @@
               if (nums.length === list.length) {
                 const mean = nums.reduce((a, b) => a + b, 0) / nums.length;
                 const decimals = (String(mItem.value).split(".")[1] || "").length;
-                mItem.value = mean.toFixed(Math.min(2, Math.max(1, decimals)));
+                mItem.value = decimals === 0 ? String(Math.round(mean)) : mean.toFixed(Math.min(2, decimals));
                 if (!mItem.name.endsWith("均值)")) mItem.name += ` (${list.length}跳均值)`;
               }
             }
@@ -824,7 +824,7 @@
     canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr);ctx.scale(dpr,dpr);
     ctx.fillStyle="#ffffff";ctx.fillRect(0,0,width,height);
     const x0=46,y0=55,w=width-x0-26,h=height-y0-37;
-    const max=(t.Fz.length-1)*1000/t.fs;
+    const max=Math.max(1,(t.Fz.length-1)*1000/t.fs);
     frame={x0,y0,w,h,max};
     const X=ms=>x0+ms*w/max;
     document.querySelectorAll("[data-series]").forEach(b=>{
@@ -859,7 +859,7 @@
       ctx.strokeStyle=lines[id];ctx.lineWidth=id==="Fz"?2.1:1.55;
       ctx.beginPath();
       for(let i=0;i<series.length;i++){
-        const x=x0+w*i/(series.length-1),y=Y(series[i]);
+        const x=x0+w*i/Math.max(1,series.length-1),y=Y(series[i]);
         if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
       }
       ctx.stroke();
@@ -895,7 +895,7 @@
     el.hidden=idx<0||idx>=t.Fz.length||e.offsetY<frame.y0;
     if(el.hidden)return;
     el.textContent=`${(idx*1000/t.fs).toFixed(1)} 毫秒 · ${t.Fz[idx].toFixed(1)} N`+
-      (t.Fz_left?`\n左 ${t.Fz_left[idx].toFixed(1)} N  右 ${t.Fz_right[idx].toFixed(1)} N`:"");
+      (t.Fz_left&&t.Fz_right?`\n左 ${t.Fz_left[idx].toFixed(1)} N  右 ${t.Fz_right[idx].toFixed(1)} N`:"");
     el.style.left=Math.max(0,Math.min(frame.x0+frame.w-el.offsetWidth,e.offsetX+12))+"px";
     el.style.top=Math.max(92,e.offsetY-54)+"px";
   };

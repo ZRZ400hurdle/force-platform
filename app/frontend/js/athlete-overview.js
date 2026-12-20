@@ -87,11 +87,11 @@
   function proportionalRadius(key, v, limits, unitStr) {
     const [base, top] = limits;
     if (key === "tts") {
-      const step = Math.max(1, base - top);
+      const step = Math.max(1e-6, base - top);
       const lowRingVal = base + 2 * step;
       const r = v <= lowRingVal
         ? 0.60 + 0.20 * ((base - v) / step)
-        : 0.20 * (lowRingVal / Math.max(1, v));
+        : 0.20 * (lowRingVal / Math.max(1e-6, v));
       return Math.min(1.05, Math.max(0.06, r));
     }
     const gVal = key === "eur" ? base[0] : base;
@@ -208,7 +208,8 @@
     const below = key => find(key)?.grade === "below";
     const pass = key => ["elite","regular"].includes(find(key)?.grade);
     if (row.key === "eur") {
-      if (row.high && shortfall) return "下蹲借力比偏高（>1.30），说明更依赖下蹲惯性、停稳起跳与最大力量储备相对偏弱。建议着重提升最大力量（深蹲/等长拉）与静止起跳，并核对两次跳的测高方法一致。";
+      const hiLim = fmt(row.grade === "below" ? row.limits[0][1] : row.limits[1][1]);
+      if (row.high && shortfall) return `下蹲借力比偏高（>${hiLim}），说明更依赖下蹲惯性、停稳起跳与最大力量储备相对偏弱。建议着重提升最大力量（深蹲/等长拉）与静止起跳，并核对两次跳的测高方法一致。`;
       if (below("sj") && !shortfall) return "两种跳的高度比例在目标内，但静蹲跳仍低于普通线。优先提高静止起跳输出，别为了抬高比值牺牲静蹲跳。";
     }
     if (row.key === "sj" && shortfall && pass("imtp")) return "等长拉力已达标，停稳后的起跳高度仍有差距。把部分慢速力量练习换成轻负荷快速起身，关注第一下能否迅速蹬起。";

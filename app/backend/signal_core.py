@@ -77,18 +77,21 @@ def compute_bilateral_asymmetry(
     r_f = float(right_val)
     if not (math.isfinite(l_f) and math.isfinite(r_f)):
         return empty
-    total = l_f + r_f
     hi = max(l_f, r_f)
     lo = min(l_f, r_f)
-    if total <= 1e-9 or hi <= 1e-9 or l_f < 0.0 or r_f < 0.0:
+    if hi <= 1e-9 or l_f < 0.0 or r_f < 0.0:
         return {
             **empty,
             "left": round(l_f, 4) if math.isfinite(l_f) else None,
             "right": round(r_f, 4) if math.isfinite(r_f) else None,
         }
-    left_pct = (l_f / total) * 100.0
-    right_pct = (r_f / total) * 100.0
-    signed_pct = ((l_f - r_f) / hi) * 100.0
+    # Normalize by max before summing so large magnitudes (e.g. 1e308) never overflow l_f + r_f
+    l_norm = l_f / hi
+    r_norm = r_f / hi
+    norm_sum = l_norm + r_norm
+    left_pct = (l_norm / norm_sum) * 100.0
+    right_pct = (r_norm / norm_sum) * 100.0
+    signed_pct = (l_norm - r_norm) * 100.0
     asym_pct = abs(signed_pct)
     lsi_pct = (lo / hi) * 100.0
     return {
@@ -102,25 +105,52 @@ def compute_bilateral_asymmetry(
     }
 
 
+def _validate_integration_inputs(
+    y: np.ndarray,
+    t_s: np.ndarray | None,
+    dt: float,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    arr = np.asarray(y, dtype=np.float64)
+    if arr.ndim != 1:
+        arr = arr.ravel()
+    if arr.size >= 2 and not np.all(np.isfinite(arr)):
+        raise ValueError("待积分信号包含 NaN 或无穷大。")
+    if t_s is not None:
+        ts = np.asarray(t_s, dtype=np.float64)
+        if ts.ndim != 1 or ts.size != arr.size:
+            raise ValueError(f"积分时间轴长度 ({ts.size}) 与信号长度 ({arr.size}) 不一致。")
+        if arr.size >= 2:
+            if not np.all(np.isfinite(ts)):
+                raise ValueError("积分时间轴包含 NaN 或无穷大。")
+            if np.any(np.diff(ts) < 0.0):
+                raise ValueError("积分时间轴存在倒退时间戳。")
+        return arr, ts
+    if not (math.isfinite(dt) and dt > 0.0):
+        raise ValueError("采样步长 dt 必须为有限正数。")
+    return arr, None
+
+
 def integrate_series(y: np.ndarray, t_s: np.ndarray | None = None, dt: float = 0.001) -> float:
     """Trapezoidal integral using exact timestamp array `t_s` when available."""
-    if y.size < 2:
+    arr, ts = _validate_integration_inputs(y, t_s, dt)
+    if arr.size < 2:
         return 0.0
-    if t_s is not None and t_s.size == y.size:
-        return float(trapezoid(y, x=t_s))
-    return float(trapezoid(y, dx=dt))
+    if ts is not None:
+        return float(trapezoid(arr, x=ts))
+    return float(trapezoid(arr, dx=dt))
 
 
 def cumulative_integrate(y: np.ndarray, t_s: np.ndarray | None = None, dt: float = 0.001) -> np.ndarray:
     """Cumulative trapezoidal integral starting at 0, exact across non-uniform timestamps/gaps."""
-    out = np.zeros(y.size, dtype=np.float64)
-    if y.size < 2:
+    arr, ts = _validate_integration_inputs(y, t_s, dt)
+    out = np.zeros(arr.size, dtype=np.float64)
+    if arr.size < 2:
         return out
-    if t_s is not None and t_s.size == y.size:
-        dts = np.diff(t_s)
+    if ts is not None:
+        dts = np.diff(ts)
     else:
-        dts = np.full(y.size - 1, dt, dtype=np.float64)
-    out[1:] = np.cumsum(0.5 * (y[:-1] + y[1:]) * dts)
+        dts = np.full(arr.size - 1, dt, dtype=np.float64)
+    out[1:] = np.cumsum(0.5 * (arr[:-1] + arr[1:]) * dts)
     return out
 
 
@@ -142,9 +172,13 @@ def auto_tare_dual_plate(
     Returns:
       (fz_l_corr, fz_r_corr, fz_tot_corr, total_offset_n, left_offset_n, right_offset_n)
     """
+    fz_l = np.asarray(fz_l, dtype=np.float64).ravel()
+    fz_r = np.asarray(fz_r, dtype=np.float64).ravel()
+    if fz_l.size != fz_r.size:
+        raise ValueError("左右板力值序列长度不一致。")
     fz_tot = fz_l + fz_r
     n = fz_tot.size
-    if n < 20 or fs <= 0:
+    if n < 20 or not (math.isfinite(fs) and fs > 0):
         return fz_l, fz_r, fz_tot, 0.0, 0.0, 0.0
 
     peak_tot = float(np.max(fz_tot))
@@ -229,6 +263,11 @@ def auto_tare_single_or_dual(
     min_corr_n: float = 1.5,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, float, float, float]:
     """Unified auto-tare wrapper supporting both dual-plate and single total-force streams."""
+    f = np.asarray(f, dtype=np.float64).ravel()
+    if l is not None:
+        l = np.asarray(l, dtype=np.float64).ravel()
+    if r is not None:
+        r = np.asarray(r, dtype=np.float64).ravel()
     if l is not None and r is not None and l.size == f.size and r.size == f.size:
         lc, rc, tc, tot_off, l_off, r_off = auto_tare_dual_plate(
             l, r, fs, min_unloaded_s=min_unloaded_s, min_corr_n=min_corr_n
@@ -237,7 +276,7 @@ def auto_tare_single_or_dual(
 
     # Single-channel Fz fallback
     n = f.size
-    if n < 20 or fs <= 0:
+    if n < 20 or not (math.isfinite(fs) and fs > 0):
         return f, l, r, 0.0, 0.0, 0.0
     peak_tot = float(np.max(f))
     if peak_tot < 100.0:
@@ -277,7 +316,11 @@ def auto_tare_single_or_dual(
     f_corr = f - off
     if is_large and not runs_bool(f_corr < 20.0, min_pts):
         return f, l, r, 0.0, 0.0, 0.0
-    return f_corr, l, r, round(off, 2), 0.0, 0.0
+    l_corr = (l - off) if (l is not None and r is None and l.size == f.size) else l
+    r_corr = (r - off) if (r is not None and l is None and r.size == f.size) else r
+    l_off = round(off, 2) if l_corr is not l else 0.0
+    r_off = round(off, 2) if r_corr is not r else 0.0
+    return f_corr, l_corr, r_corr, round(off, 2), l_off, r_off
 
 
 def compute_tts_stability(
@@ -298,7 +341,8 @@ def compute_tts_stability(
     Returns:
       (rel_stable_start_idx, tts_seconds, win_samples)
     """
-    if obs.size == 0 or bw_n <= 0 or fs <= 0:
+    obs = np.asarray(obs, dtype=np.float64).ravel()
+    if obs.size == 0 or not (math.isfinite(bw_n) and bw_n > 0) or not (math.isfinite(fs) and fs > 0):
         return None, None, 0
 
     win_pts = max(10, int(round(hold_s * fs)))
@@ -338,10 +382,24 @@ def compute_tts_stability(
     if ok_idxs.size == 0:
         return None, None, win_pts
 
-    rel_idx = int(ok_idxs[0])
     if t_s is not None and t_s.size == obs.size:
-        tts_s = float(t_s[rel_idx] - t_s[0])
+        ts = np.asarray(t_s, dtype=np.float64).ravel()
+        if not np.all(np.isfinite(ts)) or np.any(np.diff(ts) < 0.0):
+            return None, None, win_pts
+        max_gap_s = max(0.025, 3.0 / fs)
+        min_span_s = max(0.0, hold_s - 1.5 / fs)
+        rel_idx: int | None = None
+        for cand in ok_idxs:
+            c = int(cand)
+            seg_t = ts[c : c + win_pts]
+            if seg_t[-1] - seg_t[0] >= min_span_s and (seg_t.size < 2 or float(np.max(np.diff(seg_t))) <= max_gap_s):
+                rel_idx = c
+                break
+        if rel_idx is None:
+            return None, None, win_pts
+        tts_s = float(ts[rel_idx] - ts[0])
     else:
+        rel_idx = int(ok_idxs[0])
         tts_s = rel_idx / fs
     return rel_idx, max(0.0, tts_s), win_pts
 
@@ -363,7 +421,7 @@ def detect_opposite_plate_touch(
     """
     n = fz_free.size
     a = max(0, int(start_idx))
-    b = min(n, int(end_idx))
+    b = min(n, int(end_idx) + 1)
     if b <= a + 2:
         return False, 0.0
     seg = fz_free[a:b]
@@ -450,6 +508,12 @@ def detect_cmj_action_cues(
         active = (fl_p + fr_p) > 0.60 * bw_n
         separated = active & (np.abs(fl_p - fr_p) > 0.15 * np.maximum(fl_p, fr_p))
         zones = runs_bool(separated, max(3, int(round(0.030 * fs))))
+        if t_s is not None and t_s.size == n and zones:
+            zones = [
+                (lo, hi)
+                for lo, hi in zones
+                if (t_s[min(n - 1, idx_brake_end + hi - 1)] - t_s[min(n - 1, idx_brake_end + lo)]) * 1000.0 >= 28.0
+            ]
         if zones:
             lo, hi = max(zones, key=lambda z: z[1] - z[0])
             cues.append({
@@ -464,7 +528,10 @@ def detect_cmj_action_cues(
             sm_w = max(1, int(round(0.012 * fs)))
             lp = int(np.argmax(uniform_filter1d(fl_p, size=sm_w)))
             rp = int(np.argmax(uniform_filter1d(fr_p, size=sm_w)))
-            lag_ms = abs(lp - rp) * 1000.0 / fs
+            if t_s is not None and t_s.size == n:
+                lag_ms = abs(float(t_s[min(n - 1, idx_brake_end + lp)] - t_s[min(n - 1, idx_brake_end + rp)])) * 1000.0
+            else:
+                lag_ms = abs(lp - rp) * 1000.0 / fs
             if lag_ms > 25.0 and min(float(np.ptp(fl_p)), float(np.ptp(fr_p))) > 0.30 * bw_n:
                 earlier = "左脚" if lp < rp else "右脚"
                 cues.append({

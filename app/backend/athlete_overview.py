@@ -214,11 +214,19 @@ def build_overview(raw, n, d, framework, wave=None):
     # Bilateral symmetry LSI = 100% - Asymmetry%, unified directly with TIER_SPECS!
     con_reg, con_eli = get_tier_pair("cmj_asym_con_abs", sex)
     sl_reg, sl_eli = get_tier_pair("sl_cmj_asym_pct", sex)
-    lsi_push = [round(100.0 - con_reg, 2), round(100.0 - con_eli, 2)]  # [90, 94]
-    lsi_single = [round(100.0 - sl_reg, 2), round(100.0 - sl_eli, 2)]  # [90, 92]
+    lsi_push = [round(100.0 - con_reg, 2), round(100.0 - con_eli, 2)]
+    lsi_single = [round(100.0 - sl_reg, 2), round(100.0 - sl_eli, 2)]
+    src_single = (
+        f"VALD 对称标准 · 低侧 ÷ 高侧（普通 ≥{lsi_single[0]:g}% / 精英 ≥{lsi_single[1]:g}%，"
+        f"与左右差 ≤{sl_reg:g}%/≤{sl_eli:g}% 等价）"
+    )
+    src_push = (
+        f"VALD 推蹬对称标准 · 低侧 ÷ 高侧（普通 ≥{lsi_push[0]:g}% / 精英 ≥{lsi_push[1]:g}%，"
+        f"与左右差 ≤{con_reg:g}%/≤{con_eli:g}% 等价）"
+    )
     for key, prefix, lsi_lims, lsi_src in (
-        ("pull", "sl_imtp", lsi_single, "VALD 对称标准 · 低侧 ÷ 高侧（普通 ≥90% / 精英 ≥92%，与左右差 ≤10%/≤8% 等价）"),
-        ("push", "cmj_pf", lsi_push, "VALD 推蹬对称标准 · 低侧 ÷ 高侧（普通 ≥90% / 精英 ≥94%，与左右差 ≤10%/≤6% 等价）"),
+        ("pull", "sl_imtp", lsi_single, src_single),
+        ("push", "cmj_pf", lsi_push, src_push),
     ):
         value, note = _pair(n.get(prefix + "_l_n"), n.get(prefix + "_r_n"), "N")
         if value is None and n.get(prefix + "_lsi_pct"):
@@ -235,5 +243,5 @@ def build_overview(raw, n, d, framework, wave=None):
     value, note = _pair(left, right, "cm")
     add("height", value or n.get("sl_cmj_lsi_pct"), "%", lsi_single,
         note or "设备报告的单腿跳高对称指数",
-        "VALD 单腿对称标准 · 低侧 ÷ 高侧（普通 ≥90% / 精英 ≥92%，与左右差 ≤10%/≤8% 等价）")
+        f"VALD 单腿对称标准 · 低侧 ÷ 高侧（普通 ≥{lsi_single[0]:g}% / 精英 ≥{lsi_single[1]:g}%，与左右差 ≤{sl_reg:g}%/≤{sl_eli:g}% 等价）")
     return {"sex": sex, "ability": rows[:8], "warning": rows[8:]}

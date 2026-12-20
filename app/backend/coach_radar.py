@@ -6,6 +6,7 @@ from statistics import median
 
 from .coach_evidence import collect_measures
 from .signal_core import compute_bilateral_asymmetry
+from .standards import get_tier_pair, get_tier_spec
 
 
 RTP_TESTS = {
@@ -138,37 +139,44 @@ def phase_windows(waveform):
     return windows
 
 
-def _reason(d, gate):
-    if not gate["veto"]:
+def _reason(d, gate, readiness=None, sex="male"):
+    rd = readiness or {}
+    is_red = bool(gate["veto"] or rd.get("light") == "RED")
+    if not is_red:
         return ""
-    if d.get("tts_30_ms") is not None and d["tts_30_ms"] > 1300:
-        return f"落地后 {d['tts_30_ms'] / 1000:.2f} 秒才站稳，今天先减少冲击。"
-    checks = (
-        ("tts_asym", 20, "落地冲击"),
-        ("cmj_asym_ecc", 15, "下蹲制动"),
-        ("ila_rsi_pct", 15, "单脚反弹"),
-        ("ila_h_pct", 15, "单脚跳高"),
-    )
-    for key, limit, label in checks:
-        if d.get(key) is not None and abs(d[key]) > limit:
-            return f"{label}左右差 {abs(d[key]):.1f}%，先复查两侧出力。"
-    if gate.get("mahalanobis_only_hidden"):
-        return "单项差距不大，但左右差和落地指标同时偏离，先复查动作。"
-    if d.get("usr") is not None and d["usr"] < 0.42:
-        return "弱侧单脚反弹跟不上双脚反弹，先复查单腿支撑。"
-    return "落地冲击偏大且站稳偏慢，今天先减少冲击。"
+    if gate["veto"]:
+        if d.get("tts_30_ms") is not None and d["tts_30_ms"] > 1300:
+            return f"落地后 {d['tts_30_ms'] / 1000:.2f} 秒才站稳，今天先减少冲击。"
+        checks = (
+            ("tts_asym", 20, "落地冲击"),
+            ("cmj_asym_ecc", 15, "下蹲制动"),
+            ("ila_rsi_pct", 15, "单脚反弹"),
+            ("ila_h_pct", 15, "单脚跳高"),
+        )
+        for key, limit, label in checks:
+            if d.get(key) is not None and abs(d[key]) > limit:
+                return f"{label}左右差 {abs(d[key]):.1f}%，先复查两侧出力。"
+        if gate.get("mahalanobis_only_hidden"):
+            return "单项差距不大，但左右差和落地指标同时偏离，先复查动作。"
+        usr_danger = float(get_tier_spec("usr", sex)["danger"])
+        if d.get("usr") is not None and d["usr"] < usr_danger:
+            return "弱侧单脚反弹跟不上双脚反弹，先复查单腿支撑。"
+        return "落地冲击偏大且站稳偏慢，今天先减少冲击。"
+    return "起跳或反弹状态明显回落或存在待复核项，今天先减量复核。"
 
 
 def _rebound(diag, payload):
     detail = diag["hop10_detail"]
     d = diag["derived"]
+    sex = diag.get("normalized_input", {}).get("sex", "male")
+    sdi_reg, _ = get_tier_pair("sdi_10_pct", sex)
     hops = [h for h in detail.get("hops", ()) if not h.get("excluded_hop1")]
     sdi = number(d.get("sdi_10_pct"))
     out = []
     if sdi is not None or hops:
         first = detail.get("inflection_k")
         out.append({"name": "十次叉腰跳", "kind": "stiffness", "change": sdi,
-                    "first": first, "count": 10, "warning": bool(first or sdi is not None and sdi > 18)})
+                    "first": first, "count": 10, "warning": bool(first or sdi is not None and sdi > sdi_reg)})
     pogo = payload.get("radar_pogo")
     if isinstance(pogo, list) and len(pogo) == 6 and all(isinstance(row, dict) for row in pogo):
         times = [number(row.get("ct_ms"), positive=True) for row in pogo]
@@ -204,6 +212,9 @@ def build_radar(diag, payload, history, date, channel, waveform=None):
         rows.append(("制动与落地", "单腿落地峰值", d["tts_asym"], None))
     rtp = rtp_values(payload, d)
     gate = diag["gates"]["safety_mahalanobis"]
+    rd = diag.get("readiness") or {}
+    is_red = bool(gate["veto"] or rd.get("light") == "RED")
+    is_warn = bool(not is_red and (gate["warning"] or rd.get("light") == "AMBER"))
     return {
         "trend": rolling_trend(d, history, date, protocol, not mass_drift),
         "qc": qc,
@@ -212,8 +223,8 @@ def build_radar(diag, payload, history, date, channel, waveform=None):
         "landing": landing,
         "phase_windows": phase_windows(waveform) if wave_eligible and waveform else {},
         "has_wave": bool(wave_eligible and (waveform or {}).get("series")),
-        "safety": {"veto": gate["veto"], "warning": gate["warning"],
-                   "reason": _reason(d, gate)},
+        "safety": {"veto": is_red, "gate_a_veto": gate["veto"], "warning": is_warn,
+                   "light": rd.get("light"), "reason": _reason(d, gate, rd, sex=norm.get("sex", "male"))},
         "rtp": rtp,
         "measures": collect_measures(diag, rtp, landing),
         "monitor": diag["standards"]["monitoring"].get("flag"),

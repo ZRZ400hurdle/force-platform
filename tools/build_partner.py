@@ -51,7 +51,7 @@ def stage_backend(staging):
                     "basketball_guard", "basketball_center", "football")), 1)]
             text = text[:start] + "            seed_athletes = " + repr(profiles) + "\n" + text[end:]
             text = text.replace("西南大学附中篮球队", "本地测试队")
-        if any(x in text for x in ("熊教练", "ATH_XIONG", "跃力维度")):
+        if any(x in text for x in ("熊教练", "ATH_XIONG")):
             raise ValueError(f"Personal example found in {file.name}")
         (dst / file.name).write_text(text, encoding="utf-8")
     shutil.copyfile(ROOT / "tools/partner_launcher.py", staging / "launcher.py")

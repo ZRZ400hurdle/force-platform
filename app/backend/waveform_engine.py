@@ -23,6 +23,7 @@ from .signal_core import (
     compute_bilateral_asymmetry,
     compute_tts_stability,
     detect_cmj_action_cues,
+    runs_bool,
 )
 
 
@@ -204,10 +205,17 @@ def analyze_cmj_waveform(
     """
     fz_l = np.asarray(fz_l, dtype=np.float64)
     fz_r = np.asarray(fz_r, dtype=np.float64)
-    if fs <= 0 or fz_l.ndim != 1 or fz_r.ndim != 1 or not np.isfinite(fz_l).all() or not np.isfinite(fz_r).all():
-        raise ValueError("波形必须为有限数值的一维数组，采样率必须为正。")
-    if fz_l.size != fz_r.size or fz_l.size < int(0.8 * fs):
+    if not (math.isfinite(fs) and fs >= 50) or fz_l.ndim != 1 or fz_r.ndim != 1 or not np.isfinite(fz_l).all() or not np.isfinite(fz_r).all():
+        raise ValueError("波形必须为有限数值的一维数组，采样率须 ≥ 50 Hz。")
+    if fz_l.size != fz_r.size or fz_l.size < max(64, int(0.8 * fs)):
         raise ValueError("双侧力台波形长度不一致或采样时长不足 0.8s。")
+    tt_norm = str(test_type or "CMJ").strip().upper().replace("_", "-")
+    if tt_norm in ("CMJ", "DL-CMJ", "CMJA"):
+        proto_kind = "CMJ"
+    elif tt_norm in ("SJ", "SJA"):
+        proto_kind = "SJ"
+    else:
+        raise ValueError(f"通道 B 跳跃波形解析不支持动作类型 {test_type!r}。")
 
     fz_tot = fz_l + fz_r
     n = fz_tot.size
@@ -215,6 +223,7 @@ def analyze_cmj_waveform(
     t = np.arange(n, dtype=np.float64) * dt
 
     # #8: Auto-tare flight floor if small hardware zero-offset drift (-35N..+65N) shifted flight above 20N
+    # Only closed flight intervals (landing recorded before EOF, i < n) are eligible so terminal step-off never steals flight.
     def _find_flight(sig: np.ndarray) -> tuple[int, int]:
         mask = sig < 20.0
         bs, be, cs = -1, -1, -1
@@ -225,8 +234,6 @@ def analyze_cmj_waveform(
                 if (i - cs) > (be - bs):
                     bs, be = cs, i
                 cs = -1
-        if cs != -1 and (n - cs) > (be - bs):
-            bs, be = cs, n
         return bs, be
 
     min_fl_samples = int(0.12 * fs)
@@ -272,12 +279,23 @@ def analyze_cmj_waveform(
     thresh = max(5.0 * sigma_quiet, 15.0)
     search_start = q_end if q_start == 0 else (q_start + quiet_n // 2)
     idx_onset = search_start
-    search_end = max(search_start + 1, idx_to - int(0.10 * fs))
-    win_sus = max(10, int(0.020 * fs))
-    for i in range(search_start, max(search_start, search_end - win_sus)):
+    found_onset = False
+    search_end = max(search_start + 1, idx_to - int(0.08 * fs))
+    win_sus = max(5, int(0.020 * fs))
+    for i in range(search_start, max(search_start, search_end - win_sus + 1)):
         if np.all(np.abs(fz_tot[i : i + win_sus] - bw_n) > thresh):
             idx_onset = i
+            found_onset = True
             break
+    if not found_onset:
+        soft_thresh = max(3.0 * sigma_quiet, 10.0)
+        for i in range(search_start, max(search_start, idx_to - win_sus + 1)):
+            if np.all(np.abs(fz_tot[i : i + win_sus] - bw_n) > soft_thresh):
+                idx_onset = i
+                found_onset = True
+                break
+    if not found_onset:
+        raise ValueError("未检测到有效起跳发力起点，请核对静立基线与起跳段。")
 
     # Backtrack 25ms before threshold crossing to capture true mechanical start
     idx_onset = max(q_start + quiet_n // 2, idx_onset - int(0.025 * fs))
@@ -286,9 +304,12 @@ def analyze_cmj_waveform(
     # The fall in force immediately before take-off is not a pre-dip.
     initial = fz_tot[idx_onset:idx_to]
     drive = np.flatnonzero(initial > bw_n + thresh)
-    pre_dip_n = float(bw_n - np.min(initial[:int(drive[0]) + 1] if drive.size else initial))
-    pre_dip_pct_bw = (pre_dip_n / bw_n) * 100.0
-    sj_cheat_flag = (test_type.upper() == "SJ") and (pre_dip_pct_bw > 5.0 or pre_dip_n > 5.0 * sigma_quiet)
+    pre_dip_slice = initial[: int(drive[0]) + 1] if drive.size else initial
+    # Require >=8ms sustained below-BW dip to avoid single-sample noise false-flagging clean SJ
+    dip_runs = runs_bool(pre_dip_slice < (bw_n - max(5.0 * sigma_quiet, 0.05 * bw_n)), max(3, int(round(0.008 * fs))))
+    pre_dip_n = float(bw_n - np.min(pre_dip_slice)) if pre_dip_slice.size else 0.0
+    pre_dip_pct_bw = max(0.0, (pre_dip_n / bw_n) * 100.0)
+    sj_cheat_flag = (proto_kind == "SJ") and (pre_dip_pct_bw > 5.0 or bool(dip_runs))
 
     # 4. Impulse-Momentum integration from idx_onset to idx_to
     seg_fz = fz_tot[idx_onset : idx_to + 1]
@@ -313,12 +334,14 @@ def analyze_cmj_waveform(
 
     # Zero-crossing of velocity after min_v (or lowest displacement) marks Braking -> Propulsive
     rel_brake_end = int(np.argmin(disp))
-    if test_type.upper() == "CMJ" and (rel_min_v == 0 or rel_brake_end <= rel_min_v or rel_brake_end >= len(vel) - 1):
+    if proto_kind == "CMJ" and (rel_min_v == 0 or rel_brake_end <= rel_min_v or rel_brake_end >= len(vel) - 1):
         raise ValueError("无法确定 CMJ 减速与向心分界，检查静立基线和动作类型。")
-    if test_type.upper() == "SJ":
+    if proto_kind == "SJ":
         rel_brake_end = rel_min_v = 0
         idx_unw_end = idx_onset
     idx_brake_end = idx_onset + rel_brake_end
+    if idx_brake_end >= idx_to:
+        raise ValueError("向心推进阶段为空，请核对动作波形。")
 
     ttt_s = (idx_to - idx_onset) * dt
     unw_ms = (idx_unw_end - idx_onset) * dt * 1000.0
@@ -414,19 +437,22 @@ def analyze_cmj_waveform(
     land_seg = fz_tot[idx_land:]
     land_l = fz_l[idx_land:]
     land_r = fz_r[idx_land:]
-    land_pf = float(np.max(land_seg[: min(int(0.4 * fs), land_seg.size)])) if land_seg.size else bw_n
-    land_pf_bw = land_pf / bw_n
-    imp_land_w = min(int(0.25 * fs), land_seg.size)
-    imp_land_l = float(trapezoid(land_l[:imp_land_w], dx=dt)) if imp_land_w > 1 else 1.0
-    imp_land_r = float(trapezoid(land_r[:imp_land_w], dx=dt)) if imp_land_w > 1 else 1.0
-    asym_land_signed = float(compute_bilateral_asymmetry(imp_land_l, imp_land_r)["signed_asym_pct"] or 0.0)
+    land_pf = float(np.max(land_seg[: min(int(round(0.4 * fs)) + 1, land_seg.size)])) if land_seg.size else None
+    land_pf_bw = (land_pf / bw_n) if land_pf is not None else None
+    imp_land_w = min(int(round(0.25 * fs)) + 1, land_seg.size)
+    if imp_land_w > 1:
+        imp_land_l = float(trapezoid(land_l[:imp_land_w], dx=dt))
+        imp_land_r = float(trapezoid(land_r[:imp_land_w], dx=dt))
+        asym_land_signed = compute_bilateral_asymmetry(imp_land_l, imp_land_r)["signed_asym_pct"]
+    else:
+        asym_land_signed = None
 
     rel_tts_idx, tts_s_val, _ = compute_tts_stability(land_seg, bw_n, fs, hold_s=0.50)
     if rel_tts_idx is not None and tts_s_val is not None:
-        tts_ms = float(tts_s_val * 1000.0)
+        tts_ms: float | None = float(tts_s_val * 1000.0)
         tts_stable_end = True
     else:
-        tts_ms = float(land_seg.size * dt * 1000.0)
+        tts_ms = None
         tts_stable_end = False
 
     action_cues = (
@@ -436,7 +462,7 @@ def analyze_cmj_waveform(
             idx_to=idx_to, idx_land=idx_land,
             h_imp_cm=h_imp_m * 100.0, h_ft_cm=h_ft_m * 100.0,
         )
-        if test_type.upper() == "CMJ"
+        if proto_kind == "CMJ"
         else []
     )
 
@@ -497,7 +523,7 @@ def analyze_cmj_waveform(
             "cmj_pf_bw": round(pf_rel_bw, 2),
             "cmj_ttt_ms": ttt_s * 1000.0,
             **cmj_metrics,
-            "cmj_landing_peak_n_kg": land_pf / bw_kg if land_seg.size else None,
+            "cmj_landing_peak_n_kg": (land_pf / bw_kg) if land_pf is not None else None,
             "cmj_rsi_mod": h_cmj_m / ttt_s,
             "cmj_rsi_mod_imp": h_imp_m / ttt_s,
             "cmj_rsi_mod_ft": h_ft_m / ttt_s,
@@ -505,8 +531,8 @@ def analyze_cmj_waveform(
             "cmj_ecc_power_w_kg": round(ecc_mean_power_w_kg, 2),
             "cmj_asym_ecc_pct": asym_ecc_signed,
             "cmj_asym_con_pct": round(asym_con_signed, 2),
-            "land_asym_pct": round(asym_land_signed, 2),
-            "land_pf_bw": round(land_pf_bw, 2),
+            "land_asym_pct": round(asym_land_signed, 2) if asym_land_signed is not None else None,
+            "land_pf_bw": round(land_pf_bw, 2) if land_pf_bw is not None else None,
             "tts_30_ms": round(tts_ms, 1) if tts_ms is not None else None,
             "tts_stable_end": tts_stable_end,
             "braking_impulse_ns": round(net_brake, 5),
@@ -539,20 +565,33 @@ def compute_bilateral_mfdxa(fz_l: np.ndarray, fz_r: np.ndarray, fs: int = 1000) 
       - Multifractal spectrum width Delta_alpha = alpha_max - alpha_min
       - Bilateral Directional Asymmetry Index (MBDI) & Hidden Desynchronization Risk Index (0..100)
     """
+    if not (math.isfinite(fs) and fs > 0):
+        return {
+            "available": False,
+            "reason": "采样率无效，无法执行多尺度去趋势互相关分解。",
+        }
     x = np.asarray(fz_l, dtype=np.float64)
     y = np.asarray(fz_r, dtype=np.float64)
-    n = min(x.size, y.size)
-    if n < 120:
+    if x.ndim != 1 or y.ndim != 1 or x.size != y.size or not (np.all(np.isfinite(x)) and np.all(np.isfinite(y))):
+        return {
+            "available": False,
+            "reason": "双侧波形长度不一致或含非有限数值，跳过多尺度分解。",
+        }
+    n = x.size
+    if n < max(48, int(round(0.12 * fs))):
         return {
             "available": False,
             "reason": "有效主动发力窗口不足 120ms，无法执行多尺度去趋势互相关分解。",
         }
-    x = x[:n]
-    y = y[:n]
 
     # First-difference increments (removes deterministic macro-bell trend to expose neuromuscular force fluctuations)
     dx = np.diff(x)
     dy = np.diff(y)
+    if float(np.std(dx)) < 1e-6 or float(np.std(dy)) < 1e-6:
+        return {
+            "available": False,
+            "reason": "双侧信号无有效动态力值波动，跳过多重分形分解。",
+        }
     # Integrate zero-mean profiles
     prof_x = np.cumsum(dx - np.mean(dx))
     prof_y = np.cumsum(dy - np.mean(dy))
@@ -561,9 +600,19 @@ def compute_bilateral_mfdxa(fz_l: np.ndarray, fz_r: np.ndarray, fs: int = 1000) 
     # Log-spaced scales from 8ms to min(m//4, 220ms), scaled to actual sampling rate fs
     s_min = max(4, int(round(8.0 * fs / 1000.0)))
     s_cap = max(s_min * 3, int(round(220.0 * fs / 1000.0)))
-    s_max = max(s_min * 3, min(m // 4, s_cap))
+    s_max = min(m // 2, max(s_min * 2, min(m // 4, s_cap)))
+    if s_max <= s_min:
+        return {
+            "available": False,
+            "reason": "有效尺度范围不足，无法拟合广义 Hurst 指数。",
+        }
     scales = np.unique(np.round(np.geomspace(s_min, s_max, 12)).astype(int))
-    scales = scales[scales >= s_min]
+    scales = scales[(scales >= s_min) & ((m // scales) >= 2)]
+    if scales.size < 4:
+        return {
+            "available": False,
+            "reason": "有效时间尺度不足 4 档，无法稳定拟合多重分形谱。",
+        }
     q_vals = np.array([-4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 4.0], dtype=np.float64)
 
     fq_xy = np.zeros((q_vals.size, scales.size), dtype=np.float64)
@@ -653,18 +702,23 @@ def compute_bilateral_mfdxa(fz_l: np.ndarray, fz_r: np.ndarray, fs: int = 1000) 
     smooth_win = max(3, int(round(9.0 * fs / 1000.0)))
     dx_s = _moving_average(dx, smooth_win)
     dy_s = _moving_average(dy, smooth_win)
-    dx_z = (dx_s - np.mean(dx_s)) / (np.std(dx_s) + 1e-9)
-    dy_z = (dy_s - np.mean(dy_s)) / (np.std(dy_s) + 1e-9)
     best_lag_samples = 0
     best_corr = -2.0
     for lag in range(-max_lag, max_lag + 1):
         if lag < 0:
-            c = float(np.mean(dx_z[:lag] * dy_z[-lag:]))
+            sx, sy = dx_s[:lag], dy_s[-lag:]
         elif lag > 0:
-            c = float(np.mean(dx_z[lag:] * dy_z[:-lag]))
+            sx, sy = dx_s[lag:], dy_s[:-lag]
         else:
-            c = float(np.mean(dx_z * dy_z))
-        if c > best_corr:
+            sx, sy = dx_s, dy_s
+        if sx.size < 8:
+            continue
+        sd_x = float(np.std(sx))
+        sd_y = float(np.std(sy))
+        if sd_x < 1e-8 or sd_y < 1e-8:
+            continue
+        c = float(np.mean(((sx - float(np.mean(sx))) / sd_x) * ((sy - float(np.mean(sy))) / sd_y)))
+        if c > best_corr + 1e-9 or (abs(c - best_corr) <= 1e-9 and abs(lag) < abs(best_lag_samples)):
             best_corr = c
             best_lag_samples = lag
     best_lag_ms = int(round(best_lag_samples * 1000.0 / fs))

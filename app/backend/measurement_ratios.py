@@ -10,28 +10,85 @@ EXTRA_FIELDS = {
 }
 
 
+def _num(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (float, int)):
+        try:
+            f = float(v)
+        except OverflowError:
+            return None
+        return f if isfinite(f) else None
+    if isinstance(v, str) and v.strip():
+        try:
+            f = float(v.strip())
+        except (ValueError, OverflowError):
+            return None
+        return f if isfinite(f) else None
+    return None
+
+
 def positive(v):
-    return isinstance(v, (float, int)) and isfinite(v) and v > 0
+    f = _num(v)
+    return f is not None and f > 0
+
+
+def non_negative(v):
+    f = _num(v)
+    return f is not None and f >= 0
+
+
+_DERIVED_RATIO_KEYS = (
+    "uniform_eur", "arm_eur", "arm_gain", "sja_gain",
+    "sl_eur_l", "sl_eur_r", "sl_dl_l", "sl_dl_r", "sl_sj_dl_l", "sl_sj_dl_r",
+    "sl_cmj_lsi_pct", "sl_sj_lsi_pct", "ash_lsi_pct", "tts_lsi_pct",
+    "sl_imtp_lsi_pct", "cmj_pf_lsi_pct",
+    "dj30_rsr", "dj30_rsi", "dj45_rsr", "dj45_rsi",
+)
 
 
 def calculate(n, d, raw):
     ratios = []
+    n = n if isinstance(n, dict) else {}
+    raw = raw if isinstance(raw, dict) else {}
+    if isinstance(d, dict):
+        for stale_k in _DERIVED_RATIO_KEYS:
+            d.pop(stale_k, None)
 
-    def add(key, label, a, b, percent=False, *, gain=False):
-        if not positive(a) or not positive(b):
+    def add(key, label, a, b, percent=False, *, gain=False, allow_zero_num=False, unit_override=None):
+        fa = _num(a)
+        fb = _num(b)
+        if fb is None or fb <= 0:
             return
-        v = (a / b - int(gain)) * (100 if percent else 1)
-        ratios.append(dict(key=key, label=label, numerator=round(a, 7), denominator=round(b, 7),
-                           value=round(v, 9), unit="%" if percent else "", gain=gain))
+        if fa is None or (fa < 0 if allow_zero_num else fa <= 0):
+            return
+        v = (fa / fb - int(gain)) * (100 if percent else 1)
+        if not isfinite(v):
+            return
+        u = unit_override if unit_override is not None else ("%" if percent else "")
+        ratios.append(dict(key=key, label=label, numerator=round(fa, 7), denominator=round(fb, 7),
+                           value=round(v, 9), unit=u, gain=gain))
 
-    def symmetry(key, label, a, b):
-        if positive(a) and positive(b):
-            add(key, label, min(a, b), max(a, b), True)
+    def symmetry(key, label, a, b, allow_zero=False):
+        fa = _num(a)
+        fb = _num(b)
+        if fa is None or fb is None:
+            return
+        hi = max(fa, fb)
+        lo = min(fa, fb)
+        if hi <= 0 or (lo < 0 if allow_zero else lo <= 0):
+            return
+        add(key, label, lo, hi, True, allow_zero_num=allow_zero)
 
-    cmj = n.get("cmj_h_m") if n["cmj_protocol"] == "akimbo" else None
-    cmj = cmj * 100 if cmj else None
-    sj = n.get("sj_h_m") if n.get("sj_qc_status") in (None, "", "valid") and (n.get("sj_pre_dip_pct") or 0) <= 5 else None
-    sj = sj * 100 if sj else None
+    cmj_m = _num(n.get("cmj_h_m")) if n.get("cmj_protocol") == "akimbo" else None
+    cmj = cmj_m * 100 if positive(cmj_m) else None
+    pre_dip = _num(n.get("sj_pre_dip_pct"))
+    sj_m = (
+        _num(n.get("sj_h_m"))
+        if n.get("sj_qc_status") in (None, "", "valid") and (pre_dip is None or pre_dip <= 5)
+        else None
+    )
+    sj = sj_m * 100 if positive(sj_m) else None
     add("eur", "叉腰 EUR · CMJ / SJ", cmj, sj)
     for key, title in (("imtp_pf_n", "IMTP 总峰值力"), ("hip_ext_iso_n", "髋伸等长"),
                        ("ankle_ext_iso_n", "踝伸等长"), ("cmj_pf_n", "CMJ 峰值力")):
@@ -61,13 +118,14 @@ def calculate(n, d, raw):
             continue
         if key == "cmj_pf_lsi_pct" and n.get("cmj_protocol") == "single":
             continue
-        symmetry(key, label, n.get(pair.format("l")), n.get(pair.format("r")))
+        symmetry(key, label, n.get(pair.format("l")), n.get(pair.format("r")), allow_zero=(key == "tts_lsi_pct"))
     for height in (30,45):
         prefix = "dj"+str(height)
         ct = n.get(prefix+"_ct_s")
         add(prefix+"_rsr", f"{height} cm 跌落跳 · 腾空 / 触地", n.get(prefix+"_ft_s"), ct)
         add(prefix+"_rsi", f"{height} cm 跌落跳 · 跳高 / 触地（m/s）", n.get(prefix+"_h_m"), ct)
-    for r in ratios:
-        if r["key"] != "eur" and not r["key"].endswith("_bw"):
-            d[r["key"]] = r["value"]
+    if isinstance(d, dict):
+        for r in ratios:
+            if r["key"] != "eur" and not r["key"].endswith("_bw"):
+                d[r["key"]] = r["value"]
     return ratios

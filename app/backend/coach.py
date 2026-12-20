@@ -38,7 +38,7 @@ def _clamp(val: float, lo: float = 0.0, hi: float = 100.0) -> float:
 
 def _ruler_higher(val: float, reg_lo: float, eli_lo: float, top_hi: float) -> float:
     """Maps a 'higher-is-better' metric onto [0, 100] with reg_lo=38 and eli_lo=72."""
-    if val <= reg_lo:
+    if val < reg_lo:
         span = max(1e-6, reg_lo * 0.45)
         return round(_clamp(38.0 * (1.0 - (reg_lo - val) / span), 4.0, 37.5), 1)
     if val <= eli_lo:
@@ -395,7 +395,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "diff_pct": gap,
             "weaker_side": "右腿偏弱" if power_asym > 0 else ("左腿偏弱" if power_asym < 0 else "两侧均衡"),
             "detail": f"起跳爆发功率峰值时左腿占 {l_share:g}%、右腿占 {r_share:g}%（差 {gap:g}%）",
-            "status": st, "limit_pct": con_limit,
+            "status": st, "limit_pct": con_limit, "elite_limit_pct": con_eli,
         })
         if gap > con_danger:
             penalties.append(70.0 + min(22.0, (gap - con_danger) * 2.2))
@@ -415,7 +415,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "diff_pct": gap,
             "weaker_side": "右腿偏弱" if con_asym > 0 else ("左腿偏弱" if con_asym < 0 else "两侧均衡"),
             "detail": f"向上发力起跳时左腿占 {l_share:g}%、右腿占 {r_share:g}%（差 {gap:g}%）",
-            "status": st, "limit_pct": con_limit,
+            "status": st, "limit_pct": con_limit, "elite_limit_pct": con_eli,
         })
         if gap > con_danger:
             penalties.append(70.0 + min(22.0, (gap - con_danger) * 2.2))
@@ -436,7 +436,7 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "diff_pct": gap,
             "weaker_side": "左腿受力较多" if tts_asym > 0 else ("右腿受力较多" if tts_asym < 0 else "两侧均匀"),
             "detail": f"30厘米跳下落地左右腿承受冲击差 {gap:g}%{tts_tail}",
-            "status": st, "limit_pct": tts_asym_limit,
+            "status": st, "limit_pct": tts_asym_limit, "elite_limit_pct": tts_a_eli,
         })
         if gap > 20.0:
             penalties.append(74.0 + min(22.0, (gap - 20.0) * 2.0))
@@ -464,11 +464,8 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
         extra_hits = sum(1 for p in penalties if p >= 40.0) - 1
         severity = int(round(_clamp(top_p + max(0, extra_hits) * 5.0, 0.0, 99.0)))
 
-    _, asym_eli = get_tier_pair("ila_rsi_pct")
-    _, usr_eli = get_tier_pair("usr")
-    _, tts_eli = get_tier_pair("tts_30_ms")
     all_elite = measurable and all(
-        b["diff_pct"] <= asym_eli for b in bars
+        b["diff_pct"] <= b.get("elite_limit_pct", sl_eli) for b in bars
     ) and (usr is None or usr >= usr_eli) and (tts_ms is None or tts_ms <= tts_eli)
     level, level_label = _level_from_severity(severity, measurable, all_elite)
     is_shortcoming = measurable and severity >= 38
@@ -557,8 +554,8 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
             "weak_leg": weak_leg,
             "strong_leg": strong_leg,
             "active_limit_pct": limit_pct,
-            "regular_limit_pct": 10.0,
-            "elite_limit_pct": 8.0,
+            "regular_limit_pct": sl_reg,
+            "elite_limit_pct": sl_eli,
             "danger_limit_pct": danger_pct,
             "tts_seconds": round(tts_ms / 1000.0, 2) if tts_ms else None,
             "usr_pct": round(usr * 100.0) if usr is not None else None,
@@ -1141,8 +1138,8 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
                 "current": f"反弹活力 {dj30_rsi:.2f}{ct_str}",
                 "score": sc_reb,
                 "zone": _zone_tag(sc_reb),
-                "regular_ref": f"普通线 {dj_reg:.2f}（触地≤0.25秒）",
-                "elite_ref": f"精英线 {dj_eli:.2f}（触地≤0.20秒）",
+                "regular_ref": f"普通线 {dj_reg:.2f}（触地≤{dj_ct_reg/1000:.3g}秒）",
+                "elite_ref": f"精英线 {dj_eli:.2f}（触地≤{dj_ct_eli/1000:.3g}秒）",
                 "note": "落地粘地偏慢" if (dj30_rsi < dj_rsi_min or (dj30_ct or 0) > dj_ct_max) else "触地反弹干脆",
             })
             if dj30_rsi < dj_rsi_min:
@@ -1277,7 +1274,7 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
         if eur_ft_ref is not None:
             sj_qc_note += f"（腾空时间估算参考借力比 {eur_ft_ref:.2f}，仅供动作回看，未纳入正式评分）"
     elif eur is None and sj_qc_status == "insufficient_quiet":
-        sj_qc_note = "静蹲跳起跳前静止停顿不足 2 秒，暂不评估弹性利用率，建议指导运动员蹲稳停顿满 2 秒后直接发力重测。"
+        sj_qc_note = "静蹲跳起跳前静止停顿不足 0.8 秒最低要求，暂不评估弹性利用率，建议指导运动员蹲稳停顿满 2 秒后直接发力重测。"
         if eur_ft_ref is not None:
             sj_qc_note += f"（腾空时间估算参考借力比 {eur_ft_ref:.2f}，仅供动作回看，未纳入正式评分）"
 

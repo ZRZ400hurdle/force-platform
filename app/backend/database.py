@@ -39,6 +39,8 @@ class WorkbenchDB:
     def _conn(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=15)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 15000")
         try:
             yield conn
             conn.commit()
@@ -367,38 +369,54 @@ class WorkbenchDB:
             return dict(row) if row else None
 
     def upsert_athlete(self, data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise ValueError("运动员档案必须为 JSON 对象。")
+        raw_id = data.get("id", data.get("athlete_id"))
+        aid = str(raw_id or "").strip()
+        if not aid or aid in (".", "..") or any(ord(ch) < 32 for ch in aid):
+            raise ValueError("请填写可识别的唯一运动员编号 id。")
         now = datetime.now().isoformat(timespec="seconds")
-        aid = data["id"].strip()
-        raw_sex = data.get("sex") or data.get("gender")
+        raw_sex = data.get("sex") if data.get("sex") not in (None, "") else data.get("gender")
         with self._conn() as conn:
-            exists = conn.execute("SELECT id, sex FROM athletes WHERE id = ?", (aid,)).fetchone()
-            sex_val = normalize_sex(raw_sex) if raw_sex else (exists["sex"] if exists else "male")
+            exists = conn.execute("SELECT * FROM athletes WHERE id = ?", (aid,)).fetchone()
+            sex_val = normalize_sex(raw_sex) if raw_sex not in (None, "") else (exists["sex"] if exists else "male")
             if exists:
+                def _keep_or_set(col: str, default: str = "", *, allow_clear: bool = False) -> str:
+                    if col not in data or data[col] is None:
+                        return str(exists[col] if exists[col] is not None else default)
+                    val = str(data[col]).strip()
+                    if not val and not allow_clear:
+                        return str(exists[col] if exists[col] is not None else default)
+                    return val
+
                 conn.execute(
                     "UPDATE athletes SET name=?, jersey=?, team=?, sport_position=?, sex=?, profile_tag=?, notes=? WHERE id=?",
                     (
-                        data.get("name", aid),
-                        data.get("jersey", ""),
-                        data.get("team", "西南大学附中篮球队"),
-                        data.get("sport_position", "basketball_guard"),
+                        _keep_or_set("name", aid),
+                        _keep_or_set("jersey", "", allow_clear=True),
+                        _keep_or_set("team", "西南大学附中篮球队"),
+                        _keep_or_set("sport_position", "basketball_guard"),
                         sex_val,
-                        data.get("profile_tag", ""),
-                        data.get("notes", ""),
+                        _keep_or_set("profile_tag", "", allow_clear=True),
+                        _keep_or_set("notes", "", allow_clear=True),
                         aid,
                     ),
                 )
             else:
+                name_val = str(data.get("name") or "").strip() or aid
+                pos_val = str(data.get("sport_position") or "").strip() or "basketball_guard"
+                team_val = str(data.get("team") if data.get("team") is not None else "西南大学附中篮球队").strip() or "西南大学附中篮球队"
                 conn.execute(
                     "INSERT INTO athletes (id, name, jersey, team, sport_position, sex, profile_tag, notes, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
                     (
                         aid,
-                        data.get("name", aid),
-                        data.get("jersey", ""),
-                        data.get("team", "西南大学附中篮球队"),
-                        data.get("sport_position", "basketball_guard"),
+                        name_val,
+                        str(data.get("jersey") or "").strip(),
+                        team_val,
+                        pos_val,
                         sex_val,
-                        data.get("profile_tag", ""),
-                        data.get("notes", ""),
+                        str(data.get("profile_tag") or "").strip(),
+                        str(data.get("notes") or "").strip(),
                         now,
                     ),
                 )
@@ -414,15 +432,32 @@ class WorkbenchDB:
             result = []
             for r in rows:
                 item = dict(r)
-                item["payload"] = json.loads(item["payload_json"])
-                item["waveform"] = json.loads(item["waveform_json"]) if item["waveform_json"] else None
+                try:
+                    loaded_pay = json.loads(item["payload_json"])
+                    item["payload"] = loaded_pay if isinstance(loaded_pay, dict) else {}
+                except (TypeError, ValueError):
+                    item["payload"] = {}
+                if item["waveform_json"]:
+                    try:
+                        loaded_wf = json.loads(item["waveform_json"])
+                        item["waveform"] = loaded_wf if isinstance(loaded_wf, dict) else None
+                    except (TypeError, ValueError):
+                        item["waveform"] = None
+                else:
+                    item["waveform"] = None
                 result.append(item)
             return result
 
     def get_session_waveform(self, session_id: int) -> dict[str, Any] | None:
         with self._conn() as conn:
             row = conn.execute("SELECT waveform_json FROM test_sessions WHERE id = ?", (session_id,)).fetchone()
-            return json.loads(row["waveform_json"]) if row and row["waveform_json"] else None
+            if not row or not row["waveform_json"]:
+                return None
+            try:
+                loaded = json.loads(row["waveform_json"])
+                return loaded if isinstance(loaded, dict) else None
+            except (TypeError, ValueError):
+                return None
 
     def add_session(
         self,
@@ -440,19 +475,20 @@ class WorkbenchDB:
                 # Serialize the identity check and session insert as a single transaction.
                 conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute("SELECT name, sex FROM athletes WHERE id=?", (athlete_id,)).fetchone()
-                name = profile.get("athlete_name")
-                raw_sex = profile.get("sex") or profile.get("gender")
-                if row and name and row["name"] != name:
+                name = str(profile.get("athlete_name") or "").strip()
+                raw_sex = profile.get("sex") if profile.get("sex") not in (None, "") else profile.get("gender")
+                if row and name and str(row["name"]).strip() != name:
                     raise ValueError(f"编号 {athlete_id} 已登记为其他姓名。请核对编号，新队员请换一个编号。")
-                if row and raw_sex:
+                if row and raw_sex not in (None, ""):
                     conn.execute("UPDATE athletes SET sex=? WHERE id=?", (normalize_sex(raw_sex), athlete_id))
                 if not row:
                     conn.execute(
                         "INSERT INTO athletes (id,name,jersey,team,sport_position,sex,profile_tag,notes,created_at) "
                         "VALUES (?,?,?,?,?,?,'','',?)",
-                        (athlete_id, name or athlete_id, profile.get("jersey", ""),
-                         profile.get("team") or "测试接入队列", profile["sport_position"],
-                         normalize_sex(raw_sex) if raw_sex else "male", now),
+                        (athlete_id, name or athlete_id, str(profile.get("jersey") or "").strip(),
+                         str(profile.get("team") or "").strip() or "测试接入队列",
+                         str(profile.get("sport_position") or "").strip() or "general",
+                         normalize_sex(raw_sex) if raw_sex not in (None, "") else "male", now),
                     )
             cur = conn.execute(
                 "INSERT INTO test_sessions (athlete_id, test_date, channel, tier, payload_json, waveform_json, created_at) VALUES (?,?,?,?,?,?,?)",
@@ -525,14 +561,18 @@ class WorkbenchDB:
 
     def delete_session(self, athlete_id: str, session_id: int) -> bool:
         """#15: Deletes a mis-entered or duplicate session; removes athlete if zero sessions remain."""
+        sid_int = int(session_id)
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            cur = conn.execute("DELETE FROM test_sessions WHERE id = ? AND athlete_id = ?", (int(session_id), athlete_id))
+            cur = conn.execute("DELETE FROM test_sessions WHERE id = ? AND athlete_id = ?", (sid_int, athlete_id))
             if cur.rowcount == 0:
                 return False
-            conn.execute("DELETE FROM override_feedback WHERE athlete_id = ? AND session_id = ?", (athlete_id, int(session_id)))
+            conn.execute("DELETE FROM override_feedback WHERE athlete_id = ? AND session_id = ?", (athlete_id, sid_int))
+            conn.execute("DELETE FROM plan_sync_log WHERE athlete_id = ? AND session_id = ?", (athlete_id, sid_int))
             rem = conn.execute("SELECT COUNT(*) FROM test_sessions WHERE athlete_id = ?", (athlete_id,)).fetchone()[0]
             if rem == 0:
+                conn.execute("DELETE FROM override_feedback WHERE athlete_id = ?", (athlete_id,))
+                conn.execute("DELETE FROM plan_sync_log WHERE athlete_id = ?", (athlete_id,))
                 conn.execute("DELETE FROM athletes WHERE id = ?", (athlete_id,))
             return True
 

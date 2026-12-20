@@ -138,6 +138,7 @@ def _protocol_label(cmj_protocol: str | None, cmj_height_method: str | None) -> 
     proto_map = {
         "akimbo": "叉腰下蹲跳",
         "arms": "摆臂下蹲跳",
+        "single": "单脚下蹲跳",
         "unspecified": "下蹲跳",
     }
     method_map = {
@@ -148,6 +149,20 @@ def _protocol_label(cmj_protocol: str | None, cmj_height_method: str | None) -> 
     p = proto_map.get(cmj_protocol or "akimbo", "叉腰下蹲跳")
     m = method_map.get(cmj_height_method or "unspecified", "默认测高")
     return f"{p} · {m}"
+
+
+def _resolve_ref_line(spec: dict[str, Any], sex: str) -> dict[str, Any] | None:
+    base = spec.get("ref_line")
+    if not base:
+        return None
+    key = spec["key"]
+    if key == "eta_250":
+        _, eli = get_tier_pair("rfdi_pct", sex)
+        return {"value": eli, "label": f"参考线 {eli:g}%", "kind": "good"}
+    if key == "dj30_ct_ms":
+        reg, _ = get_tier_pair("dj30_ct_ms", sex)
+        return {"value": reg, "label": f"普通参考线 {reg:g}ms", "kind": "warn"}
+    return dict(base)
 
 
 # ---------------------------------------------------------------------------
@@ -749,17 +764,21 @@ def _compute_pb(points: list[dict[str, Any]], spec: dict[str, Any]) -> dict[str,
     eps = max(1e-6, 10 ** (-digits - 1))
     prior_pool = [p for p in pool if p["session_id"] != cur["session_id"]]
     beats_prior = False
+    exact_tie_prior = False
     if prior_pool and not cur["qc_flag"]:
         if direction == "higher":
             prev_best = max(p["value"] for p in prior_pool)
             beats_prior = (cur["value"] - prev_best) >= float(spec["stable_tol"]) * 0.45
+            exact_tie_prior = abs(cur["value"] - prev_best) <= eps
         elif direction == "lower":
             prev_best = min(p["value"] for p in prior_pool)
             beats_prior = (prev_best - cur["value"]) >= float(spec["stable_tol"]) * 0.45
+            exact_tie_prior = abs(cur["value"] - prev_best) <= eps
         else:
             band = spec["band"]
             prev_best_dist = min(_band_distance(p["value"], band) for p in prior_pool)
             beats_prior = (prev_best_dist - _band_distance(cur["value"], band)) >= float(spec["stable_tol"]) * 0.45
+            exact_tie_prior = abs(_band_distance(cur["value"], band) - prev_best_dist) <= eps
     is_current_pb = (
         len(pool) >= 2
         and not cur["qc_flag"]
@@ -767,6 +786,12 @@ def _compute_pb(points: list[dict[str, Any]], spec: dict[str, Any]) -> dict[str,
         and beats_prior
     )
     gap = round(cur["value"] - best["value"], max(digits + 1, 3))
+    if is_current_pb:
+        gap_text = "刷新个人最佳"
+    elif abs(gap) <= eps:
+        gap_text = "平个人最佳" if (not prior_pool or exact_tie_prior) else "接近个人最佳（正常波动内）"
+    else:
+        gap_text = f"距最佳 {_format_delta(gap, digits, unit)}"
     return {
         "value": best["value"],
         "text": _format_value(best["value"], digits, unit),
@@ -774,7 +799,7 @@ def _compute_pb(points: list[dict[str, Any]], spec: dict[str, Any]) -> dict[str,
         "session_id": best["session_id"],
         "is_current_pb": is_current_pb,
         "gap": gap,
-        "gap_text": "刷新个人最佳" if is_current_pb else ("平个人最佳" if abs(gap) <= eps else f"距最佳 {_format_delta(gap, digits, unit)}"),
+        "gap_text": gap_text,
     }
 
 
@@ -1129,7 +1154,7 @@ def build_progress_report(
             "digits": digits,
             "direction": spec["direction"],
             "band": spec.get("band"),
-            "ref_line": spec.get("ref_line"),
+            "ref_line": _resolve_ref_line(spec, resolved_sex),
             "ref_band": spec.get("ref_band"),
             "benchmark_hint": _benchmark_hint(spec["key"], resolved_sex, unit, digits),
             "stable_tol": spec["stable_tol"],

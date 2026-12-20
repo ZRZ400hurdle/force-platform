@@ -20,16 +20,31 @@ JUMPS = {"CMJ", "SJ", "CMJA", "SJA", "SL_CMJ", "SL_SJ"}
 INDEX_KEYS = {"athlete_id", "日期", "test_type", "trial_index", "原组测状态", "原合格成绩", "原指标及单位"}
 
 
+def _is_hidden_archive_entry(filename: str) -> bool:
+    p = PurePosixPath(filename.replace("\\", "/"))
+    return any(part == "__MACOSX" or part.startswith("._") or part.startswith(".") for part in p.parts)
+
+
 def from_archive(encoded):
     files = []
     try:
         with zipfile.ZipFile(io.BytesIO(base64.b64decode(encoded, validate=True))) as archive:
-            items = [i for i in archive.infolist() if i.filename.lower().endswith(".csv")]
-            if len(items) > 24 or sum(i.file_size for i in items) > MAX_BYTES:
+            items = [
+                i
+                for i in archive.infolist()
+                if not i.is_dir() and i.filename.lower().endswith(".csv") and not _is_hidden_archive_entry(i.filename)
+            ]
+            if len(items) > 24 or sum(max(0, i.file_size) for i in items) > MAX_BYTES:
                 raise ValueError("组测包过大，请按测试日拆分。")
+            total_bytes = 0
             for item in items:
-                text, _ = decode_partner_csv_bytes(archive.read(item))
-                files.append({"name": PurePosixPath(item.filename).name, "text": text})
+                with archive.open(item) as fp:
+                    raw = fp.read(MAX_BYTES - total_bytes + 1)
+                total_bytes += len(raw)
+                if total_bytes > MAX_BYTES:
+                    raise ValueError("组测包解压后超出 96 MiB 上限，请按测试日拆分。")
+                text, _ = decode_partner_csv_bytes(raw)
+                files.append({"name": PurePosixPath(item.filename.replace("\\", "/")).name, "text": text})
     except (zipfile.BadZipFile, RuntimeError, TypeError) as exc:
         raise ValueError("无法读取组测 ZIP，请检查文件是否完整且未加密。") from exc
     return files
@@ -49,8 +64,19 @@ def _number(value):
     return f
 
 
-def _key(athlete, day, kind, index, leg):
-    return athlete, day, kind, int(index), leg or ""
+def _norm_box_key(box_val, kind: str) -> str:
+    if kind not in ("DJ", "TTS"):
+        return ""
+    if box_val in (None, ""):
+        return "30" if kind in ("DJ", "TTS") else ""
+    f = _number(box_val)
+    if f is None or not (5.0 <= f <= 300.0):
+        raise ValueError("落箱高度超出有效范围 (5–300 cm)。")
+    return str(int(f)) if abs(f - round(f)) < 1e-6 else f"{f:g}"
+
+
+def _key(athlete, day, kind, index, leg, box_val=None):
+    return athlete, day, kind, int(index), leg or "", _norm_box_key(box_val, kind)
 
 
 def _index(text):
@@ -60,14 +86,16 @@ def _index(text):
         if None in item:
             raise ValueError(f"试次索引第 {n} 行存在多余列。")
         r = {k.strip(): (v or "").strip() for k, v in item.items()}
-        kind, leg, _, _ = normalize_partner_test_type(r["test_type"], leg_hint=r.get("腿侧"))
+        kind, leg, parsed_drop, _ = normalize_partner_test_type(r["test_type"], leg_hint=r.get("腿侧"))
         status = r["原组测状态"]
-        if not kind or not r["athlete_id"] or not r["日期"] or not r["trial_index"].isdigit() or status not in (ADOPTED, BACKUP, REJECTED):
+        if not kind or not r["athlete_id"] or not r["日期"] or not r["trial_index"].isdigit() or int(r["trial_index"]) < 1 or status not in (ADOPTED, BACKUP, REJECTED):
             raise ValueError(f"索引第 {n} 行的项目、队员、日期或评分状态不完整。")
         if kind in ("SL_SJ", "SL_CMJ", "SL_IMTP", "TTS") and not leg:
             raise ValueError(f"索引第 {n} 行缺少测试腿侧。")
+        box_raw = r.get("落箱高度 (cm)") or parsed_drop
+        r["_resolved_box_cm"] = _number(box_raw) if box_raw not in (None, "") else (30.0 if kind in ("DJ", "TTS") else None)
         day = parse_flexible_date(r["日期"]).isoformat()
-        key = _key(r["athlete_id"], day, kind, r["trial_index"], leg)
+        key = _key(r["athlete_id"], day, kind, r["trial_index"], leg, r["_resolved_box_cm"])
         if key in register:
             raise ValueError(f"第 {n} 行试次编号重复，请核对项目和侧别。")
         if status != REJECTED:
@@ -75,11 +103,14 @@ def _index(text):
             if score is None or score <= 0:
                 raise ValueError(f"试次索引第 {n} 行缺少正数成绩。")
             unit = r["原指标及单位"].lower()
-            if ((kind in JUMPS and "cm" not in unit) or (kind == "TTS" and not re.search(r"(?<![a-z])m?s(?![a-z])", unit))
-                    or (kind in ("ASH_I","IMTP","SL_IMTP","HIP_ISO","ANKLE_ISO") and not re.search(r"(?<![a-z])n(?![a-z/])", unit))):
+            bad_jump_unit = kind in JUMPS and not re.search(r"(?<![a-z])cm(?![a-z0-9/²2])", unit)
+            bad_tts_unit = kind == "TTS" and not re.search(r"(?<![a-z/])m?s(?![a-z/])", unit)
+            bad_iso_unit = kind in ("ASH_I", "IMTP", "SL_IMTP", "HIP_ISO", "ANKLE_ISO") and not re.search(r"(?<![a-z/])n(?![a-z/·])", unit)
+            bad_pogo_unit = kind == "POGO_FREE" and bool(re.search(r"(?<![a-z])(?:n|kg|cm)(?![a-z/])", unit))
+            if bad_jump_unit or bad_tts_unit or bad_iso_unit or bad_pogo_unit:
                 raise ValueError(f"索引第 {n} 行单位不匹配，跳高用 cm，力用 N，时间用 s 或 ms。")
             if status == ADOPTED:
-                identity = key[:3] + (key[-1], r.get("落箱高度 (cm)") or "")
+                identity = (key[0], key[1], key[2], key[4], key[5])
                 if identity in used:
                     raise ValueError(f"同一项目有多条已采用成绩，请核对索引第 {n} 行。")
                 used.add(identity)
@@ -91,20 +122,32 @@ def _index(text):
 
 def _record(index, trial):
     status = index["原组测状态"]
-    selected = [int(x) for x in re.findall(r"\d+", index.get("直腿跳现场选中序号", ""))]
+    raw_hops = (index.get("直腿跳现场选中序号") or "").strip()
+    if raw_hops and re.search(r"-\s*\d|\d+\.\d+", raw_hops):
+        raise ValueError("直腿跳现场选中序号须为正整数列表。")
+    selected = [int(x) for x in re.findall(r"\d+", raw_hops)]
     if len(set(selected)) != len(selected) or any(k < 1 for k in selected):
         raise ValueError("直腿跳现场选中序号重复或无效。")
+    uniform_val = _number(index.get("统一复算冲量跳高 (cm)")) if status != REJECTED else None
+    if uniform_val is not None and uniform_val <= 0:
+        raise ValueError("统一复算冲量跳高须为正数。")
+    mass_val = _number(index.get("落地稳定测试参考体重 (kg)"))
+    if mass_val is not None and not (15.0 <= mass_val <= 250.0):
+        raise ValueError("落地稳定测试参考体重超出有效范围 (15–250 kg)。")
+    box_val = index.get("_resolved_box_cm")
+    if box_val is None and index.get("落箱高度 (cm)"):
+        box_val = _number(index.get("落箱高度 (cm)"))
     metrics = trial.get("metrics", {})
     return {
         "kind": trial["test_type"], "code": index["test_type"], "name": index.get("动作") or index["test_type"],
         "index": trial["trial_index"], "side": trial.get("tested_leg"), "time": index.get("开始时间（北京时间）"),
         "status": status, "reason": index.get("未计分原因"), "unit": index["原指标及单位"],
         "score": _number(index["原合格成绩"]) if status != REJECTED else None,
-        "uniform": _number(index.get("统一复算冲量跳高 (cm)")) if status != REJECTED else None,
+        "uniform": uniform_val,
         "chosen": index.get("CMJA 入选试次") == "是" and status != REJECTED,
         "hops": selected, "origin_s": _number(index.get("肩等长评分原点 (s)")),
-        "box_cm": _number(index.get("落箱高度 (cm)")),
-        "mass_kg": _number(index.get("落地稳定测试参考体重 (kg)")),
+        "box_cm": box_val,
+        "mass_kg": mass_val,
         "file": index.get("波形文件"), "source_row": index.get("首行（含表头）"),
         "source_end": index.get("末行（含表头）"), "samples": trial.get("sample_rows", 0),
         "sample_counts": trial.get("sample_counts"), "quality": trial.get("qc_status"),
@@ -122,9 +165,18 @@ def _import_scores(session, rows):
         raise ValueError("本组没有已采用试次，不生成正式成绩。")
     p["vendor"] = "dual_plate_partner"
     p["score_origin"] = "device_register"
-    # Never mix a fallback arm swing or local reference jump into the registered ratio.
-    for key in ("sj_ref_h_cm","eur_ft_ref","sj_pre_dip_pct","sl_cmj_lsi_pct","arm_swing_gain_cm",
-                "arm_swing_gain_pct","reported_eur","prone_press_peak_n","ash_i_l_n","ash_i_r_n"):
+    # Never mix unadopted/backup/rejected local waveform projects into the registered athlete payload.
+    for key in (
+        "sj_ref_h_cm", "eur_ft_ref", "sj_pre_dip_pct", "sl_cmj_lsi_pct", "arm_swing_gain_cm",
+        "arm_swing_gain_pct", "reported_eur", "prone_press_peak_n", "ash_i_l_n", "ash_i_r_n",
+        "cmj_h_cm", "cmj_h_m", "sj_h_cm", "sj_h_m", "sj_qc_status", "cmja_h_cm", "sja_h_cm",
+        "cmja_selected_h_cm", "sl_cmj_l_h_cm", "sl_cmj_r_h_cm", "sl_sj_l_h_cm", "sl_sj_r_h_cm",
+        "tts_l_ms", "tts_r_ms", "tts_30_ms", "tts_asym", "tts_qc_status", "tts_stable_end", "land_pf_bw",
+        "dj30_rsi_ft", "dj30_rsi_jh", "dj30_ct_ms", "dj30_ft_ms", "dj30_h_cm", "dj30_asym_pct",
+        "dj45_rsi_ft", "dj45_rsi_jh", "dj45_ct_ms", "dj45_ft_ms", "dj45_h_cm",
+        "imtp_pf_n", "sl_imtp_l_n", "sl_imtp_r_n", "hip_ext_iso_n", "hip_system_weight_n", "ankle_ext_iso_n",
+        "pogo_free_rsr", "pogo_selected_rsr", "pogo_selected_rsi", "straight10_rsi_ft", "hop10_asym_pct",
+    ):
         p.pop(key, None)
     jump_keys = {"CMJ":"cmj_h_cm","SJ":"sj_h_cm","CMJA":"cmja_h_cm","SJA":"sja_h_cm"}
     cmj_kinetic_keys = (
@@ -135,8 +187,16 @@ def _import_scores(session, rows):
         "cmj_asym_ecc", "cmj_asym_power", "cmj_asym_con",
     )
     primary_cmj_src = session.get("summary", {}).get("primary_cmj_source")
+    has_adopted_cmj = any(r["status"] == ADOPTED and r["kind"] == "CMJ" for r in rows)
+    if not has_adopted_cmj:
+        for k_drop in cmj_kinetic_keys:
+            p.pop(k_drop, None)
+    chosen_cmja = [r for r in rows if r["chosen"] and r["kind"] == "CMJA"]
+    if len(chosen_cmja) > 1:
+        raise ValueError("试次索引中存在多条 CMJA 入选试次，请核对。")
     uniform = {}
     notes = []
+    tts_masses = []
     for r in rows:
         if r["chosen"] and r["kind"] == "CMJA" and r["uniform"]:
             p["cmja_selected_h_cm"] = r["uniform"]
@@ -161,7 +221,7 @@ def _import_scores(session, rows):
                 elif "冲量" in unit_l or "imp" in unit_l:
                     h_method = "impulse"
                 else:
-                    h_method = "impulse" if (primary_cmj_src and primary_cmj_src.get("test_type") == "CMJ") else "unspecified"
+                    h_method = "unspecified"
                 # Never mix adopted CMJ jump height with kinetics from a different trial or CMJA fallback!
                 matched_cmj_wf = (
                     primary_cmj_src is not None
@@ -181,12 +241,13 @@ def _import_scores(session, rows):
                     p["cmj_h_imp_cm"] = score
                 elif h_method == "ft":
                     p["cmj_h_ft_cm"] = score
+                    p.pop("cmj_h_imp_cm", None)
+                    p.pop("reported_rsi_mod", None)
         elif kind == "TTS" and (r["box_cm"] or 30) == 30:
-            p[f"tts_{side}_ms"] = score if "ms" in r["unit"].lower() else round(score*1000, 6)
+            is_ms = bool(re.search(r"(?<![a-z/])ms(?![a-z/])", (r.get("unit") or "").lower()))
+            p[f"tts_{side}_ms"] = score if is_ms else round(score*1000, 6)
             if r["mass_kg"]:
-                p["tts_reference_kg"] = r["mass_kg"]
-                if not p.get("bw_kg"):
-                    p["bw_kg"] = r["mass_kg"]
+                tts_masses.append(r["mass_kg"])
         elif kind == "ASH_I":
             p[f"ash_i_{side}_n" if side else "prone_press_peak_n"] = score
         elif kind == "POGO_FREE":
@@ -202,7 +263,14 @@ def _import_scores(session, rows):
             p[f"sl_imtp_{side}_n"] = score
         elif kind in ("IMTP","HIP_ISO","ANKLE_ISO"):
             p[{"IMTP":"imtp_pf_n","HIP_ISO":"hip_ext_iso_n","ANKLE_ISO":"ankle_ext_iso_n"}[kind]] = score
+            if kind == "HIP_ISO" and r["metrics"].get("support_n"):
+                p["hip_system_weight_n"] = r["metrics"]["support_n"]
 
+    if tts_masses:
+        ref_tts_kg = sum(tts_masses) / len(tts_masses)
+        p["tts_reference_kg"] = round(ref_tts_kg, 3)
+        if not p.get("bw_kg"):
+            p["bw_kg"] = round(ref_tts_kg, 3)
     if "sj_h_cm" in p and "cmj_h_cm" not in p and p.get("cmj_protocol") != "arms":
         p["cmj_height_method"] = "impulse"
     if p.get("cmj_protocol") == "akimbo" and p.get("cmj_h_cm") and p.get("cmja_h_cm"):
@@ -211,7 +279,7 @@ def _import_scores(session, rows):
     shoulders = [p[k] for k in ("ash_i_l_n","ash_i_r_n") if p.get(k)]
     if shoulders:
         p["prone_press_peak_n"] = min(shoulders)
-    times = [p[k] for k in ("tts_l_ms","tts_r_ms") if p.get(k)]
+    times = [p[k] for k in ("tts_l_ms","tts_r_ms") if p.get(k) is not None]
     if times:
         p.update(tts_30_ms=max(times),tts_stable_end=True,tts_qc_status="valid")
     if not p.get("bw_kg"):
@@ -219,7 +287,8 @@ def _import_scores(session, rows):
     summary = session["summary"]
     summary["waveform_best_jumps"] = summary["best_jumps"].copy()
     summary["waveform_eur"] = summary.get("eur", {}).copy()
-    cmj = p.get("cmj_h_cm") if p.get("cmj_protocol") == "akimbo" else None
+    is_imp_cmj = p.get("cmj_protocol") == "akimbo" and p.get("cmj_height_method") != "ft"
+    cmj = p.get("cmj_h_cm") if is_imp_cmj else None
     sj = p.get("sj_h_cm")
     summary["best_jumps"].update(cmj_imp_cm=cmj, sj_imp_cm=sj, cmja_imp_cm=p.get("cmja_h_cm"),
                                  sj_qc_status=p.get("sj_qc_status", "unmeasured"))
@@ -256,7 +325,7 @@ def parse_files(files):
         parsed = parse_partner_csv(text, filename=name)
         for rt in parsed["trials"]:
             if register:
-                key = _key(rt["athlete_id"], rt["test_date"], rt["test_type"], rt["trial_index"], rt["leg_label"])
+                key = _key(rt["athlete_id"], rt["test_date"], rt["test_type"], rt["trial_index"], rt["leg_label"], rt.get("drop_cm"))
                 info = register.get(key)
                 if info is None or key in matched:
                     raise ValueError(f"{name} 出现重复或无法与索引匹配的试次 {key}。")
@@ -289,15 +358,15 @@ def parse_files(files):
     sessions = {(s["athlete_id"],s["test_date"]):s for s in result["athlete_sessions"]}
     ledger = defaultdict(list)
     signals = {_key(t["athlete_id"], t["test_date"], t["test_type"], t["trial_index"],
-                    t["index_side"]): t for s in sessions.values() for t in s["trials"]}
-    for (aid,day,kind,index,side),r in register.items():
+                    t["index_side"], t.get("drop_cm")): t for s in sessions.values() for t in s["trials"]}
+    for (aid,day,kind,index,side,box_k),r in register.items():
         if (aid,day) not in sessions:
             name = r.get("队员") or aid
             sessions[aid,day] = dict(athlete_id=aid,athlete_name=name,test_date=day,primary_waveform=None,trials=[],
                 workbench_payload=dict(athlete_id=aid,athlete_name=name,test_date=day,sport_position="general"),
                 summary=dict(best_jumps={"sj_qc_status":"unmeasured"},trial_counts=dict(valid=0,reference_only=0,
                 invalid_for_scoring=0,total=0),mass_qc={"drift_warnings":[]}))
-        tr = signals.get((aid,day,kind,index,side),dict(test_type=kind,trial_index=index))
+        tr = signals.get((aid,day,kind,index,side,box_k),dict(test_type=kind,trial_index=index))
         tr = dict(tr, tested_leg=side or tr.get("tested_leg"))
         ledger[aid,day].append(_record(r,tr))
     result["athlete_sessions"] = [_import_scores(s,ledger[key]) for key,s in sessions.items()]

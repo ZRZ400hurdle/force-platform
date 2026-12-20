@@ -24,9 +24,27 @@ ALIASES = {
 }
 
 
+SLOT_IMPLIED_DROP = {
+    "DJ30": 30.0, "DJ-30": 30.0, "DJ45": 45.0, "DJ-45": 45.0,
+    "TTS-30": 30.0, "TTS30": 30.0,
+}
+
+
 def normalize_slot(raw_name) -> str:
     s = str(raw_name).strip().upper().replace("_", "-")
     return ALIASES.get(s, s)
+
+
+def _scalar_float(val, err_msg: str) -> float:
+    if isinstance(val, (bool, dict, list, tuple, set)):
+        raise ValueError(err_msg)
+    try:
+        num = float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(err_msg) from exc
+    if not math.isfinite(num):
+        raise ValueError(err_msg)
+    return num
 
 
 def _column(source, *choices):
@@ -98,14 +116,24 @@ def parse_waveform_csv(raw_text: str) -> dict:
         ("cmj_protocol", ("cmj_protocol", "protocol")),
     ):
         found_vals: set[str] = set()
+        raw_slot_tokens: set[str] = set()
         for name in candidates:
             if name in cols:
-                vals = {normalize_slot(v) if canonical == "slot" else v for v in cols[name] if v}
-                found_vals |= vals
+                for v in cols[name]:
+                    if v:
+                        if canonical == "slot":
+                            raw_slot_tokens.add(v.strip().upper().replace("_", "-"))
+                            found_vals.add(normalize_slot(v))
+                        else:
+                            found_vals.add(v)
         if len(found_vals) > 1:
             raise ValueError("文件中的队员、场次或测试动作不一致。")
         if len(found_vals) == 1:
             meta[canonical] = next(iter(found_vals))
+            if canonical == "slot" and len(raw_slot_tokens) == 1:
+                imp = SLOT_IMPLIED_DROP.get(next(iter(raw_slot_tokens)))
+                if imp is not None:
+                    meta["impliedDropCm"] = imp
 
     for canonical, candidates in (
         ("massKg", ("masskg", "mass_kg", "bw_kg", "body_mass_kg")),
@@ -245,8 +273,19 @@ class Trial:
         if not isinstance(source, dict):
             raise ValueError("请提供单条测试记录。")
         self.fs, self.f, self.l, self.r, csv_meta = _read(source)
-        raw_slot = source.get("slot", source.get("test_type", csv_meta.get("slot", "DL-CMJ")))
-        self.slot = normalize_slot(raw_slot or "DL-CMJ")
+        raw_slot = next(
+            (
+                v
+                for v in (source.get("slot"), source.get("test_type"), csv_meta.get("slot"))
+                if v is not None and (not isinstance(v, str) or v.strip() != "")
+            ),
+            "DL-CMJ",
+        )
+        if not isinstance(raw_slot, str):
+            raise ValueError("未知测试槽位。")
+        raw_slot_norm = raw_slot.strip().upper().replace("_", "-")
+        implied_drop = SLOT_IMPLIED_DROP.get(raw_slot_norm) or csv_meta.get("impliedDropCm")
+        self.slot = normalize_slot(raw_slot_norm or "DL-CMJ")
         if self.slot not in SLOTS:
             raise ValueError("未知测试槽位。")
         self.metrics, self.alerts, self.notes = {}, [], []
@@ -262,15 +301,23 @@ class Trial:
         self.q_start, self.q_end = _find_quietest_window(self.f, self.fs, search_lim)
         self.quiet = max(10, self.q_end - self.q_start)
         self.rest = float(np.median(self.f[self.q_start:self.q_end]))
-        kg = source.get("massKg", source.get("bw_kg", source.get("mass_kg", csv_meta.get("massKg"))))
+        kg = next(
+            (
+                source[k]
+                for k in ("massKg", "bw_kg", "mass_kg")
+                if k in source and source[k] not in (None, "")
+            ),
+            csv_meta.get("massKg"),
+        )
         if kg == "":
             kg = None
-        if kg is not None and not 10 <= float(kg) <= 400:
+        kg_f = _scalar_float(kg, "请核对体重，单位为公斤。") if kg is not None else None
+        if kg_f is not None and not 10 <= kg_f <= 400:
             raise ValueError("请核对体重，单位为公斤。")
         tail = self.f[-min(self.at(400), self.n//4):]
-        self.mass = float(kg) if kg is not None else None
-        if kg is not None:
-            self.bw = float(kg) * G
+        self.mass = kg_f
+        if kg_f is not None:
+            self.bw = kg_f * G
         elif self.slot in ("DJ", "10-HOP", "LANDING"):
             self.bw = float(np.median(tail))
         elif self.slot == "IMTP":
@@ -284,20 +331,39 @@ class Trial:
                 self.bw = self.rest
         else:
             self.bw = self.rest
-        if kg is None and (not 98 <= (self.bw or 0) <= 3925 or
+        if kg_f is None and (not 98 <= (self.bw or 0) <= 3925 or
                             (self.slot in ("DJ","10-HOP","LANDING") and np.std(tail) > .06*(self.bw or 1))):
             self.bw = None
         self.events = []
-        self._mark(source.get("markers") or {})
-        raw_drop = source.get("dropCm", source.get("drop_cm", csv_meta.get("dropCm")))
+        raw_markers = source.get("markers")
+        if raw_markers is not None and not isinstance(raw_markers, dict):
+            raise ValueError("特征点须使用毫秒键值。")
+        self._mark(raw_markers or {})
+        raw_drop = next(
+            (
+                source[k]
+                for k in ("dropCm", "drop_cm")
+                if k in source and source[k] not in (None, "")
+            ),
+            csv_meta.get("dropCm"),
+        )
         if raw_drop == "":
             raw_drop = None
-        self.drop = raw_drop if self.slot != "LANDING" else (raw_drop or 30)
-        if self.drop is not None and not 0 < float(self.drop) <= 300:
-            raise ValueError("请检查跌落高度。")
+        if raw_drop is not None:
+            drop_f = _scalar_float(raw_drop, "请检查跌落高度。")
+            if not 0 < drop_f <= 300:
+                raise ValueError("请检查跌落高度。")
+            self.drop = drop_f
+        elif implied_drop is not None:
+            self.drop = implied_drop
+        elif self.slot == "LANDING":
+            self.drop = 30.0
+        else:
+            self.drop = None
 
     def at(self, ms):
-        return round(float(ms)*self.fs/1000)
+        val = _scalar_float(ms, "特征点须使用有限毫秒数值。")
+        return round(val * self.fs / 1000)
 
     def ms(self, index):
         return round(float(index)*1000/self.fs, 5)
@@ -340,14 +406,22 @@ class Trial:
             use("endMs", n-1)
         elif self.slot in ("DJ","10-HOP"):
             contacts = runs(f >= 20, fs*.012)
-            events = [(a,b,c) for (a,b),(c,_) in zip(contacts,contacts[1:])
-                      if b-a >= .035*fs and c-b >= .06*fs]
-            if len(events)>1 and events[0][0] == 0 and events[0][1] > .5*fs:
-                events = events[1:]
+            raw_events = [(a,b,c) for (a,b),(c,_) in zip(contacts,contacts[1:])
+                          if b-a >= .035*fs and c-b >= .06*fs]
+            if len(raw_events)>1 and raw_events[0][0] == 0 and raw_events[0][1] > .5*fs:
+                raw_events = raw_events[1:]
             if self.slot == "DJ":
-                events = events[:1]
+                events = raw_events[:1]
             else:
-                events = events[:10]
+                # Keep the longest contiguous chain where hop j+1 starts on hop j's landing contact
+                chains = []
+                for ev in raw_events:
+                    if chains and chains[-1][-1][2] == ev[0]:
+                        chains[-1].append(ev)
+                    else:
+                        chains.append([ev])
+                best_chain = max(chains, key=len) if chains else []
+                events = best_chain[:10]
             if not events:
                 self.notes.append("未识别完整反弹，请核对触地、离地和再次落地。")
                 events = [(n//5, n//2, 4*n//5)]
@@ -364,7 +438,8 @@ class Trial:
                 order.extend([off,land])
                 self.events.append((first,off,land))
         elif self.slot == "IMTP":
-            active = runs(f > self.rest+max(30,5*np.std(f[:self.quiet])), .02*fs)
+            q_sd = float(np.std(f[self.q_start:self.q_end]))
+            active = runs(f > self.rest+max(30,5*q_sd), .02*fs)
             use("startMs",active[0][0] if active else n//4)
             use("endMs", n-1)
             order = ["startMs","endMs"]
@@ -492,7 +567,8 @@ class Trial:
             free = self.r if l_active else self.l
             if float(np.median(stance[self.q_start:self.q_end])) > 180.0 and float(np.median(free[self.q_start:self.q_end])) < 40.0:
                 touch_thresh = max(45.0, 0.08 * self.bw)
-                touches = runs(free[start : p["endMs"] + 1] > touch_thresh, max(3, int(0.015 * fs)))
+                touch_end = min(p["endMs"], land + int(0.50 * fs))
+                touches = runs(free[start : touch_end + 1] > touch_thresh, max(3, int(0.015 * fs)))
                 if touches:
                     ta, tb = max(touches, key=lambda z: z[1] - z[0])
                     self.tag("touch", "悬空脚触碰另一块力台借力", start + ta, start + tb)

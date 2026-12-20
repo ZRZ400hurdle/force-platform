@@ -241,22 +241,22 @@ window.WorkbenchCharts = (function () {
     ctx.fillStyle = t.amber; ctx.textAlign = "left";
     ctx.fillText("DSI > 0.80 · 补绝对最大力量", pad.l + 8, pad.t + 16);
     ctx.fillStyle = t.teal;
-    ctx.fillText("助跑跳样本 4.5–6.0 BW", x45 + 6, pad.t + 16);
+    ctx.fillText(`精英产力带 ${imtpEliLo}–${imtpEliHi} BW`, x45 + 6, pad.t + 16);
     ctx.fillStyle = t.cobalt; ctx.textAlign = "right";
     ctx.fillText("DSI < 0.60 · 练 250ms 点火与弹道", pad.l + pw - 8, pad.t + ph - 10);
 
     (squadPoints || []).forEach((pt) => {
-      if (pt.athlete_id === activeAthleteId) return;
+      if (pt.athlete_id === activeAthleteId || pt.x == null || pt.y == null) return;
       const px = sx(pt.x), py = sy(pt.y);
       const r = Math.max(6, Math.min(14, 5 + ((pt.bcr || 0.62) - 0.45) * 34));
       ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2);
       ctx.fillStyle = alpha(t.slate, 0.28); ctx.fill();
       ctx.strokeStyle = alpha(t.slate, 0.72); ctx.lineWidth = 1.2; ctx.stroke();
       ctx.fillStyle = t.ink2; ctx.font = `10px ${t.mono}`; ctx.textAlign = "center";
-      ctx.fillText(pt.jersey || pt.name.slice(0, 2), px, py - r - 3);
+      ctx.fillText(pt.jersey || (pt.name || "").slice(0, 2), px, py - r - 3);
       hits.push({
         x: px, y: py, r,
-        html: `<b>${tooltipText(pt.name)}</b> (${tooltipText(pt.jersey)})<br>IMTP: ${pt.x} BW · CMJ PF: ${pt.y} BW<br>DSI: ${pt.dsi} · BCR: ${pt.bcr}`,
+        html: `<b>${tooltipText(pt.name)}</b> (${tooltipText(pt.jersey)})<br>IMTP: ${pt.x} BW · CMJ PF: ${pt.y} BW<br>DSI: ${pt.dsi ?? "-"} · BCR: ${pt.bcr ?? "-"}`,
       });
     });
 
@@ -265,7 +265,7 @@ window.WorkbenchCharts = (function () {
         ...p,
         x: idx === trajectory.length - 1 ? d.imtp_rel : p.x,
         y: idx === trajectory.length - 1 ? d.cmj_pf_bw : p.y,
-      }));
+      })).filter((p) => p.x != null && p.y != null);
       for (let i = 0; i < pts.length - 1; i++) {
         const a = pts[i], b = pts[i + 1];
         drawArrow(ctx, sx(a.x), sy(a.y), sx(b.x), sy(b.y), alpha(t.cobalt, 0.45 + i * 0.25), 2);
@@ -273,14 +273,16 @@ window.WorkbenchCharts = (function () {
         ctx.fillStyle = alpha(t.cobalt, 0.55); ctx.fill();
         hits.push({
           x: sx(a.x), y: sy(a.y), r: 6,
-          html: `<b>历史追踪 · ${a.date}</b><br>IMTP: ${a.x} BW · CMJ PF: ${a.y} BW<br>RSImod: ${a.rsi_mod ?? "-"}`,
+          html: `<b>历史追踪 · ${tooltipText(a.date)}</b><br>IMTP: ${a.x} BW · CMJ PF: ${a.y} BW<br>RSImod: ${a.rsi_mod ?? "-"}`,
         });
       }
     }
 
+    const rfdiSpec = (diagnosis.standards?.tier_benchmarks || []).find(b => b.key === "rfdi_pct");
+    const rfdiEli = rfdiSpec?.elite_bounds?.[0] ?? 82;
     const ax = sx(d.imtp_rel), ay = sy(d.cmj_pf_bw);
     const ar = Math.max(9, Math.min(18, 7 + ((d.bcr || 0.62) - 0.45) * 38));
-    const etaPass = d.eta_250 == null || d.eta_250 >= 80;
+    const etaPass = d.eta_250 == null || d.eta_250 >= rfdiEli;
     ctx.beginPath(); ctx.arc(ax, ay, ar + 4, 0, Math.PI * 2);
     ctx.strokeStyle = d.eta_250 == null ? t.slate : etaPass ? t.teal : t.crimson; ctx.lineWidth = 2.5; ctx.stroke();
     ctx.beginPath(); ctx.arc(ax, ay, ar, 0, Math.PI * 2);
@@ -366,8 +368,11 @@ window.WorkbenchCharts = (function () {
     const seriesLastT = cur.series.t_ms?.length ? cur.series.t_ms[cur.series.t_ms.length - 1] : 900;
     const maxTo = Math.max(curTo ?? seriesLastT, pb?.phases_ms?.takeoff || 0) + 120;
     const xMin = Math.min(-80, cur.series.t_ms?.length ? cur.series.t_ms[0] : -80), xMax = Math.max(900, maxTo);
-    const fMin = 0, fMax = 4.2;
-    const vMin = -2.2, vMax = 3.8;
+    const curForces = [...(cur.series.fz_bw || []), ...(pb?.series?.fz_bw || [])].filter(Number.isFinite);
+    const curVels = [...(cur.series.vel_ms || []), ...(pb?.series?.vel_ms || [])].filter(Number.isFinite);
+    const fMin = 0, fMax = Math.max(4.2, ...(curForces.length ? [Math.max(...curForces) * 1.06] : [4.2]));
+    const vMin = Math.min(-2.2, ...(curVels.length ? [Math.min(...curVels) * 1.06] : [-2.2]));
+    const vMax = Math.max(3.8, ...(curVels.length ? [Math.max(...curVels) * 1.06] : [3.8]));
 
     const sx = (ms) => pad.l + ((ms - xMin) / (xMax - xMin)) * pw;
     const syF = (bw) => pad.t + ph - ((bw - fMin) / (fMax - fMin)) * ph;
@@ -488,11 +493,13 @@ window.WorkbenchCharts = (function () {
       ctx.fillRect(midX + p1 * pxPerPct, plotTop, (p2 - p1) * pxPerPct, plotH);
       ctx.fillRect(midX - p2 * pxPerPct, plotTop, (p2 - p1) * pxPerPct, plotH);
     };
-    fillZone(10, 15, alpha(t.amber, 0.11));
+    const asymSpecB = (diagnosis.standards?.tier_benchmarks || []).find(b => b.key === "cmj_asym_ecc_abs");
+    const asymRegB = asymSpecB?.regular_bounds?.[1] ?? 9;
+    fillZone(asymRegB, 15, alpha(t.amber, 0.11));
     fillZone(15, maxPct, alpha(t.crimson, 0.12));
 
-    [-15, -10, 0, 10, 15].forEach((p) => {
-      ctx.strokeStyle = Math.abs(p) === 15 ? t.crimson : (Math.abs(p) === 10 ? t.amber : t.axis);
+    [-15, -asymRegB, 0, asymRegB, 15].forEach((p) => {
+      ctx.strokeStyle = Math.abs(p) === 15 ? t.crimson : (Math.abs(p) === asymRegB ? t.amber : t.axis);
       ctx.lineWidth = p === 0 ? 1.4 : 1;
       ctx.setLineDash(p === 0 ? [] : [3, 3]);
       ctx.beginPath(); ctx.moveTo(midX + p * pxPerPct, plotTop); ctx.lineTo(midX + p * pxPerPct, plotTop + plotH); ctx.stroke();
@@ -510,13 +517,13 @@ window.WorkbenchCharts = (function () {
       const barH = Math.min(22, rowH * 0.46);
       const clamped = Math.max(-maxPct, Math.min(maxPct, row.val));
       const absV = Math.abs(row.val);
-      const col = absV > 15 ? t.crimson : (absV >= 10 ? t.amber : t.teal);
+      const col = absV > 15 ? t.crimson : (absV > asymRegB ? t.amber : t.teal);
 
       ctx.fillStyle = t.ink; ctx.font = `600 11px ${t.sans}`; ctx.textAlign = "right"; ctx.textBaseline = "middle";
       ctx.fillText(row.label, pad.l - 10, cy);
 
-      const bx = clamped >= 0 ? midX : midX + clamped * pxPerPct;
-      const bw = Math.max(3, Math.abs(clamped) * pxPerPct);
+      const bw = Math.max(2, Math.abs(clamped) * pxPerPct);
+      const bx = absV < 0.05 ? (midX - 1) : (clamped > 0 ? midX : midX + clamped * pxPerPct);
       ctx.fillStyle = alpha(col, 0.85);
       ctx.fillRect(bx, cy - barH / 2, bw, barH);
 
@@ -524,9 +531,10 @@ window.WorkbenchCharts = (function () {
       ctx.textAlign = clamped >= 0 ? "left" : "right";
       ctx.fillText(`${absV.toFixed(1)}%`, clamped >= 0 ? bx + bw + 4 : bx - 4, cy);
 
+      const sideTxt = absV < 0.05 ? "左右均衡" : (row.val > 0 ? "左偏强" : "右偏强");
       hits.push({
         type: "rect", x: pad.l, y: cy - rowH / 2, w: bwArea, h: rowH,
-        html: `<b>${row.label}</b><br>实测不对称度: <b>${absV.toFixed(1)}%</b> (${row.val >= 0 ? "左偏强" : "右偏强"})<br>${row.desc}`,
+        html: `<b>${tooltipText(row.label)}</b><br>实测不对称度: <b>${absV.toFixed(1)}%</b> (${sideTxt})<br>${tooltipText(row.desc)}`,
       });
     });
 
@@ -819,11 +827,14 @@ window.WorkbenchCharts = (function () {
     ctx.fillStyle = t.teal; ctx.font = `600 10px ${t.sans}`; ctx.textAlign = "left";
     ctx.fillText("理想高刚度团聚区（短触地·稳刚度）", pad.l + 8, pad.t + 14);
 
+    const sdiSpec = (diagnosis.standards?.tier_benchmarks || []).find((b) => b.key === "sdi_10_pct");
+    const sdiReg = sdiSpec?.regular_bounds?.[1] ?? 16;
+
     // Drift arrows hop 2 -> 10
     for (let i = 0; i < valid.length - 1; i++) {
       const a = valid[i], b = valid[i + 1];
       const frac = i / (valid.length - 1);
-      const col = frac > 0.6 && h10.sdi_10_pct > 18 ? t.crimson : (frac > 0.45 ? t.amber : t.cobalt);
+      const col = frac > 0.6 && h10.sdi_10_pct > sdiReg ? t.crimson : (frac > 0.45 ? t.amber : t.cobalt);
       drawArrow(ctx, sx(a.ct_ms), sy(a.k_kn_m_kg), sx(b.ct_ms), sy(b.k_kn_m_kg), col, 2.2);
     }
 
@@ -836,7 +847,7 @@ window.WorkbenchCharts = (function () {
         ctx.setLineDash([]);
       }
       ctx.beginPath(); ctx.arc(x, y, isK ? 7 : 5.5, 0, Math.PI * 2);
-      ctx.fillStyle = isK ? t.crimson : (p.hop <= 4 ? t.cobalt : (h10.sdi_10_pct > 18 ? t.amber : t.teal));
+      ctx.fillStyle = isK ? t.crimson : (p.hop <= 4 ? t.cobalt : (h10.sdi_10_pct > sdiReg ? t.amber : t.teal));
       ctx.fill();
       ctx.fillStyle = "#ffffff"; ctx.font = `700 9px ${t.mono}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
       ctx.fillText(String(p.hop), x, y);
@@ -891,15 +902,18 @@ window.WorkbenchCharts = (function () {
     const syR = (v) => pad.t + ph - ((v - rMin) / (rMax - rMin)) * ph;
     const syC = (ms) => pad.t + ph - ((Math.max(130, Math.min(280, ms)) - 130) / 150) * ph;
 
+    const sdiSpec = (diagnosis.standards?.tier_benchmarks || []).find((b) => b.key === "sdi_10_pct");
+    const sdiReg = sdiSpec?.regular_bounds?.[1] ?? 16;
+
     // Early (Hops 2-4) & Late (Hops 8-10) comparison shading
     ctx.fillStyle = alpha(t.cobalt, 0.06);
     ctx.fillRect(sx(1.5), pad.t, sx(4.5) - sx(1.5), ph);
-    ctx.fillStyle = alpha(h10.sdi_10_pct > 18 ? t.crimson : t.teal, 0.07);
+    ctx.fillStyle = alpha(h10.sdi_10_pct > sdiReg ? t.crimson : t.teal, 0.07);
     ctx.fillRect(sx(7.5), pad.t, sx(10.5) - sx(7.5), ph);
 
     ctx.font = `600 10px ${t.sans}`; ctx.textAlign = "center";
     ctx.fillStyle = t.cobalt; ctx.fillText("前3跳均值窗 (2-4)", (sx(2) + sx(4)) / 2, pad.t + 12);
-    ctx.fillStyle = h10.sdi_10_pct > 18 ? t.crimson : t.teal;
+    ctx.fillStyle = h10.sdi_10_pct > sdiReg ? t.crimson : t.teal;
     ctx.fillText("末3跳维持窗 (8-10)", (sx(8) + sx(10)) / 2, pad.t + 12);
 
     const barW = Math.min(26, (pw / 10) * 0.56);
@@ -923,11 +937,13 @@ window.WorkbenchCharts = (function () {
     });
 
     // Regression slope line (hops 2..10)
-    const y2 = h10.intercept_rsi + h10.slope_rsi * 1;
-    const y10 = h10.intercept_rsi + h10.slope_rsi * 10;
-    ctx.strokeStyle = h10.sdi_10_pct > 18 ? t.crimson : t.teal;
+    const regStart = hops.length >= 4 ? 2 : hops[0].hop;
+    const regEnd = hops[hops.length - 1].hop;
+    const yStart = h10.intercept_rsi + h10.slope_rsi * regStart;
+    const yEnd = h10.intercept_rsi + h10.slope_rsi * regEnd;
+    ctx.strokeStyle = h10.sdi_10_pct > sdiReg ? t.crimson : t.teal;
     ctx.lineWidth = 2.2; ctx.setLineDash([6, 3]);
-    ctx.beginPath(); ctx.moveTo(sx(1), syR(y2)); ctx.lineTo(sx(10), syR(y10)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sx(regStart), syR(yStart)); ctx.lineTo(sx(regEnd), syR(yEnd)); ctx.stroke();
     ctx.setLineDash([]);
 
     // CT drift curve on right axis
@@ -1085,10 +1101,35 @@ window.WorkbenchCharts = (function () {
       ctx.fillStyle = t.ink; ctx.font = `700 11px ${t.sans}`; ctx.textAlign = "left";
       ctx.fillText("前后动力链相对力量与 APR 平衡", 12, 15);
 
+      const tbList = diagnosis.standards?.tier_benchmarks || [];
+      const sqSpec = tbList.find((b) => b.key === "sq_rel");
+      const dlSpec = tbList.find((b) => b.key === "dl_rel");
+      const pcSpec = tbList.find((b) => b.key === "pc_rel");
       const bars = [
-        { lbl: "深蹲 SQ", val: d.sq_rel, bench: 2.0, min: 1.6, max: 2.8, unit: "BW" },
-        { lbl: "硬拉 DL", val: d.dl_rel, bench: 2.3, min: 1.9, max: 2.8, unit: "BW" },
-        { lbl: "膝上高翻", val: d.pc_rel, bench: 1.3, min: 1.05, max: 2.8, unit: "BW" },
+        {
+          lbl: "深蹲 SQ",
+          val: d.sq_rel,
+          bench: sqSpec?.elite_bounds?.[0] ?? 2.05,
+          min: sqSpec?.regular_bounds?.[0] ?? 1.50,
+          max: 2.8,
+          unit: "BW",
+        },
+        {
+          lbl: "硬拉 DL",
+          val: d.dl_rel,
+          bench: dlSpec?.elite_bounds?.[0] ?? 2.30,
+          min: dlSpec?.regular_bounds?.[0] ?? 1.80,
+          max: 2.9,
+          unit: "BW",
+        },
+        {
+          lbl: "膝上高翻",
+          val: d.pc_rel,
+          bench: pcSpec?.elite_bounds?.[0] ?? 1.32,
+          min: pcSpec?.regular_bounds?.[0] ?? 1.00,
+          max: 2.2,
+          unit: "BW",
+        },
       ].filter(bar => bar.val != null);
       const rH = lh / bars.length;
       bars.forEach((b, i) => {
@@ -1175,7 +1216,9 @@ window.WorkbenchCharts = (function () {
     ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(padR.l, padR.t); ctx.lineTo(padR.l, padR.t + rh); ctx.lineTo(padR.l + rw, padR.t + rh); ctx.stroke();
     ctx.fillStyle = t.ink2; ctx.font = `600 10px ${t.mono}`; ctx.textAlign = "center";
-    const metrics = [d.usr != null ? `USR=${d.usr} (红线<0.45)` : "",
+    const usrSpec = (diagnosis.standards?.tier_benchmarks || []).find((b) => b.key === "usr");
+    const usrDanger = usrSpec?.danger ?? 0.40;
+    const metrics = [d.usr != null ? `USR=${d.usr} (红线<${usrDanger.toFixed(2)})` : "",
       d.bld_h_pct != null ? `BLD_H=${d.bld_h_pct}%` : ""].filter(Boolean);
     ctx.fillText(metrics.join(" | "), padR.l + rw / 2, h - 12);
   }
@@ -1229,12 +1272,12 @@ window.WorkbenchCharts = (function () {
         ctx.fillRect(Math.min(x0, x1), cy - barH / 2, Math.max(2, Math.abs(x1 - x0)), barH);
 
         ctx.fillStyle = col; ctx.font = `700 10.5px ${t.mono}`; ctx.textAlign = "left";
-        ctx.fillText(`${zc >= 0 ? "+" : ""}${zc.toFixed(2)}`, pad.l + pw + 6, cy);
+        ctx.fillText(`${it.z_score >= 0 ? "+" : ""}${it.z_score.toFixed(2)}`, pad.l + pw + 6, cy);
       }
 
       hits.push({
         type: "rect", x: 0, y: cy - rowH / 2, w, h: rowH,
-        html: `<b>${it.label}</b><br>实测值: <b>${it.value} ${it.unit}</b><br>个人中位 (n=${it.n}): ${it.median ?? "-"} (IQR: ${it.p25 ?? "-"}–${it.p75 ?? "-"})<br>修正 Z-Score: <b>${it.z_score ?? "-"}</b>`,
+        html: `<b>${tooltipText(it.label)}</b><br>实测值: <b>${it.value} ${tooltipText(it.unit)}</b><br>个人中位 (n=${it.n}): ${it.median ?? "-"} (IQR: ${it.p25 ?? "-"}–${it.p75 ?? "-"})<br>修正 Z-Score: <b>${it.z_score ?? "-"}</b>`,
       });
     });
   }
@@ -1328,7 +1371,7 @@ window.WorkbenchCharts = (function () {
       ctx.fillText(r.roi_score.toFixed(1), barL + fillW + 6, cy);
       hits.push({
         type: "rect", x: 0, y: cy - rowH / 2, w, h: rowH,
-        html: `<b>#${idx + 1} ${r.target}</b> (${r.leverage_type})<br>ROI 敏感度: <b>${r.roi_score}/100</b><br>${r.metric}<br>${r.why}`,
+        html: `<b>#${idx + 1} ${tooltipText(r.target)}</b> (${tooltipText(r.leverage_type)})<br>ROI 敏感度: <b>${r.roi_score}/100</b><br>${tooltipText(r.metric)}<br>${tooltipText(r.why)}`,
       });
     });
   }
@@ -1351,18 +1394,18 @@ window.WorkbenchCharts = (function () {
     const pw = w - pad.l - pad.r;
     const ph = h - pad.t - pad.b;
 
-    const mu0 = rb.mu0, s0 = rb.sigma0;
-    const cur = rb.cur, te = rb.te;
+    const mu0 = rb.mu0, s0 = Math.max(1e-4, rb.sigma0 || 0.02);
+    const cur = rb.cur, te = Math.max(1e-4, rb.te || 0.02);
     const swcLine = mu0 - rb.swc;
     const varPost = 1.0 / (1.0 / (s0 * s0) + 1.0 / (te * te));
     const muPost = rb.mu_post;
-    const sdPost = Math.sqrt(varPost);
+    const sdPost = Math.max(1e-4, Math.sqrt(varPost));
 
     const xMin = Math.min(mu0 - 3.2 * s0, cur - 2.6 * te, swcLine - 0.05);
-    const xMax = Math.max(mu0 + 3.0 * s0, cur + 2.6 * te);
+    const xMax = Math.max(xMin + 1e-4, mu0 + 3.0 * s0, cur + 2.6 * te);
     const gauss = (x, m, s) => Math.exp(-0.5 * Math.pow((x - m) / s, 2)) / (s * Math.sqrt(2 * Math.PI));
 
-    const yMax = Math.max(gauss(mu0, mu0, s0), gauss(muPost, muPost, sdPost), gauss(cur, cur, te)) * 1.15;
+    const yMax = Math.max(1e-4, gauss(mu0, mu0, s0), gauss(muPost, muPost, sdPost), gauss(cur, cur, te)) * 1.15;
     const sx = (v) => pad.l + ((v - xMin) / (xMax - xMin)) * pw;
     const sy = (v) => pad.t + ph - (v / yMax) * ph;
 

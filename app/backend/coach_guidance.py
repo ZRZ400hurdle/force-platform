@@ -1,5 +1,7 @@
 """Plain-language decisions and per-dimension coaching advice shared by the roster, dashboard and exports."""
 
+from .standards import get_tier_spec, normalize_sex
+
 
 def _kg_range_hint(base_kg, low_pct, high_pct=None):
     """Return a friendly rounded kg hint from a known 1-rep max without jargon."""
@@ -29,20 +31,23 @@ def _dedupe(lines):
 
 
 def comparisons(d, n, history):
-    """Compare like-for-like values from one earlier visit. No team or proxy values."""
-    previous = next((row for row in reversed(history or ())
-                     if row.get("test_date", "") <= n["test_date"]
-                     and row.get("cmj_protocol") == n["cmj_protocol"]
-                     and row.get("cmj_height_method") == n["cmj_height_method"]), None)
-    pairs = []
-    if previous:
-        for key, label, unit in (
-            ("cmj_h_cm", "单脚跳" if n["cmj_protocol"] == "single" else "下蹲跳", "厘米"), ("cmj_ttt_ms", "起跳用时", "毫秒"),
-            ("cmj_asym_ecc", "刹车左右差", "%"), ("tts_30_ms", "站稳用时", "毫秒"),
-            ("sq_rel", "深蹲与体重比", "倍"), ("sj_h_cm", "停稳跳", "厘米"),
-            ("dj30_ct_ms", "反弹触地", "毫秒"), ("sl_cmj_asym_pct", "单脚跳左右差", "%"),
+    """Compare like-for-like values from the latest compatible visit that shares >=1 measured metric."""
+    spec_rows = (
+        ("cmj_h_cm", "单脚跳" if n["cmj_protocol"] == "single" else "下蹲跳", "厘米"), ("cmj_ttt_ms", "起跳用时", "毫秒"),
+        ("cmj_asym_ecc", "刹车左右差", "%"), ("tts_30_ms", "站稳用时", "毫秒"),
+        ("sq_rel", "深蹲与体重比", "倍"), ("sj_h_cm", "停稳跳", "厘米"),
+        ("dj30_ct_ms", "反弹触地", "毫秒"), ("sl_cmj_asym_pct", "单脚跳左右差", "%"),
+    )
+    for row in reversed(history or ()):
+        if (
+            row.get("test_date", "") > n["test_date"]
+            or row.get("cmj_protocol") != n["cmj_protocol"]
+            or row.get("cmj_height_method") != n["cmj_height_method"]
         ):
-            old, new = previous.get(key), d.get(key)
+            continue
+        pairs = []
+        for key, label, unit in spec_rows:
+            old, new = row.get(key), d.get(key)
             if old is None or new is None:
                 continue
             if unit == "%":
@@ -50,7 +55,9 @@ def comparisons(d, n, history):
             delta = round(new - old, 2)
             change = (f"{delta:+g}" + ("个百分点" if unit == "%" else unit)) if delta else "持平"
             pairs.append(dict(label=label, before=f"{old:g}", now=f"{new:g}{unit}", change=change))
-    return {"date": previous["test_date"] if pairs else None, "pairs": pairs[:3]}
+        if pairs:
+            return {"date": row["test_date"], "pairs": pairs[:3]}
+    return {"date": None, "pairs": []}
 
 
 def next_test(d, n, missing):
@@ -59,7 +66,7 @@ def next_test(d, n, missing):
     if d.get("eur") is None and n.get("sj_qc_status") == "all_pre_dip":
         return "静蹲跳均存在明显预下沉，暂不评估弹性利用率，建议指导运动员蹲稳停顿 2 秒后直接发力重测。"
     if d.get("eur") is None and n.get("sj_qc_status") == "insufficient_quiet":
-        return "静蹲跳起跳前静止停顿不足 2 秒，暂不评估弹性利用率，建议指导运动员蹲稳停顿满 2 秒后直接发力重测。"
+        return "静蹲跳起跳前静止停顿不足 0.8 秒最低要求，暂不评估弹性利用率，建议指导运动员蹲稳停顿满 2 秒后直接发力重测。"
     if d.get("tts_30_ms") is None and n.get("tts_qc_status") == "releft_plate":
         return "单脚落地测试在站稳前再次离板，暂未取得有效站稳时间，建议指导运动员落地后稳住单脚满 1 秒重测。"
     if n.get("sl_cmj_l_h_cm") is not None and n.get("sl_cmj_r_h_cm") is None:
@@ -307,6 +314,29 @@ def action_for(key, dim, d, n, supplement, tier_mode="regular"):
         time = f"本次从下蹲到离地用时 {ttt:g} 毫秒。" if ttt is not None else ""
         if n["cmj_protocol"] == "single":
             cmj_h, ttt, height, time = None, None, "", ""
+        eur_val = d.get("eur")
+        eur_reg_hi = get_tier_spec("eur", normalize_sex(n.get("sex", "male")))["regular"][1]
+        if focus == "jump_pair" and eur_val is not None and eur_val > eur_reg_hi:
+            sq_pause_hint = _kg_range_hint(sq_kg, 70, 78)
+            sj_now_txt = f"、停稳跳 {d['sj_h_cm']:g} 厘米" if d.get("sj_h_cm") is not None else ""
+            cmj_now_txt = f"本次下蹲跳 {cmj_h:g} 厘米{sj_now_txt}。" if cmj_h is not None else ""
+            return (
+                "优先补强半蹲静止启动力量，缩小停稳跳与下蹲跳的落差。",
+                [
+                    "半蹲停稳直接起跳（4 组，每组 4 至 5 次，组休 2 分钟）：下蹲到固定角度完全静止稳住 2 秒，不往下沉借力，直接用最快速度垂直向上蹬起。",
+                    f"底部停顿深蹲或箱式坐停蹲起（4 组，每组 4 次，单次最大重量的 70% 至 78%{sq_pause_hint}，底部停稳 2 秒再爆发推起），专门强化无借力状态下的瞬间启动推力。",
+                    "所有停稳启动练习安排在训练课前半段精力充沛时完成，避免腿部疲劳后靠下沉借力代偿。",
+                ],
+                [
+                    "从侧面盯住起跳前那一下：身体必须纹丝不动直接往上顶，一旦出现先往下沉再跳的习惯就提醒重来。",
+                    "每次停稳的半蹲角度保持一致，宁可组数少、每次都用全力干脆蹬起。",
+                    "起跳高度明显掉下来或底部憋不住变形时，当即结束本组。",
+                ],
+                [
+                    cmj_now_txt + "同条件分别复测两种跳法，重点看停稳跳高度是否追上来，同时稳住下蹲跳高度。",
+                    "3 至 4 周后用同一姿势复测，关注无借力静止起跳是否更有力、两种跳法的比例是否回到均衡区间。",
+                ],
+            )
         if focus == "jump_pair":
             target = (f"本次下蹲跳 {cmj_h:g} 厘米、停稳跳 {d['sj_h_cm']:g} 厘米。"
                       "同条件分别复测两种跳法，看下蹲跳是否提高，同时保持停稳跳的高度。")
@@ -487,7 +517,7 @@ def build_dimension_advice(key, dim, d, n, tier_mode="regular", review="none"):
             "静蹲跳均存在明显预下沉，暂不评估弹性利用率，建议指导运动员蹲稳停顿 2 秒后直接发力重测。"
             if sj_st == "all_pre_dip"
             else (
-                "静蹲跳起跳前静止停顿不足 2 秒，暂不评估弹性利用率，建议指导运动员蹲稳停顿满 2 秒后直接发力重测。"
+                "静蹲跳起跳前静止停顿不足 0.8 秒最低要求，暂不评估弹性利用率，建议指导运动员蹲稳停顿满 2 秒后直接发力重测。"
                 if sj_st == "insufficient_quiet"
                 else "本次暂缺起跳速度或快速反弹记录，补记下蹲跳起跳用时或 30 厘米跳下反弹即可解锁完整分析。"
             )
@@ -522,7 +552,7 @@ def build_dimension_advice(key, dim, d, n, tier_mode="regular", review="none"):
     # 4. Balanced / on-target dimension: rich maintenance + next-tier progression advice!
     if key == "asymmetry":
         next_hint = (
-            "当前已达普通组对称要求；如需冲刺精英组，需将各阶段左右差进一步收紧（下蹲刹住与蹬地尽量控制在 8% 至 10% 以内）。"
+            "当前已达普通组对称要求；如需冲刺精英组，需将各阶段左右差进一步收紧（下蹲刹住控制在 6% 以内、向上蹬地控制在 5% 以内）。"
             if tier_mode == "regular"
             else "已达精英高水平组对称标准，持续守住左右差红线与落地稳定时间即可。"
         )
@@ -577,7 +607,7 @@ def build_dimension_advice(key, dim, d, n, tier_mode="regular", review="none"):
     if d.get("eur") is None and sj_st_bal == "all_pre_dip":
         next_hint = "静蹲跳均存在明显预下沉，暂不评估弹性利用率，建议指导运动员蹲稳停顿 2 秒后直接发力重测。"
     elif d.get("eur") is None and sj_st_bal == "insufficient_quiet":
-        next_hint = "静蹲跳起跳前静止停顿不足 2 秒，暂不评估弹性利用率，建议指导运动员蹲稳停顿满 2 秒后直接发力重测。"
+        next_hint = "静蹲跳起跳前静止停顿不足 0.8 秒最低要求，暂不评估弹性利用率，建议指导运动员蹲稳停顿满 2 秒后直接发力重测。"
     return {
         "mode": "maintain",
         "mode_tag": f"本项达标 · {tier_name}巩固与进阶",

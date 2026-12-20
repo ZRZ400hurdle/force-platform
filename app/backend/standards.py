@@ -6,7 +6,7 @@ from typing import Any
 
 from .constants import G_ACCEL
 
-VERSION = "2026.12.20-v4.1-elevated"
+VERSION = "2026.12.20-v4.1-deep-audit"
 POSITIONS = {
     "basketball_guard": (0.60, 0.69, 0.80, 30, 35),
     "basketball_center": (0.55, 0.65, 0.75, 38, 40),
@@ -503,7 +503,11 @@ OVERVIEW_ISO_SPECS: dict[str, dict[str, Any]] = {
 
 def normalize_sex(sex: Any = "male") -> str:
     raw = str(sex or "male").strip().lower()
-    return "female" if raw in ("female", "f", "女", "女子", "女生") else "male"
+    if not raw:
+        return "male"
+    if raw.startswith("女") or raw in ("female", "f", "w", "woman", "women", "girl", "girls"):
+        return "female"
+    return "male"
 
 
 def get_tier_spec(key: str, sex: Any = "male") -> dict[str, Any]:
@@ -607,17 +611,26 @@ def mrsi(n):
     t = n.get("cmj_ttt_s")
     method = n.get("cmj_height_method", "unspecified")
     if t:
+        h_m_active = n.get("cmj_h_m")
         if method == "impulse":
-            h_m = (n["cmj_h_imp_cm"] / 100.0) if n.get("cmj_h_imp_cm") is not None else n.get("cmj_h_m")
+            imp_cm = n.get("cmj_h_imp_cm")
+            if imp_cm is not None and (h_m_active is None or abs(h_m_active * 100.0 - imp_cm) <= 0.15):
+                h_m = imp_cm / 100.0
+            else:
+                h_m = h_m_active
             if h_m is not None:
                 return round(h_m / t, 10)
         elif method == "ft":
-            h_m = (n["cmj_h_ft_cm"] / 100.0) if n.get("cmj_h_ft_cm") is not None else n.get("cmj_h_m")
+            ft_cm = n.get("cmj_h_ft_cm")
+            if ft_cm is not None and (h_m_active is None or abs(h_m_active * 100.0 - ft_cm) <= 0.15):
+                h_m = ft_cm / 100.0
+            else:
+                h_m = h_m_active
             if h_m is not None:
                 return round(h_m / t, 10)
         else:
-            if n.get("cmj_h_m") is not None:
-                return round(n["cmj_h_m"] / t, 10)
+            if h_m_active is not None:
+                return round(h_m_active / t, 10)
             if n.get("cmj_h_ft_cm") is not None:
                 return round(n["cmj_h_ft_cm"] / 100.0 / t, 10)
     if n.get("reported_rsi_mod") is not None:
@@ -628,7 +641,7 @@ def mrsi(n):
 def validate(norm):
     errors = []
     for k in ("baseline_rsi_mod", "reported_rsi_mod", "cmj_h_m", "cmj_h_ft_cm", "cmj_ttt_s",
-              "cmj_epf_bw", "cmj_peak_power_w_kg", "dj45_ct_s", "sj_h_m", "imtp_pf_n",
+              "cmj_epf_bw", "cmj_peak_power_w_kg", "dj30_ct_s", "dj45_ct_s", "sj_h_m", "imtp_pf_n",
               "straight10_rsi_ft", "straight10_stiffness_n_m", "dj45_rsi_jh", "dj45_rsi_ft", "dj30_rsi_ft",
               "sq_1rm", "dl_1rm", "pc_1rm", "floor_clean_kg", "cmj_h_imp_cm", "sl_cmj_l_h_cm", "sl_cmj_r_h_cm",
               "sldj_l_h_m", "sldj_r_h_m", "sldj_l_ct_s", "sldj_r_ct_s", "sldj_l_ft_s", "sldj_r_ft_s",
@@ -641,7 +654,8 @@ def validate(norm):
     for keys, limit, unit in (
         (("cmj_h_m", "sj_h_m", "sldj_l_h_m", "sldj_r_h_m", "dj30_h_m", "dj45_h_m"), 2.5, "米"),
         (("cmj_h_ft_cm", "cmj_h_imp_cm", "sl_cmj_l_h_cm", "sl_cmj_r_h_cm", "cmja_h_cm", "sj_ref_h_cm"), 250, "厘米"),
-        (("cmj_ttt_s", "sldj_l_ct_s", "sldj_r_ct_s", "dj45_ct_s", "dj20_ct_s", "dj60_ct_s"), 5, "秒"),
+        (("cmj_ttt_s", "sldj_l_ct_s", "sldj_r_ct_s", "dj30_ct_s", "dj45_ct_s", "dj20_ct_s", "dj60_ct_s"), 5, "秒"),
+        (("tts_30_s",), 15, "秒"),
         (("sq_1rm", "dl_1rm", "pc_1rm", "floor_clean_kg"), 1000, "公斤"),
     ):
         for key in keys:
@@ -653,7 +667,7 @@ def validate(norm):
               "tts_asym", "sl_asym_override"):
         if norm.get(k) is not None and abs(norm[k]) > 100:
             errors.append({"code": "GATE_ASYM", "field": k, "message": "侧差请按百分数输入，幅值不超过 100。"})
-    for key in ("cmj_ttt_s", "dj45_ct_s", "sldj_l_ct_s", "sldj_r_ct_s", "tts_30_s"):
+    for key in ("cmj_ttt_s", "dj30_ct_s", "dj45_ct_s", "sldj_l_ct_s", "sldj_r_ct_s", "tts_30_s"):
         value = norm.get(key)
         if value is not None and 0 < value < .01:
             errors.append({"code": "GATE_TIME_UNIT", "field": key,
@@ -684,7 +698,17 @@ def apply_readiness(f, result, safety, bayes, quality):
     if m["baseline"] is None:
         red |= bayes["triggered"]
     else:
-        result.update(volume_coeff=.85 if m["flag"] == "YELLOW" else 1., intensity_coeff=1.)
+        dj_b = bayes.get("dj30_bayes") or {}
+        dj_indep_trig = bool(dj_b.get("available")) and (
+            (dj_b.get("prob_pct") or 0.0) > 85.0 or (dj_b.get("z_drop") or 0.0) > 1.50
+        )
+        if dj_indep_trig:
+            red = True
+            result.update(volume_coeff=min(0.85 if m["flag"] == "YELLOW" else 1.0, bayes.get("volume_coeff", 0.70)),
+                          intensity_coeff=min(1.0, bayes.get("intensity_coeff", 0.90)))
+            alerts.append("30cm 跌落跳反应较个人近期明显下降")
+        else:
+            result.update(volume_coeff=.85 if m["flag"] == "YELLOW" else 1., intensity_coeff=1.)
         result.update(light="AMBER" if safety["warning"] else "GREEN")
         result["coach_redlines"] = ["按个人基线跟踪", "保持测试协议一致", "结合主观状态复核"]
     if not quality["passed"]:

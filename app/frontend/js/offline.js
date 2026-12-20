@@ -13,6 +13,7 @@
       getMeta: () => reply({}),
       getSquad: () => reply(data.squad),
       getAthleteAnalysis: id => byId.has(id) ? reply(byId.get(id)) : Promise.resolve({ ok: false }),
+      getAthleteProgress: id => (byId.has(id) && byId.get(id).progress_report) ? reply(byId.get(id).progress_report) : Promise.resolve({ ok: false }),
       getOverrideAudit: () => reply({ items: [] }),
     };
     document.title = "离线副本 · 跃力维度 · 力台数据工作台";

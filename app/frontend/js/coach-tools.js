@@ -29,6 +29,17 @@
   const readStorage = key => {
     try { return JSON.parse(localStorage.getItem(key)) || {}; } catch { return {}; }
   };
+  const sanitizeSettings = raw => {
+    const clean = {};
+    if (!raw || typeof raw !== "object") return clean;
+    for (const [k, v] of Object.entries(raw)) {
+      const n = Number(v);
+      if (v !== "" && v != null && typeof v !== "boolean" && finite(n) && n >= 0 && n <= 10000) {
+        clean[k] = n;
+      }
+    }
+    return clean;
+  };
   const today = () => {
     const now = new Date();
     return new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
@@ -43,9 +54,11 @@
   }
 
   function cutoffs(row, config = {}) {
-    const standard = row.lane === "推进" ? [10, 6] : row.label.includes("峰值") && row.label.includes("落地") ? [15, 10] : [10, 8];
-    const regular = config.asymRegular ?? standard[0];
-    const elite = Math.min(config.asymElite ?? standard[1], regular);
+    const standard = row.lane === "推进" ? [9, 5] : row.label.includes("峰值") && row.label.includes("落地") ? [14, 9] : [9, 6];
+    const regCfg = finite(config.asymRegular) ? config.asymRegular : standard[0];
+    const eliCfg = finite(config.asymElite) ? config.asymElite : standard[1];
+    const regular = Math.max(0, regCfg);
+    const elite = Math.max(0, Math.min(eliCfg, regular));
     return { regular, elite };
   }
 
@@ -188,7 +201,7 @@
     const historical = record.rtp_history || [];
     if (!Object.keys(risk?.rtp || {}).length && !historical.length) return "";
     const profile = profiles[record.athlete.id] || {};
-    const target = settings.rtpTarget || 95;
+    const target = finite(settings.rtpTarget) && settings.rtpTarget > 0 ? settings.rtpTarget : 95;
     const rows = recoveryRows(risk, historical, profile, target);
     const bar = (label, pct, goal) => finite(pct) ? `<div class="insight-rtp-bar">
       <span>${label} · <b>${pct}%</b></span><progress max="100" value="${cap(pct)}"></progress>
@@ -290,7 +303,7 @@
       ${rest.length ? `<details class="insight-more"><summary>展开其余 ${rest.length} 项实测解读</summary>${evidenceList(rest, rows)}</details>` : ""}
       <details class="insight-more"><summary>指标定义与判断依据</summary>
         <p>动作与指标名称参考 VALD ForceDecks。分组、观察线和减量幅度来自工作台或队内设置。单次数据用于调整训练，连续同协议记录才用于判断个人变化。侧差大不等于高值侧受伤。</p>
-        <p>站稳用时超过 1200 毫秒、制动左右差超过 10% 即提示观察。训练保护线和分组目标统一按 VALD / 冠能性别标准执行。</p>
+        <p>站稳用时超过 1150 毫秒、制动左右差超过 9% 即提示观察。训练保护线和分组目标统一按 VALD / 冠能性别标准执行。</p>
         <div class="insight-links">${Object.values(guidance.sources).map(([title, url]) => link(url, title)).join("")}</div>
       </details></section>`;
   }
@@ -520,7 +533,7 @@
   }
 
   function bind(state, deps) {
-    settings = deps.offline ? {} : readStorage(settingsKey);
+    settings = deps.offline ? {} : sanitizeSettings(readStorage(settingsKey));
     profiles = Object.assign(Object.create(null), deps.offline ? {} : readStorage(profilesKey));
     showToast = deps.showToast;
     offline = Boolean(deps.offline);

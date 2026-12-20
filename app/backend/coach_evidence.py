@@ -91,6 +91,7 @@ def _valid(value):
 
 def collect_measures(diag, rtp, landing):
     d, n = diag["derived"], diag["normalized_input"]
+    sex = n.get("sex", "male")
     protocol = n.get("cmj_protocol", "akimbo")
     partner = n.get("vendor") == "dual_plate_partner"
     invalid_sj = n.get("sj_qc_status") not in (None, "", "valid") or (n.get("sj_pre_dip_pct") or 0) > 5
@@ -121,11 +122,9 @@ def collect_measures(diag, rtp, landing):
             continue
         label = LABELS.get(key, spec["plain_label"])
         signed = d.get(SIGNED.get(key))
-        if key == "cmj_asym_ecc_abs" and partner:
-            label = "制动峰值左右差"
-        if key == "ila_h_pct":
+        if key == "ila_h_pct" and n.get("sldj_l_h_m") is not None and n.get("sldj_r_h_m") is not None:
             signed = n["sldj_l_h_m"] - n["sldj_r_h_m"]
-        if key == "sl_ct_diff_ms":
+        if key == "sl_ct_diff_ms" and d.get("sl_l_ct_ms") is not None and d.get("sl_r_ct_ms") is not None:
             signed = d["sl_l_ct_ms"] - d["sl_r_ct_ms"]
         bounds = [spec["polarity"], spec["regular_bounds"], spec["elite_bounds"]]
         if protocol != "akimbo":
@@ -146,10 +145,10 @@ def collect_measures(diag, rtp, landing):
             if key == "land_pf_bw" and _valid(value):
                 bounds = ["watch", 4.5]
             if key in ("tts_l_ms", "tts_r_ms") and not _valid(d.get("tts_30_ms")):
-                tts_reg, _ = get_tier_pair("tts_30_ms")
+                tts_reg, _ = get_tier_pair("tts_30_ms", sex)
                 bounds = ["watch", tts_reg]
             if key == "dj45_ct_ms":
-                ct_reg, _ = get_tier_pair("dj30_ct_ms")
+                ct_reg, _ = get_tier_pair("dj30_ct_ms", sex)
                 bounds = ["watch", ct_reg]
             if key == "straight10_rsi_ft":
                 bounds = ["floor", 2.1]
@@ -158,12 +157,12 @@ def collect_measures(diag, rtp, landing):
             add(key, track, label, value, unit, bounds=bounds)
 
     if protocol != "single":
-        con_reg, con_eli = get_tier_pair("cmj_asym_con_abs")
+        con_reg, con_eli = get_tier_pair("cmj_asym_con_abs", sex)
         difference("cmj_asym_power", "push", "蹬伸峰值功率左右差", d.get("cmj_asym_power"), con_reg, con_eli)
     if landing:
-        land_reg, land_eli = get_tier_pair("tts_asym_abs")
+        land_reg, land_eli = get_tier_pair("tts_asym_abs", sex)
         difference("wave_landing", "landing", "落地后 200 毫秒内两板峰值差", landing["pct"], land_reg, land_eli)
-    iso_reg, iso_eli = get_tier_pair("sl_cmj_asym_pct")
+    iso_reg, iso_eli = get_tier_pair("sl_cmj_asym_pct", sex)
     for key, entry in rtp.items():
         if key == "sl_cmj":
             continue

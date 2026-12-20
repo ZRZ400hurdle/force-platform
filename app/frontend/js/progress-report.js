@@ -820,12 +820,12 @@
       : allSeries.filter((s) => s.category === uiState.category);
     const filteredMulti = filtered.filter((s) => s.point_count >= 2);
 
-    // Keep selected metric valid
+    // Keep selected metric valid within the active category filter
     if (!filteredMulti.some((s) => s.key === uiState.selectedKey)) {
-      const def = filteredMulti.find((s) => s.key === report.default_metric_key) || filteredMulti[0] || multiSeries[0];
+      const def = filteredMulti.find((s) => s.key === report.default_metric_key) || filteredMulti[0] || (uiState.category === "all" ? multiSeries[0] : null);
       uiState.selectedKey = def ? def.key : null;
     }
-    const active = allSeries.find((s) => s.key === uiState.selectedKey) || multiSeries[0];
+    const active = filteredMulti.find((s) => s.key === uiState.selectedKey) || (uiState.category === "all" ? multiSeries[0] : null);
     const activeCmp = active ? getCmp(active, mode) : null;
     const activeMeta = activeCmp ? (STATUS_META[activeCmp.status] || STATUS_META.stable) : STATUS_META.stable;
 

@@ -18,13 +18,36 @@ METRICS = {"heightCm":("跳高","cm"),"flightMs":("腾空时间","ms"),"peakBW":
 
 
 def report(trials, sex="male"):
+    if not trials:
+        raise ValueError("至少需要一条有效测试记录。")
     sex = normalize_sex(sex)
+    seen_slots = set()
+    for t in trials:
+        if t.slot in seen_slots:
+            raise ValueError("每个测试槽只能关联一条记录。")
+        seen_slots.add(t.slot)
     data = {t.slot:t.metrics for t in trials}
     cmj, sj, pull, land = (data.get(k,{}) for k in ("DL-CMJ","SJ","IMTP","LANDING"))
-    singles = {side:data["SL-CMJ-"+side]["heightCm"] for side in ("L","R") if "SL-CMJ-"+side in data}
-    ratios = {side:h/cmj["heightCm"] for side,h in singles.items()} if cmj else {}
-    eur = cmj["heightCm"]/sj["heightCm"] if cmj and sj and not sj["preDip"] else None
-    dsi = cmj["peakBW"]/pull["peakBW"] if cmj and pull else None
+    singles = {
+        side: data["SL-CMJ-" + side]["heightCm"]
+        for side in ("L", "R")
+        if "SL-CMJ-" + side in data and (data["SL-CMJ-" + side].get("heightCm") or 0) > 0
+    }
+    cmj_h = cmj.get("heightCm")
+    sj_h = sj.get("heightCm")
+    pull_pk = pull.get("peakBW")
+    cmj_pk = cmj.get("peakBW")
+    ratios = {side: h / cmj_h for side, h in singles.items()} if (cmj_h is not None and cmj_h > 0) else {}
+    eur = (
+        cmj_h / sj_h
+        if (cmj_h is not None and cmj_h > 0 and sj_h is not None and sj_h > 0 and not sj.get("preDip"))
+        else None
+    )
+    dsi = (
+        cmj_pk / pull_pk
+        if (cmj_pk is not None and cmj_pk > 0 and pull_pk is not None and pull_pk > 0)
+        else None
+    )
     findings, risks, rows, alerts, notes = [], [], [], [], []
     grades = [None]*4
 
@@ -129,12 +152,12 @@ def report(trials, sex="male"):
             if low_k:
                 chain.append("下肢刚度偏低")
         else:
-            chain = [f"反弹指数 {m['rsi']:.2f}",f"触地 {gct:.0f} 毫秒"]
+            chain = [f"反弹指数 {m['rsi']:.2f}"] + ([f"触地 {gct:.0f} 毫秒"] if gct is not None else [])
         if weak and ((gct is not None and gct > ct_reg) or low_k):
             grade(2,0)
             finding(74,"B_STIFF","回弹偏慢，优先复核踝刚性" if is_cmj else "触地卸力、回弹慢，踝刚性可能不足",
                     chain,"适当上调踝刚性和短触地快速反弹练习的比例，先保证落地可控。")
-        elif weak and gct is not None and gct<220 and m["heightCm"]<12:
+        elif weak and gct is not None and gct<220 and (m.get("heightCm") is not None and m["heightCm"]<12):
             grade(2,1)
             grade(0,0)
             finding(74,"B_PUSH","触地够快，但蹬伸推力不够",chain+[f"跳高 {m['heightCm']:.1f} 厘米"],
@@ -160,7 +183,7 @@ def report(trials, sex="male"):
                         chain + [f"后程衰减 {decay:.0f}%"],
                         "将连续弹跳拆成每组 4–6 次的短簇组练习，触地变慢前即停组休息，提升连续回弹耐力。")
             else:
-                grade(2, 1 if weak or gct > ct_reg else 2)
+                grade(2, 1 if weak or (gct is not None and gct > ct_reg) else 2)
                 finding(38,"REBOUND","反弹偏弱，需对照跳高和触地节奏" if weak else "反弹表现尚可，继续保持落地控制",
                         chain,"先稳定每次落地和反弹的节奏，再比较相同条件的测试。")
 
@@ -242,6 +265,8 @@ def report(trials, sex="male"):
 
 
 def diagnose(body):
+    if not isinstance(body, dict):
+        raise ValueError("需提供 JSON 对象格式的测试数据。")
     records = body.get("records",[body])
     if not isinstance(records,list) or not 1<=len(records)<=len(SLOTS):
         raise ValueError("需提供一条或多条不同槽位的曲线。")
@@ -276,5 +301,6 @@ def diagnose(body):
             else:
                 rebuilt.append(t)
         trials = rebuilt
-    sex = normalize_sex(body.get("sex") or body.get("gender") or "male")
+    rec0 = records[0] if records and isinstance(records[0], dict) else {}
+    sex = normalize_sex(body.get("sex") or body.get("gender") or rec0.get("sex") or rec0.get("gender") or "male")
     return report([t.measure() for t in trials], sex=sex)

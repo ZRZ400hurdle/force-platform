@@ -377,8 +377,7 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
     )
     if not isinstance(raw_pos or "general", str):
         raise ValueError("专项位置应为文本。")
-    raw_sex = str(raw.get("sex") or raw.get("gender") or "male").strip().lower()
-    sex = "female" if raw_sex in ("female", "f", "女", "女子", "女生") else "male"
+    sex = standards.normalize_sex(raw.get("sex") or raw.get("gender"))
     normalized = {
         "vendor": vendor,
         "sex": sex,
@@ -704,7 +703,7 @@ def derive_metrics(norm, tier_info, alignment_log):
     hk_ratio = (norm["dl_1rm"] / norm["sq_1rm"]) if (norm["dl_1rm"] and norm["sq_1rm"]) else None
 
     # --- Derived Group 3: Early Ignition EFR_100, eta_250, RFD, SSI ---
-    efr_100 = (norm["imtp_f100_n"] / imtp_pf_n) if (norm["imtp_f100_n"] and imtp_pf_n) else None
+    efr_100 = (norm["imtp_f100_n"] / imtp_pf_n) if (norm["imtp_f100_n"] and imtp_pf_n and not imtp_is_proxy) else None
     eta_250 = min(100.0, norm["imtp_250_pct"]) if norm["imtp_250_pct"] is not None else None
     rfd_peak = norm["imtp_rfd"]
     sj_h_cm = (norm["sj_h_m"] * 100.0) if norm["sj_h_m"] is not None else None
@@ -752,12 +751,16 @@ def derive_metrics(norm, tier_info, alignment_log):
         weak = dom * (1.0 - target_asym / 100.0)
         if sl_l_rsi >= sl_r_rsi:
             sl_r_rsi = weak
-            if norm["sldj_r_ct_s"]:
+            if norm.get("sldj_l_ct_s") and norm.get("sldj_r_ct_s"):
                 norm["sldj_r_ct_s"] = max(norm["sldj_l_ct_s"], norm["sldj_l_ct_s"] * (1.0 + target_asym / 85.0))
                 norm["sldj_r_ft_s"] = sl_r_rsi * norm["sldj_r_ct_s"]
                 norm["sldj_r_h_m"] = _height_m_from_ft(norm["sldj_r_ft_s"])
         else:
             sl_l_rsi = weak
+            if norm.get("sldj_l_ct_s") and norm.get("sldj_r_ct_s"):
+                norm["sldj_l_ct_s"] = max(norm["sldj_r_ct_s"], norm["sldj_r_ct_s"] * (1.0 + target_asym / 85.0))
+                norm["sldj_l_ft_s"] = sl_l_rsi * norm["sldj_l_ct_s"]
+                norm["sldj_l_h_m"] = _height_m_from_ft(norm["sldj_l_ft_s"])
 
     sl_h_l = norm["sldj_l_h_m"]
     sl_h_r = norm["sldj_r_h_m"]
@@ -781,7 +784,11 @@ def derive_metrics(norm, tier_info, alignment_log):
     ila_h_pct = (abs(sl_h_l - sl_h_r) / max(sl_h_l, sl_h_r)) * 100.0 if (sl_h_l and sl_h_r) else None
     sl_ct_mean_s = ((sl_ct_l + sl_ct_r) / 2.0) if (sl_ct_l and sl_ct_r) else None
     sl_ct_diff_ms = (abs(sl_ct_l - sl_ct_r) * 1000.0) if (sl_ct_l and sl_ct_r) else None
-    weak_side = "待测" if not (sl_l_rsi and sl_r_rsi) else "右侧(R)" if (sl_l_rsi or 0) >= (sl_r_rsi or 0) else "左侧(L)"
+    weak_side = (
+        "待测"
+        if not (sl_l_rsi and sl_r_rsi)
+        else ("双侧均衡" if math.isclose(sl_l_rsi, sl_r_rsi, rel_tol=1e-6, abs_tol=1e-6) else ("右侧(R)" if sl_l_rsi > sl_r_rsi else "左侧(L)"))
+    )
 
     # --- Derived Group 8: Landing Control TTS ---
     tts_30_s = norm["tts_30_s"]
@@ -913,7 +920,7 @@ def run_full_diagnosis(
     sensitivity = _compute_mass_exchange_and_roi(derived, norm)
 
     # --- Lab Pro: Force Plate × VBT ODE Fatigue-Recovery Tapering Dynamics ---
-    ode_model = _fit_banister_ode_tapering(derived, matched)
+    ode_model = _fit_banister_ode_tapering(derived, matched, cur_date=norm.get("test_date"))
 
     # --- Readiness Traffic Light & Head Coach 3 Crisp Redlines (<=20 chars each) ---
     readiness = _compute_readiness_summary(derived, gate_a, gate_b, subtype_scan, archetype, tier_info)
@@ -1038,19 +1045,20 @@ def _compute_hop10_metrics(
     rfi_10 = (1.0 - rsi_8_10 / max(1e-6, rsi_2_4)) * 100.0
     sdi_10 = ((k_2_4 - k_8_10) / max(1e-6, k_2_4)) * 100.0
     scr = (rsi_10_5 / (2.2 * eur)) if (rsi_10_5 and eur and eur > 0) else None
-    ct_gt250 = sum(1 for h in valid if h["ct_ms"] > 250.0)
+    ct_gt250 = sum(1 for src in hops if src["ct_s"] >= .250)
 
-    # Linear regression slopes over hops 2..10
-    xs = np.array([h["hop"] for h in valid], dtype=np.float64)
-    ys_rsi = np.array([h["rsi"] for h in valid], dtype=np.float64)
-    ys_ct = np.array([h["ct_ms"] for h in valid], dtype=np.float64)
+    # Linear regression slopes over hops 2..10 (excluding hop 1 initiation ramp when >= 4 hops)
+    reg_hops = [h for h in valid if h["hop"] >= 2] if len(valid) >= 4 else valid
+    xs = np.array([h["hop"] for h in reg_hops], dtype=np.float64)
+    ys_rsi = np.array([h["rsi"] for h in reg_hops], dtype=np.float64)
+    ys_ct = np.array([h["ct_ms"] for h in reg_hops], dtype=np.float64)
     slope_rsi, intercept_rsi = np.polyfit(xs, ys_rsi, 1)
     slope_ct, _ = np.polyfit(xs, ys_ct, 1)
 
-    # Inflection hop k: first hop >= 4 where stiffness drops > 15% from early baseline or CT > 250ms
+    # Inflection hop k: first hop >= 4 where stiffness drops > 15% from early baseline or CT >= 250ms
     inflection_k = None
-    for h in valid:
-        if h["hop"] >= 4 and (h["k_vert_nm"] < k_2_4 * 0.85 or h["ct_ms"] > 250.0):
+    for h, src in zip(valid, hops):
+        if h["hop"] >= 4 and (h["k_vert_nm"] < k_2_4 * 0.85 or src["ct_s"] >= .250):
             inflection_k = h["hop"]
             break
 
@@ -1109,9 +1117,17 @@ def _compute_modified_z_scores(derived: dict[str, Any], history: list[dict]) -> 
         mad = float(np.median(np.abs(np.array(xs) - med))) if med is not None else None
         higher = d_key not in ("tts_30_ms", "sdi_10_pct", "ila_rsi_pct")
         z = None
-        if val is not None and mad and not (d_key == "imtp_rel" and derived["imtp_is_proxy"]):
-            z = .6745 * (val - med) / mad * (1 if higher else -1)
-            if d_key != "eur":
+        if val is not None and len(xs) >= 3 and not (d_key == "imtp_rel" and derived["imtp_is_proxy"]):
+            if d_key == "eur":
+                # EUR is a balanced window (ideal center ~1.175); score closeness to balance rather than raw increase!
+                eur_center = 1.175
+                dists = np.abs(np.asarray(xs, dtype=np.float64) - eur_center)
+                med_d = float(np.median(dists))
+                mad_d = float(np.median(np.abs(dists - med_d)))
+                if mad_d > 1e-6:
+                    z = 0.6745 * (med_d - abs(float(val) - eur_center)) / mad_d
+            elif mad:
+                z = .6745 * (val - med) / mad * (1 if higher else -1)
                 axis_buckets[axis_id].append(z)
         items.append(dict(key=d_key, label=label, unit=unit, axis=axis_id, value=val,
                           z_score=_r(z, 2), median=_r(med, 3), p25=_r(q1, 3), p75=_r(q3, 3),
@@ -1179,16 +1195,17 @@ def _compute_mahalanobis_and_safety_gate(
     d_m = math.sqrt(max(0.0, d_m2))
     p_value = float(stats.chi2.sf(d_m2, df=4))
 
+    tts_ms_exact = (derived["tts_30_s"] * 1000.0) if derived.get("tts_30_s") is not None else derived.get("tts_30_ms")
     reasons: list[str] = []
-    if derived["tts_30_ms"] is not None and derived["tts_30_ms"] > 1300.0:
-        reasons.append(f"30cm 落地稳定时间 {derived['tts_30_ms']:.0f}ms > 1300ms 红线")
+    if tts_ms_exact is not None and tts_ms_exact > 1300.0:
+        reasons.append(f"30cm 落地稳定时间 {tts_ms_exact:.0f}ms > 1300ms 红线")
     elif (
-        derived["tts_30_ms"] is not None
+        tts_ms_exact is not None
         and derived["land_pf_bw"] is not None
-        and derived["tts_30_ms"] > 1100.0
+        and tts_ms_exact > 1150.0
         and derived["land_pf_bw"] > 4.50
     ):
-        reasons.append(f"TTS {derived['tts_30_ms']:.0f}ms (>1100ms) 且落地冲击 {derived['land_pf_bw']:.2f}BW (>4.5BW)")
+        reasons.append(f"TTS {tts_ms_exact:.0f}ms (>1150ms) 且落地冲击 {derived['land_pf_bw']:.2f}BW (>4.5BW)")
     if derived["tts_asym"] is not None and abs(derived["tts_asym"]) > 20.0:
         reasons.append(f"落地冲击不对称 {abs(derived['tts_asym']):.1f}% > 20% 红线")
     if derived["ila_rsi_pct"] is not None and derived["ila_rsi_pct"] > 15.0:
@@ -1552,6 +1569,7 @@ def _classify_12_archetype(
         code = "A12"  # 峰值尚可-连续刚度速衰型
     elif (
         (imtp is not None and imtp >= imtp_eli)
+        and any(x is not None for x in (dsi, eur, dj30_rsi, bcr, eta250))
         and (eta250 is None or eta250 >= rfdi_eli)
         and (rfd_bw is None or rfd_bw >= rfd_eli)
         and (dsi is None or dsi_lo <= dsi <= dsi_hi)
@@ -1600,7 +1618,17 @@ def _compute_l2_5d24_code(d: dict[str, Any], sex: str = "male") -> dict[str, str
     sq = d.get("sq_rel")
     dsi = d.get("dsi")
     eur = d.get("eur")
-    ila = d.get("ila_rsi_pct") or abs(d.get("cmj_asym_ecc") or 0.0)
+    asym_candidates = [
+        abs(float(v))
+        for v in (
+            d.get("ila_rsi_pct"),
+            d.get("cmj_asym_ecc"),
+            d.get("cmj_asym_con"),
+            (100.0 - float(d["sl_cmj_lsi_pct"])) if d.get("sl_cmj_lsi_pct") is not None else None,
+        )
+        if v is not None
+    ]
+    ila = max(asym_candidates) if asym_candidates else 0.0
     tts = d.get("tts_30_ms")
 
     dim_str = "S+" if (sq is not None and sq >= round(0.75 * sq_eli + 0.25 * sq_reg, 2)) else "S-"
@@ -1815,6 +1843,7 @@ def _compute_mass_exchange_and_roi(d: dict[str, Any], norm: dict[str, Any]) -> d
 def _fit_banister_ode_tapering(
     d: dict[str, Any],
     history_sessions: list[dict[str, Any]],
+    cur_date: str | None = None,
 ) -> dict[str, Any]:
     """
     Lab Pro Mathematical Moat #2:
@@ -1823,26 +1852,59 @@ def _fit_banister_ode_tapering(
       h[t+1] = h[t]*exp(-1/tau2) + w[t]
       p[t]   = p0 + k1*g[t] - k2*h[t]
     Fits individual recovery time constants (tau1, tau2) via scipy.optimize.least_squares
-    over recent weekly sessions and forecasts the next 14 days of Taper readiness!
+    over recent sessions and forecasts the next 14 days of Taper readiness!
     """
-    rsimod_cur = d.get("rsi_mod") or 0.54
-    hist_pts = [
-        (i * 7, s.get("rsi_mod"), s.get("vbt_velocity_loss_pct") or 12.0, s.get("session_rpe") or 7.0)
-        for i, s in enumerate(history_sessions[-5:])
-        if s.get("rsi_mod") is not None
+    raw_cur = d.get("rsi_mod")
+    has_valid_cur = raw_cur is not None and math.isfinite(float(raw_cur)) and float(raw_cur) > 0.02
+    rsimod_cur = float(raw_cur) if has_valid_cur else 0.54
+    cur_vbt = float(d["vbt_velocity_loss_pct"]) if d.get("vbt_velocity_loss_pct") is not None else 13.0
+    cur_rpe = float(d["session_rpe"]) if d.get("session_rpe") is not None else 7.2
+
+    valid_hist = [
+        s for s in history_sessions[-5:]
+        if s.get("rsi_mod") is not None and math.isfinite(float(s["rsi_mod"])) and float(s["rsi_mod"]) > 0.02
     ]
-    n_obs = len(hist_pts)
-    if n_obs < 3:
+    n_obs = len(valid_hist)
+    if n_obs < 3 or not has_valid_cur:
         # Build a clean 4-week baseline sequence anchored on current test so ODE always runs with transparent anchor
         hist_pts = [
             (0, round(rsimod_cur * 0.99, 3), 11.0, 6.8),
             (7, round(rsimod_cur * 0.97, 3), 15.5, 8.2),
             (14, round(rsimod_cur * 0.95, 3), 18.0, 8.8),
-            (21, round(rsimod_cur, 3), d.get("vbt_velocity_loss_pct") or 13.0, 7.2),
+            (21, round(rsimod_cur, 3), cur_vbt, cur_rpe),
         ]
     else:
-        last_day = hist_pts[-1][0]
-        hist_pts.append((last_day + 7, rsimod_cur, 13.0, 7.2))
+        parsed_dates: list[date | None] = []
+        for s in valid_hist:
+            try:
+                parsed_dates.append(parse_flexible_date(s["test_date"]) if s.get("test_date") else None)
+            except ValueError:
+                parsed_dates.append(None)
+        try:
+            cur_dt_obj = parse_flexible_date(cur_date) if cur_date else None
+        except ValueError:
+            cur_dt_obj = None
+
+        use_real_dates = cur_dt_obj is not None and all(dt_o is not None for dt_o in parsed_dates)
+        hist_pts = []
+        day_cursor = 0
+        for i, s in enumerate(valid_hist):
+            if i > 0:
+                if use_real_dates:
+                    raw_gap = (parsed_dates[i] - parsed_dates[i - 1]).days  # type: ignore[operator]
+                    day_cursor += min(35, max(1, raw_gap)) if raw_gap > 0 else 7
+                else:
+                    day_cursor += 7
+            vl_s = float(s["vbt_velocity_loss_pct"]) if s.get("vbt_velocity_loss_pct") is not None else 12.0
+            rpe_s = float(s["session_rpe"]) if s.get("session_rpe") is not None else 7.0
+            hist_pts.append((day_cursor, float(s["rsi_mod"]), vl_s, rpe_s))
+
+        if use_real_dates:
+            final_gap = (cur_dt_obj - parsed_dates[-1]).days  # type: ignore[operator]
+            day_cursor += min(35, max(1, final_gap)) if final_gap > 0 else 7
+        else:
+            day_cursor += 7
+        hist_pts.append((day_cursor, rsimod_cur, cur_vbt, cur_rpe))
 
     days_total = hist_pts[-1][0] + 15  # historical span + 14-day taper forecast
     obs_days = np.array([p[0] for p in hist_pts], dtype=int)
@@ -2020,8 +2082,12 @@ def _build_formula_traces(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
         traces["eur"] = f"H_CMJ({d['cmj_h_cm']}cm) / H_SJ({d['sj_h_cm']}cm) = {d['eur']:.3f}"
     if d["rsi_mod"] is not None:
         method = norm["cmj_height_method"]
-        traces["rsi_mod"] = f"跳高(m) / 起跳耗时(s) · {method} = {d['rsi_mod']:.4f} m/s"
-        if norm["reported_rsi_mod"] is not None and not (norm["cmj_h_ft_cm"] and norm["cmj_ttt_s"]):
+        has_calc_pair = bool(norm.get("cmj_ttt_s")) and any(
+            norm.get(k) is not None for k in ("cmj_h_m", "cmj_h_imp_cm", "cmj_h_ft_cm")
+        )
+        if has_calc_pair:
+            traces["rsi_mod"] = f"跳高(m) / 起跳耗时(s) · {method} = {d['rsi_mod']:.4f} m/s"
+        else:
             traces["rsi_mod"] = f"设备提供 mRSI = {d['rsi_mod']:.4f} m/s"
     if d["dj30_rsi_ft"] is not None:
         traces["dj30_rsi_ft"] = f"FT({d['dj30_ft_ms']}ms) / CT({d['dj30_ct_ms']}ms) = {d['dj30_rsi_ft']:.2f} (RSI_JH={d['dj30_rsi_jh']})"

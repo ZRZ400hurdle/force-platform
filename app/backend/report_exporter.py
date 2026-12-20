@@ -90,6 +90,19 @@ def standard_lines(diagnosis):
         yield "本次只有汇总成绩，没有原始双板曲线，不作波形或 MBDI 判读。"
 
 
+def _fmt_metric_tex(val: Any, suffix: str = "") -> str:
+    if val is None or val == "-":
+        return "未测"
+    return f"{val}{suffix}"
+
+
+def _fmt_metric_html(val: Any, suffix: str = "") -> str:
+    if val is None:
+        return "未测"
+    v = round(val, 4) if isinstance(val, float) else val
+    return f"{html.escape(str(v))}{suffix}"
+
+
 def _plan_exercise(slot):
     return "暂缓高冲击训练" if slot["exercise"] == "待复核" else slot["exercise"]
 
@@ -191,12 +204,12 @@ def generate_latex_report(
 \\toprule
 指标 & 实测/派生值 & 指标 & 实测/派生值 & 指标 & 实测/派生值 \\\\
 \\midrule
-$\\text{{SQ}}_{{\\text{{rel}}}}$ & {d['sq_rel']} BW & $\\text{{DL}}_{{\\text{{rel}}}}$ & {d['dl_rel']} BW & $\\text{{IMTP}}_{{\\text{{rel}}}}$ & {d['imtp_rel']} BW \\\\
-DSI & {d['dsi']} & BCR / PCR & {d['bcr']} & APR (H/K) & {d['apr']} ({d['hk_ratio']}) \\\\
-$\\eta_{{250}}$ & {d['eta_250']}\\% & Peak RFD & {d['rfd_peak']} N/s & EUR (CMJ/SJ) & {d['eur']} \\\\
-$\\text{{RSI}}_{{\\text{{mod}}}}$ & {d['rsi_mod']} m/s & $\\text{{RSI}}_{{\\text{{DJ30}}}}$ (CT) & {d['dj30_rsi_ft']} ({d['dj30_ct_ms']}ms) & $\\Gamma_{{\\text{{DJ}}}}$ & {d['gamma_dj']} \\\\
-$\\text{{RSI}}_{{10/5}}$ & {d['rsi_10_5']} & $K_{{\\text{{rel}}}}$ & {d['k_rel']} BW/m & $\\text{{SDI}}_{{10}}$ & {d['sdi_10_pct']}\\% \\\\
-$\\text{{ILA}}_{{\\text{{RSI}}}}$ & {d['ila_rsi_pct']}\\% & USR & {d['usr']} & $\\text{{TTS}}_{{30}}$ & {d['tts_30_ms']} ms \\\\
+$\\text{{SQ}}_{{\\text{{rel}}}}$ & {_fmt_metric_tex(d['sq_rel'], ' BW')} & $\\text{{DL}}_{{\\text{{rel}}}}$ & {_fmt_metric_tex(d['dl_rel'], ' BW')} & $\\text{{IMTP}}_{{\\text{{rel}}}}$ & {_fmt_metric_tex(d['imtp_rel'], ' BW')} \\\\
+DSI & {_fmt_metric_tex(d['dsi'])} & BCR / PCR & {_fmt_metric_tex(d['bcr'])} & APR (H/K) & {_fmt_metric_tex(d['apr'])}{f" ({d['hk_ratio']})" if d['hk_ratio'] != '-' else ''} \\\\
+$\\eta_{{250}}$ & {_fmt_metric_tex(d['eta_250'], r'\\%')} & Peak RFD & {_fmt_metric_tex(d['rfd_peak'], ' N/s')} & EUR (CMJ/SJ) & {_fmt_metric_tex(d['eur'])} \\\\
+$\\text{{RSI}}_{{\\text{{mod}}}}$ & {_fmt_metric_tex(d['rsi_mod'], ' m/s')} & $\\text{{RSI}}_{{\\text{{DJ30}}}}$ (CT) & {_fmt_metric_tex(d['dj30_rsi_ft'])}{f" ({d['dj30_ct_ms']}ms)" if d['dj30_ct_ms'] != '-' else ''} & $\\Gamma_{{\\text{{DJ}}}}$ & {_fmt_metric_tex(d['gamma_dj'])} \\\\
+$\\text{{RSI}}_{{10/5}}$ & {_fmt_metric_tex(d['rsi_10_5'])} & $K_{{\\text{{rel}}}}$ & {_fmt_metric_tex(d['k_rel'], ' BW/m')} & $\\text{{SDI}}_{{10}}$ & {_fmt_metric_tex(d['sdi_10_pct'], r'\\%')} \\\\
+$\\text{{ILA}}_{{\\text{{RSI}}}}$ & {_fmt_metric_tex(d['ila_rsi_pct'], r'\\%')} & USR & {_fmt_metric_tex(d['usr'])} & $\\text{{TTS}}_{{30}}$ & {_fmt_metric_tex(d['tts_30_ms'], ' ms')} \\\\
 \\bottomrule
 \\end{{tabular}}
 \\end{{center}}
@@ -334,11 +347,11 @@ def generate_printable_html_report(
 <h2>2. 核心派生指标矩阵 (12+ Derived Metrics)</h2>
 <table>
   <tr><th>指标</th><th>数值</th><th>指标</th><th>数值</th><th>指标</th><th>数值</th></tr>
-  <tr><td>SQ_rel / DL_rel</td><td><code>{esc(d['sq_rel'])} / {esc(d['dl_rel'])} BW</code></td><td>IMTP_rel</td><td><code>{esc(d['imtp_rel'])} BW</code></td><td>DSI (CMJ/IMTP)</td><td><code>{esc(d['dsi'])}</code></td></tr>
-  <tr><td>BCR / PCR</td><td><code>{esc(d['bcr'])}</code></td><td>APR (H/K)</td><td><code>{esc(d['apr'])} ({esc(d['hk_ratio'])})</code></td><td>η250 / RFD</td><td><code>{esc(d['eta_250'])}% / {esc(d['rfd_peak'])} N/s</code></td></tr>
-  <tr><td>CMJ / SJ (EUR)</td><td><code>{esc(d['cmj_h_cm'])} / {esc(d['sj_h_cm'])} cm ({esc(d['eur'])})</code></td><td>CMJ-RSImod (TTT)</td><td><code>{esc(d['rsi_mod'])} ({esc(d['cmj_ttt_ms'])}ms)</code></td><td>DJ30 RSI (CT)</td><td><code>{esc(d['dj30_rsi_ft'])} ({esc(d['dj30_ct_ms'])}ms)</code></td></tr>
-  <tr><td>Γ_DJ (45/30cm)</td><td><code>{esc(d['gamma_dj'])}</code></td><td>十连跳 RSI10/5 / K_rel</td><td><code>{esc(d['rsi_10_5'])} / {esc(d['k_rel'])} BW/m</code></td><td>刚度衰减 SDI10</td><td><code>{esc(d['sdi_10_pct'])}%</code></td></tr>
-  <tr><td>单腿失衡 ILA_RSI</td><td><code>{esc(d['ila_rsi_pct'])}%</code></td><td>单腿保有率 USR</td><td><code>{esc(d['usr'])}</code></td><td>30cm 落地 TTS</td><td><code>{esc(d['tts_30_ms'])} ms ({esc(d['land_pf_bw'])}BW)</code></td></tr>
+  <tr><td>SQ_rel / DL_rel</td><td><code>{_fmt_metric_html(d['sq_rel'], ' BW')} / {_fmt_metric_html(d['dl_rel'], ' BW')}</code></td><td>IMTP_rel</td><td><code>{_fmt_metric_html(d['imtp_rel'], ' BW')}</code></td><td>DSI (CMJ/IMTP)</td><td><code>{_fmt_metric_html(d['dsi'])}</code></td></tr>
+  <tr><td>BCR / PCR</td><td><code>{_fmt_metric_html(d['bcr'])}</code></td><td>APR (H/K)</td><td><code>{_fmt_metric_html(d['apr'])}{f" ({esc(d['hk_ratio'])})" if d['hk_ratio'] is not None else ''}</code></td><td>η250 / RFD</td><td><code>{_fmt_metric_html(d['eta_250'], '%')} / {_fmt_metric_html(d['rfd_peak'], ' N/s')}</code></td></tr>
+  <tr><td>CMJ / SJ (EUR)</td><td><code>{_fmt_metric_html(d['cmj_h_cm'], ' cm')} / {_fmt_metric_html(d['sj_h_cm'], ' cm')} ({_fmt_metric_html(d['eur'])})</code></td><td>CMJ-RSImod (TTT)</td><td><code>{_fmt_metric_html(d['rsi_mod'], ' m/s')}{f" ({esc(d['cmj_ttt_ms'])}ms)" if d['cmj_ttt_ms'] is not None else ''}</code></td><td>DJ30 RSI (CT)</td><td><code>{_fmt_metric_html(d['dj30_rsi_ft'])}{f" ({esc(d['dj30_ct_ms'])}ms)" if d['dj30_ct_ms'] is not None else ''}</code></td></tr>
+  <tr><td>Γ_DJ (45/30cm)</td><td><code>{_fmt_metric_html(d['gamma_dj'])}</code></td><td>十连跳 RSI10/5 / K_rel</td><td><code>{_fmt_metric_html(d['rsi_10_5'])} / {_fmt_metric_html(d['k_rel'], ' BW/m')}</code></td><td>刚度衰减 SDI10</td><td><code>{_fmt_metric_html(d['sdi_10_pct'], '%')}</code></td></tr>
+  <tr><td>单腿失衡 ILA_RSI</td><td><code>{_fmt_metric_html(d['ila_rsi_pct'], '%')}</code></td><td>单腿保有率 USR</td><td><code>{_fmt_metric_html(d['usr'])}</code></td><td>30cm 落地 TTS</td><td><code>{_fmt_metric_html(d['tts_30_ms'], ' ms')}{f" ({esc(d['land_pf_bw'])}BW)" if d['land_pf_bw'] is not None else ''}</code></td></tr>
 </table>
 
 <h2>3. 14 亚型布尔扫描命中审计 (Deterministic Subtype Audit)</h2>
@@ -370,7 +383,8 @@ def generate_printable_html_report(
 def _render_report_svg_panel(diagnosis: dict[str, Any], waveform: dict[str, Any] | None = None) -> str:
     """#16: Builds zero-JS self-contained vector <svg> visual panels for the printable clinical HTML/PDF report."""
     tb = diagnosis.get("standards", {}).get("tier_benchmarks", [])
-    measured = [r for r in tb if r.get("value") is not None][:6]
+    mcp_is_est = bool((diagnosis.get("derived") or {}).get("mcp_is_est"))
+    measured = [r for r in tb if r.get("value") is not None and not (r.get("key") == "mcp_w_kg" and mcp_is_est)][:6]
     bars_svg = ""
     if measured:
         rows_y = []
@@ -445,19 +459,21 @@ def generate_squad_leaderboard_html(squad: dict[str, Any], tier: str = "regular"
         km = r["key_metrics"]
         tinfo = (r.get("coach_tags") or {}).get(tier) or {}
         light = r["readiness"]["light"]
-        l_txt = {"GREEN": "已测指标正常", "RED": "暂缓高负荷"}.get(light, "")
-        l_cls = "pass" if light == "GREEN" else ("veto" if light == "RED" else "")
+        l_txt = {"GREEN": "已测指标正常", "AMBER": "需复核控量", "RED": "暂缓高负荷"}.get(light, "待复核")
+        l_cls = "pass" if light == "GREEN" else ("veto" if light == "RED" else "warn")
         focus = {
             "asymmetry": "左右不均衡", "strength": "绝对力量弱",
             "elasticity": "力量转化与弹性弱", "balanced": "三项达标",
-        }.get(tinfo.get("primary"), "")
+            "hold": "暂缓高冲击 · 复核", "partial": "部分缺测 · 待补齐",
+        }.get(tinfo.get("primary"), "待补齐评估")
+        ila_cell = f"{esc(km['ila_rsi_pct'])}%" if km.get("ila_rsi_pct") is not None else "—"
         rows_html.append(
             f"<tr><td>{idx}</td><td><b>{esc(a['name'])}</b> <small>{esc(a.get('jersey',''))}</small></td>"
             f"<td>{esc(r['test_date'])}</td><td>{esc(km.get('bw_kg'))}</td>"
             f"<td>{esc(round(km['rsi_mod'], 2) if km.get('rsi_mod') is not None else None)}</td>"
             f"<td>{esc(round(km['dj30_rsi_ft'], 2) if km.get('dj30_rsi_ft') is not None else None)}</td>"
             f"<td>{esc(round(km['imtp_rel'], 2) if km.get('imtp_rel') is not None and not km.get('imtp_is_proxy') else None)}</td>"
-            f"<td>{esc(km.get('ila_rsi_pct'))}%</td><td>{esc(km.get('tts_30_ms'))}</td>"
+            f"<td>{ila_cell}</td><td>{esc(km.get('tts_30_ms'))}</td>"
             f"<td><span class='badge {l_cls}'>{esc(l_txt)}</span></td>"
             f"<td><b>{esc(focus)}</b></td></tr>"
         )
@@ -473,6 +489,7 @@ def generate_squad_leaderboard_html(squad: dict[str, Any], tier: str = "regular"
   tr:nth-child(even) {{ background:#f8fafc; }}
   .badge {{ padding:2px 7px; border-radius:4px; font-size:11px; border:1px solid #cbd5e1; }}
   .pass {{ background:#ecfdf5; color:#0f766e; border-color:#a7f3d0; }}
+  .warn {{ background:#fffbeb; color:#b45309; border-color:#fde68a; }}
   .veto {{ background:#fef2f2; color:#b91c1c; border-color:#fecaca; }}
   @media print {{ .no-print {{ display:none; }} body {{ margin:0; }} }}
 </style></head><body>
