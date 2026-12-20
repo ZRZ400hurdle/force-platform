@@ -1,6 +1,6 @@
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
-const {model, radar, valid, findings, selectAxes, proportionalRadius, ABILITY_PRESETS} = require("../app/frontend/js/athlete-overview.js");
+const {model, radar, valid, findings, selectAxes, proportionalRadius} = require("../app/frontend/js/athlete-overview.js");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -155,5 +155,4 @@ test("coach-customizable 3-gon..N-gon selection preserves proportional scale, DS
   assert.equal((svgTri.match(/class="ov-axis"/g) || []).length, 3);
   assert.equal((svgTri.match(/class="ov-compare-point"/g) || []).length, 3);
   assert.doesNotMatch(svgTri, /undefined|NaN|Infinity/);
-  assert.ok(ABILITY_PRESETS.some(p => p.id === "tri_power" && p.keys.length === 3));
 });

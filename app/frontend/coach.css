@@ -378,7 +378,7 @@
   background:var(--bg-panel); color:var(--ink-primary); border:1px solid var(--border-hairline);
   border-radius:5px; padding:5px 8px; font-size:12.5px; min-height:34px; max-width:230px;
 }
-.ov-overlay-ctrl select:focus-visible, .ov-preset-btn:focus-visible, .ov-picker-toggle:focus-visible,
+.ov-overlay-ctrl select:focus-visible, .ov-picker-toggle:focus-visible,
 .ov-chip input:focus-visible { outline:2px solid var(--cobalt); outline-offset:2px; }
 .ov-overlay-clear { padding:4px 9px; font-size:12px; min-height:32px; }
 .ov-legend { justify-content:flex-end; font-size:13px; font-weight:650; }
@@ -413,12 +413,6 @@
 .ov-picker[hidden] { display:none; }
 .ov-picker-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:9px; font-size:12.5px; }
 .ov-picker-count { font-family:var(--font-mono); font-weight:700; color:var(--cobalt); font-size:12px; }
-.ov-preset-bar { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
-.ov-preset-btn {
-  border:1px solid var(--border-hairline); background:var(--bg-panel); color:var(--ink-primary);
-  border-radius:4px; padding:5px 10px; font-size:12px; font-weight:600; cursor:pointer; min-height:32px;
-}
-.ov-preset-btn:hover { border-color:var(--cobalt); color:var(--cobalt); }
 .ov-picker-group { border:0; padding:0; margin:0 0 9px; }
 .ov-picker-group legend { font-size:11.5px; font-weight:700; color:var(--ink-secondary); margin-bottom:6px; padding:0; }
 .ov-chip-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(136px,1fr)); gap:6px; }

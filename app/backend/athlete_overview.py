@@ -332,7 +332,7 @@ def build_overview(raw, n, d, framework, wave=None):
     add_pool(
         extra_ability, "con_rfd100", d.get("cmj_con_rfd_100_kg") if akimbo else None, "N/s/kg",
         list(con_rfd_spec[sex]),
-        "CMJ 向心推进前 100 ms 相对发力率（适用于沙滩排球等纯向心起动观察）",
+        "CMJ 向心推进前 100 ms 相对发力率（适用于纯向心起动观察）",
         con_rfd_spec["source"],
         group="rfd",
     )

@@ -516,7 +516,7 @@ OVERVIEW_ISO_SPECS: dict[str, dict[str, Any]] = {
     "imtp_rfd_200_kg": {
         "male": (52.0, 78.0),
         "female": (40.0, 60.0),
-        "source": "IMTP 0–200 ms 相对体重发力率参考（排球/纵跳专项参考：男 52/78，女 40/60 N/s/kg）",
+        "source": "IMTP 0–200 ms 相对体重发力率参考（中短时窗爆发参考：男 52/78，女 40/60 N/s/kg）",
     },
     "imtp_rfd_250_kg": {
         "male": (50.0, 75.0),

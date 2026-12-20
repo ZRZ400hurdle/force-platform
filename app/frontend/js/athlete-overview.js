@@ -36,22 +36,6 @@
     { id: "warning", label: "对称性、落地控制与刚度保持", keys: ["tts", "pull", "push", "height", "brake_lsi", "sl_dj_lsi", "sdi10"] },
   ];
 
-  const ABILITY_PRESETS = [
-    { id: "default", label: "标准全景 (8项)", keys: ["imtp", "rsi", "eur", "hip", "sj", "single", "ankle", "press"] },
-    { id: "tri_power", label: "力-功率-RFD 三角 (3项)", keys: ["cmj_pf", "power", "rfd150"] },
-    { id: "volleyball", label: "排球 / 纵跳 (6项)", keys: ["cmj", "sj", "power", "rfd200", "eur", "dsi"] },
-    { id: "beach_vb", label: "沙排 / 纯向心 (5项)", keys: ["cmj_pf", "power", "sj", "con_rfd100", "rfd150"] },
-    { id: "sprint_rfd", label: "爆发 / 发力率 (6项)", keys: ["imtp", "rfd100", "ecc_rfd100", "power", "rsi", "dsi"] },
-    { id: "measured_only", label: "仅选本场已测", keys: null },
-  ];
-
-  const WARNING_PRESETS = [
-    { id: "default", label: "标准预警 (4项)", keys: ["tts", "pull", "push", "height"] },
-    { id: "jump_brake", label: "起跳与制动 (4项)", keys: ["tts", "brake_lsi", "push", "height"] },
-    { id: "full_risk", label: "全景风控 (7项)", keys: ["tts", "pull", "push", "height", "brake_lsi", "sl_dj_lsi", "sdi10"] },
-    { id: "measured_only", label: "仅选本场已测", keys: null },
-  ];
-
   const actions = {
     imtp: [
       "在固定姿势中能调动较大的相对最大力量；可结合相对功率与 100–250 ms 发力率评估力量向专项速度的转化。",
@@ -102,13 +86,13 @@
       "IMTP 前 150 ms 相对发力率达到参考线，短时窗爆发启动能力扎实。",
       "IMTP 前 150 ms 相对发力率低于参考线；可对照峰值力区分是最大力上限还是快速发力速率受限。"],
     rfd200: [
-      "IMTP 前 200 ms 相对发力率达到参考线，契合排球等中短触地纵跳专项的发力时窗。",
+      "IMTP 前 200 ms 相对发力率达到参考线，中短发力时窗内的早期力量募集效率较好。",
       "IMTP 前 200 ms 相对发力率低于参考线；适合与相对峰值功率联合观察发力效率。"],
     rfd250: [
       "IMTP 前 250 ms 相对发力率达到参考线，早期力量动用充分。",
       "IMTP 前 250 ms 相对发力率低于参考线；可结合 250 ms 占峰值力比例与绝对峰值力综合判断。"],
     con_rfd100: [
-      "向心推进前 100 ms 发力率达到参考线，适合沙滩排球、启动加速等纯向心发力场景对照。",
+      "向心推进前 100 ms 发力率达到参考线，纯向心起动初段发力速率较快。",
       "向心推进前 100 ms 发力率低于参考线；可结合 SJ 静蹲跳观察蹬伸初段的纯向心发力速率。"],
     ecc_rfd100: [
       "离心制动阶段前 100 ms 发力率达到参考线，下蹲快速刹车与刚度建立能力较好。",
@@ -413,7 +397,6 @@
 
   function pickerPanel(kind, allRows, activeKeys, isOpen) {
     const groups = kind === "ability" ? ABILITY_GROUPS : WARNING_GROUPS;
-    const presets = kind === "ability" ? ABILITY_PRESETS : WARNING_PRESETS;
     const byKey = new Map(allRows.map(r => [r.key, r]));
     const activeSet = new Set(activeKeys);
     const notice = uiState.pickerNotice[kind] || "";
@@ -422,11 +405,8 @@
     return `<div id="${panelId}" class="ov-picker" ${isOpen ? "" : "hidden"}>
       <form class="ov-picker-form" data-ov-picker-form="${kind}" aria-labelledby="${headingId}">
         <div class="ov-picker-head">
-          <strong id="${headingId}">自选绘制指标（至少勾选 3 项，自动生成对应多边形）</strong>
+          <strong id="${headingId}">自选绘制指标（至少勾选 3 项，点「完成并绘制」生成对应多边形）</strong>
           <span class="ov-picker-count" data-ov-picker-count="${kind}">已选 ${activeKeys.length} 项 · ${polygonName(activeKeys.length)}</span>
-        </div>
-        <div class="ov-preset-bar" role="group" aria-label="专项预设模板">
-          ${presets.map(p => `<button type="button" class="ov-preset-btn" data-ov-preset="${kind}:${p.id}">${escape(p.label)}</button>`).join("")}
         </div>
         ${groups.map(g => {
           const items = g.keys.filter(k => byKey.has(k)).map(k => byKey.get(k));
@@ -449,6 +429,8 @@
         <p class="ov-picker-notice" role="status" aria-live="polite" data-ov-picker-notice="${kind}">${escape(notice)}</p>
         <div class="ov-picker-actions">
           <button type="submit" class="btn btn-primary">完成并绘制雷达图</button>
+          <button type="button" class="btn" data-ov-picker-measured="${kind}">仅选本场已测</button>
+          <button type="button" class="btn" data-ov-picker-clear="${kind}">清空重选</button>
           <button type="button" class="btn" data-ov-picker-reset="${kind}">恢复默认 ${kind === "ability" ? "8" : "4"} 项</button>
           <button type="button" class="btn" data-ov-picker-close="${kind}">收起</button>
         </div>
@@ -1057,26 +1039,47 @@
         toast(`已恢复${kind === "ability" ? "运动能力" : "伤病预警"}默认指标组合。`);
         return;
       }
-      const presetBtn = event.target.closest("[data-ov-preset]");
-      if (presetBtn && state.analysis?.diagnosis?.overview) {
-        const [kind, presetId] = presetBtn.dataset.ovPreset.split(":");
+      const clearPickerBtn = event.target.closest("[data-ov-picker-clear]");
+      if (clearPickerBtn) {
+        const kind = clearPickerBtn.dataset.ovPickerClear;
+        const form = pane.querySelector(`[data-ov-picker-form="${kind}"]`);
+        if (form) {
+          form.querySelectorAll('input[name="axis"]').forEach(el => {
+            el.checked = false;
+            const chip = el.closest(".ov-chip");
+            if (chip) chip.classList.remove("is-checked");
+          });
+          const cntEl = form.querySelector(`[data-ov-picker-count="${kind}"]`);
+          if (cntEl) cntEl.textContent = "已选 0 项（需至少 3 项）";
+          const noticeEl = form.querySelector(`[data-ov-picker-notice="${kind}"]`);
+          if (noticeEl) noticeEl.textContent = "已清空勾选，请自由选择至少 3 项指标后点击「完成并绘制雷达图」。";
+        }
+        return;
+      }
+      const measuredBtn = event.target.closest("[data-ov-picker-measured]");
+      if (measuredBtn && state.analysis?.diagnosis?.overview) {
+        const kind = measuredBtn.dataset.ovPickerMeasured;
         const data = state.analysis.diagnosis.overview;
-        const presets = kind === "ability" ? ABILITY_PRESETS : WARNING_PRESETS;
-        const preset = presets.find(p => p.id === presetId);
-        if (!preset) return;
-        let keys = preset.keys;
-        if (!keys) {
-          const m = model(data, snapshot(data));
-          const pool = kind === "ability" ? [...m.ability, ...m.extra_ability] : [...m.warning, ...m.extra_warning];
-          keys = pool.filter(r => r.present).map(r => r.key);
-          if (keys.length < 3) {
-            uiState.pickerNotice[kind] = `本场${kind === "ability" ? "能力" : "预警"}实测不足 3 项（当前仅 ${keys.length} 项），请手动多勾几项构成多边形。`;
-            const noticeEl = pane.querySelector(`[data-ov-picker-notice="${kind}"]`);
-            if (noticeEl) noticeEl.textContent = uiState.pickerNotice[kind];
-            return;
+        const m = model(data, snapshot(data));
+        const pool = kind === "ability" ? [...m.ability, ...m.extra_ability] : [...m.warning, ...m.extra_warning];
+        const presentSet = new Set(pool.filter(r => r.present).map(r => r.key));
+        const form = pane.querySelector(`[data-ov-picker-form="${kind}"]`);
+        if (form) {
+          form.querySelectorAll('input[name="axis"]').forEach(el => {
+            el.checked = presentSet.has(el.value);
+            const chip = el.closest(".ov-chip");
+            if (chip) chip.classList.toggle("is-checked", el.checked);
+          });
+          const n = presentSet.size;
+          const cntEl = form.querySelector(`[data-ov-picker-count="${kind}"]`);
+          if (cntEl) cntEl.textContent = n >= 3 ? `已选 ${n} 项 · 将绘制${polygonName(n)}` : `已选 ${n} 项（需至少 3 项）`;
+          const noticeEl = form.querySelector(`[data-ov-picker-notice="${kind}"]`);
+          if (noticeEl) {
+            noticeEl.textContent = n >= 3
+              ? "已勾选本场全部已测项，可继续增删或直接点「完成并绘制雷达图」。"
+              : `本场仅测得 ${n} 项，请手动多勾几项凑足至少 3 项后再绘制。`;
           }
         }
-        applyAxisSelection(kind, keys, false);
         return;
       }
       if (event.target.closest("[data-ov-overlay-clear]")) {
@@ -1098,7 +1101,7 @@
 
   const api = {
     render, bind, importPanel, model, findings, radar, valid, snapshot,
-    selectAxes, proportionalRadius, getSelection: () => getAxisSelection(), ABILITY_PRESETS, WARNING_PRESETS,
+    selectAxes, proportionalRadius, getSelection: () => getAxisSelection(),
   };
   if (typeof module === "object" && module.exports) module.exports = api;
   else window.AthleteOverview = api;
