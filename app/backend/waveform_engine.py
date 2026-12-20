@@ -18,6 +18,12 @@ import numpy as np
 from scipy.integrate import trapezoid
 
 from .constants import G_ACCEL
+from .signal_core import (
+    auto_tare_dual_plate,
+    compute_bilateral_asymmetry,
+    compute_tts_stability,
+    detect_cmj_action_cues,
+)
 
 
 def _moving_average(arr: np.ndarray, window: int) -> np.ndarray:
@@ -223,32 +229,11 @@ def analyze_cmj_waveform(
             bs, be = cs, n
         return bs, be
 
-    zero_offset_n = 0.0
-    best_fl_start, best_fl_end = _find_flight(fz_tot)
     min_fl_samples = int(0.12 * fs)
-    if (best_fl_end - best_fl_start) < min_fl_samples:
-        win_tare = max(12, int(0.10 * fs))
-        stride_t = max(1, win_tare // 4)
-        peak_tot = float(np.max(fz_tot))
-        cand_med, cand_slice = None, None
-        for i in range(0, n - win_tare + 1, stride_t):
-            seg = fz_tot[i : i + win_tare]
-            med = float(np.median(seg))
-            if float(np.std(seg)) < 6.0 and -35.0 <= med <= 65.0 and abs(med) >= 6.0 and med < 0.35 * peak_tot:
-                if cand_med is None or med < cand_med:
-                    cand_med = med
-                    cand_slice = slice(i, i + win_tare)
-        if cand_med is not None and cand_slice is not None:
-            l_off = float(np.median(fz_l[cand_slice]))
-            r_off = cand_med - l_off
-            trial_tot = fz_tot - cand_med
-            ts, te = _find_flight(trial_tot)
-            if (te - ts) >= min_fl_samples:
-                fz_l = fz_l - l_off
-                fz_r = fz_r - r_off
-                fz_tot = trial_tot
-                best_fl_start, best_fl_end = ts, te
-                zero_offset_n = round(cand_med, 2)
+    fz_l, fz_r, fz_tot, zero_offset_n, zero_offset_l_n, zero_offset_r_n = auto_tare_dual_plate(
+        fz_l, fz_r, fs, min_unloaded_s=0.12, min_corr_n=1.5
+    )
+    best_fl_start, best_fl_end = _find_flight(fz_tot)
 
     # #9: Quiet-standing calibration (first 350ms if steady, otherwise auto-quietest 300ms window before takeoff)
     quiet_n = min(int(0.35 * fs), max(50, n // 6))
@@ -348,19 +333,15 @@ def analyze_cmj_waveform(
     ecc_mean_power_w_kg = float(np.mean(ecc_power_w) / bw_kg) if ecc_power_w.size else 0.0
     cmj_depth_cm = abs(float(np.min(disp))) * 100.0
 
-    # Braking & Propulsive impulses (Left vs Right)
-    def _asym_pct(left_val: float, right_val: float) -> tuple[float, str]:
-        denom = max(abs(left_val), abs(right_val), 1e-6)
-        pct = ((left_val - right_val) / denom) * 100.0  # +Left, -Right
-        side = "L" if pct >= 0 else "R"
-        return pct, side
-
+    # Braking & Propulsive impulses (Left vs Right) using total per-plate impulse (no 0.5*BW bias)
+    # and unified max-normalized asymmetry (|L-R|/max(L,R)*100%, strictly complementary to LSI).
     def side_net(force, start, end):
         return float(trapezoid(force[start:end + 1] - np.mean(force[q_start:q_end]), dx=dt))
 
-    imp_brake_l = side_net(fz_l, idx_unw_end, idx_brake_end)
-    imp_brake_r = side_net(fz_r, idx_unw_end, idx_brake_end)
-    # Legacy propulsion asymmetry is based on absolute impulse, separate from net P1/P2.
+    imp_brake_net_l = side_net(fz_l, idx_unw_end, idx_brake_end)
+    imp_brake_net_r = side_net(fz_r, idx_unw_end, idx_brake_end)
+    imp_brake_tot_l = float(trapezoid(fz_l[idx_unw_end:idx_brake_end + 1], dx=dt))
+    imp_brake_tot_r = float(trapezoid(fz_r[idx_unw_end:idx_brake_end + 1], dx=dt))
     imp_prop_l = float(trapezoid(fz_l[idx_brake_end:idx_to + 1], dx=dt))
     imp_prop_r = float(trapezoid(fz_r[idx_brake_end:idx_to + 1], dx=dt))
 
@@ -378,7 +359,7 @@ def analyze_cmj_waveform(
     p1 = impulse_to(samples[-1] / 2)
     fv0 = float(seg_fz[rel_brake_end])
     ecc = seg_fz[:rel_brake_end + 1]
-    net_brake = imp_brake_l + imp_brake_r
+    net_brake = imp_brake_net_l + imp_brake_net_r
     cmj_metrics = {}
     if test_type.upper() == "CMJ":
         cmj_metrics = {
@@ -398,35 +379,38 @@ def analyze_cmj_waveform(
             "cmj_stiffness_n_m": float(np.ptp(ecc)) / (cmj_depth_cm / 100) if cmj_depth_cm else None,
         }
 
-    asym_ecc_signed, _ = _asym_pct(imp_brake_l, imp_brake_r)
-    asym_con_signed, _ = _asym_pct(imp_prop_l, imp_prop_r)
+    brake_asym_obj = compute_bilateral_asymmetry(imp_brake_tot_l, imp_brake_tot_r)
+    prop_asym_obj = compute_bilateral_asymmetry(imp_prop_l, imp_prop_r)
+    asym_ecc_signed = float(brake_asym_obj["signed_asym_pct"] or 0.0)
+    asym_con_signed = float(prop_asym_obj["signed_asym_pct"] or 0.0)
 
-    # Partner dual-plate 3-metric bilateral contributions using |L - R| / ((L + R) / 2) * 100%
-    def _mean_asym(lv: float, rv: float) -> dict[str, float | None]:
-        tot_lr = lv + rv
-        if tot_lr <= 1e-9 or lv < 0.0 or rv < 0.0:
-            return {"left_pct": None, "right_pct": None, "asym_pct": None, "signed_asym_pct": None}
-        s_pct = ((lv - rv) / (tot_lr / 2.0)) * 100.0
+    def _fmt_bil(obj: dict[str, float | None]) -> dict[str, float | None]:
         return {
-            "left_pct": round(lv / tot_lr * 100.0, 1),
-            "right_pct": round(rv / tot_lr * 100.0, 1),
-            "asym_pct": round(abs(s_pct), 1),
-            "signed_asym_pct": round(s_pct, 2),
+            "left_pct": round(obj["left_pct"], 1) if obj["left_pct"] is not None else None,
+            "right_pct": round(obj["right_pct"], 1) if obj["right_pct"] is not None else None,
+            "asym_pct": round(obj["asym_pct"], 1) if obj["asym_pct"] is not None else None,
+            "signed_asym_pct": round(obj["signed_asym_pct"], 2) if obj["signed_asym_pct"] is not None else None,
+            "lsi_pct": round(obj["lsi_pct"], 1) if obj["lsi_pct"] is not None else None,
         }
 
-    idx_bpf_abs = idx_unw_end + int(np.argmax(fz_tot[idx_unw_end : idx_brake_end + 1]))
-    prop_power_tot = fz_tot[idx_brake_end : idx_to + 1] * vel[rel_brake_end:]
-    idx_pp_abs = idx_brake_end + int(np.argmax(prop_power_tot))
-    v_pp_val = max(1e-6, float(vel[idx_pp_abs - idx_onset]))
-    j_con_half_l = float(trapezoid(fz_l[idx_brake_end : idx_to + 1] - 0.5 * bw_n, dx=dt))
-    j_con_half_r = float(trapezoid(fz_r[idx_brake_end : idx_to + 1] - 0.5 * bw_n, dx=dt))
+    # Independent per-plate peaks in braking & propulsion (immune to 5-15 ms micro phase lag)
+    bpf_l = float(np.max(fz_l[idx_unw_end : idx_brake_end + 1]))
+    bpf_r = float(np.max(fz_r[idx_unw_end : idx_brake_end + 1]))
+    vel_prop = np.maximum(0.0, vel[rel_brake_end:])
+    pp_l = float(np.max(fz_l[idx_brake_end : idx_to + 1] * vel_prop))
+    pp_r = float(np.max(fz_r[idx_brake_end : idx_to + 1] * vel_prop))
+    quiet_bal = compute_bilateral_asymmetry(float(np.mean(fz_l[q_start:q_end])), float(np.mean(fz_r[q_start:q_end])))
+
     bilateral_partner = {
-        "braking_peak_force": _mean_asym(float(fz_l[idx_bpf_abs]), float(fz_r[idx_bpf_abs])),
-        "propulsive_peak_power": _mean_asym(float(fz_l[idx_pp_abs]) * v_pp_val, float(fz_r[idx_pp_abs]) * v_pp_val),
-        "concentric_net_impulse": _mean_asym(j_con_half_l, j_con_half_r),
+        "braking_impulse": _fmt_bil(brake_asym_obj),
+        "braking_peak_force": _fmt_bil(compute_bilateral_asymmetry(bpf_l, bpf_r)),
+        "propulsive_peak_power": _fmt_bil(compute_bilateral_asymmetry(pp_l, pp_r)),
+        "concentric_impulse": _fmt_bil(prop_asym_obj),
+        "concentric_net_impulse": _fmt_bil(prop_asym_obj),
+        "quiet_standing": _fmt_bil(quiet_bal),
     }
 
-    # 6. Landing Impact & TTS Stabilization ([0.95*BW, 1.05*BW] sustained for 500ms)
+    # 6. Landing Impact & Noise-Tolerant TTS Stabilization ([0.95*BW, 1.05*BW] sustained for 500ms)
     land_seg = fz_tot[idx_land:]
     land_l = fz_l[idx_land:]
     land_r = fz_r[idx_land:]
@@ -435,27 +419,26 @@ def analyze_cmj_waveform(
     imp_land_w = min(int(0.25 * fs), land_seg.size)
     imp_land_l = float(trapezoid(land_l[:imp_land_w], dx=dt)) if imp_land_w > 1 else 1.0
     imp_land_r = float(trapezoid(land_r[:imp_land_w], dx=dt)) if imp_land_w > 1 else 1.0
-    asym_land_signed, _ = _asym_pct(imp_land_l, imp_land_r)
+    asym_land_signed = float(compute_bilateral_asymmetry(imp_land_l, imp_land_r)["signed_asym_pct"] or 0.0)
 
-    win_500 = int(0.500 * fs)
-    in_band = (land_seg >= 0.95 * bw_n) & (land_seg <= 1.05 * bw_n)
-    tts_ms = None
-    tts_stable_end = False
-    if land_seg.size >= win_500:
-        # Running sum of booleans to find earliest index where next 500ms are all inside band
-        csum = np.concatenate([[0], np.cumsum(in_band.astype(np.int32))])
-        window_ok = (csum[win_500:] - csum[:-win_500]) == win_500
-        ok_indices = np.where(window_ok)[0]
-        if ok_indices.size > 0:
-            tts_ms = float(ok_indices[0] * dt * 1000.0)
-            tts_stable_end = True
-        else:
-            # Check last 300ms tolerance
-            tts_ms = float(land_seg.size * dt * 1000.0)
-            tts_stable_end = False
+    rel_tts_idx, tts_s_val, _ = compute_tts_stability(land_seg, bw_n, fs, hold_s=0.50)
+    if rel_tts_idx is not None and tts_s_val is not None:
+        tts_ms = float(tts_s_val * 1000.0)
+        tts_stable_end = True
     else:
         tts_ms = float(land_seg.size * dt * 1000.0)
         tts_stable_end = False
+
+    action_cues = (
+        detect_cmj_action_cues(
+            fz_tot, fz_l, fz_r, bw_n, fs,
+            idx_onset=idx_onset, idx_unw_end=idx_unw_end, idx_brake_end=idx_brake_end,
+            idx_to=idx_to, idx_land=idx_land,
+            h_imp_cm=h_imp_m * 100.0, h_ft_cm=h_ft_m * 100.0,
+        )
+        if test_type.upper() == "CMJ"
+        else []
+    )
 
     # 7. Lab Pro: Bilateral Multifractal Detrended Cross-Correlation (RB-YMFDXA / MBDI)
     active_l = fz_l[idx_onset:idx_to]
@@ -487,7 +470,12 @@ def analyze_cmj_waveform(
             "sigma_quiet_n": round(sigma_quiet, 2),
             "onset_threshold_n": round(thresh, 2),
             "zero_offset_n": zero_offset_n,
+            "zero_offset_l_n": zero_offset_l_n,
+            "zero_offset_r_n": zero_offset_r_n,
+            "standing_left_pct": round(quiet_bal["left_pct"], 1) if quiet_bal["left_pct"] is not None else None,
+            "standing_right_pct": round(quiet_bal["right_pct"], 1) if quiet_bal["right_pct"] is not None else None,
         },
+        "action_cues": action_cues,
         "phases_ms": {
             "onset": 0.0,
             "unweighting_end": round(unw_ms, 1),
@@ -510,8 +498,9 @@ def analyze_cmj_waveform(
             "cmj_ttt_ms": ttt_s * 1000.0,
             **cmj_metrics,
             "cmj_landing_peak_n_kg": land_pf / bw_kg if land_seg.size else None,
-            "cmj_rsi_mod": h_ft_m / ttt_s,
+            "cmj_rsi_mod": h_cmj_m / ttt_s,
             "cmj_rsi_mod_imp": h_imp_m / ttt_s,
+            "cmj_rsi_mod_ft": h_ft_m / ttt_s,
             "cmj_depth_cm": cmj_depth_cm,
             "cmj_ecc_power_w_kg": round(ecc_mean_power_w_kg, 2),
             "cmj_asym_ecc_pct": asym_ecc_signed,

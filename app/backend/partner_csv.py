@@ -25,6 +25,16 @@ from scipy.integrate import trapezoid
 
 from .biomechanics_engine import parse_flexible_date
 from .constants import G_ACCEL
+from .signal_core import (
+    auto_tare_dual_plate,
+    compute_bilateral_asymmetry,
+    compute_tts_stability,
+    cumulative_integrate,
+    detect_cmj_action_cues,
+    detect_opposite_plate_touch,
+    integrate_series,
+    runs_bool,
+)
 from .waveform_engine import compute_bilateral_mfdxa
 
 QC_VALID = "VALID"
@@ -82,55 +92,14 @@ def _r_or_none(val: float | None, ndigits: int = 2) -> float | None:
 
 def bilateral_asymmetry(left_val: float | None, right_val: float | None) -> dict[str, float | None]:
     """
-    Unified dual-plate bilateral asymmetry formula using full pre-rounding precision:
-      Asymmetry (%) = |L - R| / ((L + R) / 2) * 100%
-      Signed (%)    = (L - R) / ((L + R) / 2) * 100%  (+ means Left > Right / Right weaker)
+    Unified dual-plate bilateral asymmetry & LSI formula (single source of truth in signal_core):
+      Asymmetry (%) = |L - R| / max(L, R) * 100%
+      Signed (%)    = (L - R) / max(L, R) * 100%  (+ means Left > Right / Right weaker)
+      LSI (%)       = min(L, R) / max(L, R) * 100% (strictly LSI + Asymmetry == 100%)
       Left share    = L / (L + R) * 100%
       Right share   = R / (L + R) * 100%
     """
-    if left_val is None or right_val is None:
-        return {
-            "left": None,
-            "right": None,
-            "left_pct": None,
-            "right_pct": None,
-            "asym_pct": None,
-            "signed_asym_pct": None,
-        }
-    l_f = float(left_val)
-    r_f = float(right_val)
-    if not (math.isfinite(l_f) and math.isfinite(r_f)):
-        return {
-            "left": None,
-            "right": None,
-            "left_pct": None,
-            "right_pct": None,
-            "asym_pct": None,
-            "signed_asym_pct": None,
-        }
-    total = l_f + r_f
-    mean_lr = total / 2.0
-    if total <= 1e-9 or mean_lr <= 1e-9 or l_f < 0.0 or r_f < 0.0:
-        return {
-            "left": _r_or_none(l_f, 4),
-            "right": _r_or_none(r_f, 4),
-            "left_pct": None,
-            "right_pct": None,
-            "asym_pct": None,
-            "signed_asym_pct": None,
-        }
-    left_pct = (l_f / total) * 100.0
-    right_pct = (r_f / total) * 100.0
-    signed_pct = ((l_f - r_f) / mean_lr) * 100.0
-    asym_pct = abs(signed_pct)
-    return {
-        "left": l_f,
-        "right": r_f,
-        "left_pct": left_pct,
-        "right_pct": right_pct,
-        "asym_pct": asym_pct,
-        "signed_asym_pct": signed_pct,
-    }
+    return compute_bilateral_asymmetry(left_val, right_val)
 
 
 def parse_leg_label(raw_leg: Any) -> str | None:
@@ -683,8 +652,13 @@ def parse_partner_csv(
     if c_f_left is None or c_f_right is None:
         raise ValueError("CSV 缺少左板或右板垂直力数据列。")
 
+    def _explicit_sec(col_name: str | None) -> bool:
+        return bool(col_name and (col_name.endswith("_s") or "(s)" in col_name or "sec" in col_name))
+
     t_left_unit = 0.001 if (c_t_left and "ms" in c_t_left) else (0.001 if (c_t_shared and "ms" in c_t_shared) else 1.0)
     t_right_unit = 0.001 if (c_t_right and "ms" in c_t_right) else t_left_unit
+    bare_time_left = (t_left_unit == 1.0) and not _explicit_sec(c_t_left or c_t_shared)
+    bare_time_right = (t_right_unit == 1.0) and not _explicit_sec(c_t_right or c_t_shared)
 
     meta_col_indices: dict[str, int] = {}
     for h, i in col_idx.items():
@@ -692,13 +666,15 @@ def parse_partner_csv(
         if mapped and mapped not in meta_col_indices:
             meta_col_indices[mapped] = i
 
-    # Group rows into individual trials
+    # Group rows into individual trials (with per-file lookup caches for fast 1000Hz multi-trial parsing)
     trial_buckets: dict[tuple[str, str, str, int, int], dict[str, Any]] = {}
     trial_order: list[tuple[str, str, str, int, int]] = []
     auto_split_counter: dict[tuple[str, str, str, int], int] = {}
     last_time_by_base: dict[tuple[str, str, str, int], float] = {}
     fallback_fs = _clean_float(overrides.get("fs") or file_meta.get("fs")) or 1000.0
     synthetic_sample_idx: dict[tuple[str, str, str, int, int], int] = {}
+    tt_cache: dict[tuple[Any, Any, Any], tuple[str | None, str | None, float | None, int | None]] = {}
+    date_cache: dict[Any, str] = {}
 
     for line_no in range(header_line_idx + 1, len(lines)):
         line_str = lines[line_no].strip()
@@ -746,7 +722,12 @@ def parse_partner_csv(
         )
         raw_hand = overrides.get("hand_position") or row_meta.get("hand_position") or file_meta.get("hand_position")
         raw_leg = overrides.get("leg") or row_meta.get("leg") or file_meta.get("leg") or fn_meta.get("leg")
-        tt_canon, leg_canon, drop_from_tt, target_reb = normalize_partner_test_type(raw_tt, raw_hand, raw_leg)
+        tt_key = (raw_tt, raw_hand, raw_leg)
+        cached_tt = tt_cache.get(tt_key)
+        if cached_tt is None:
+            cached_tt = normalize_partner_test_type(raw_tt, raw_hand, raw_leg)
+            tt_cache[tt_key] = cached_tt
+        tt_canon, leg_canon, drop_from_tt, target_reb = cached_tt
         if tt_canon is None:
             raise ValueError(f"第 {line_no + 1} 行存在未识别的测试项目类型: {raw_tt}")
 
@@ -766,7 +747,9 @@ def parse_partner_csv(
             or file_meta.get("test_date")
             or fn_meta.get("test_date")
         )
-        t_date = parse_flexible_date(raw_date).isoformat()
+        if raw_date not in date_cache:
+            date_cache[raw_date] = parse_flexible_date(raw_date).isoformat()
+        t_date = date_cache[raw_date]
 
         fl_v = _clean_float(_cell(col_idx[c_f_left]))
         fr_v = _clean_float(_cell(col_idx[c_f_right]))
@@ -869,6 +852,15 @@ def parse_partner_csv(
     aligned_trials: list[dict[str, Any]] = []
     for key in trial_order:
         b = trial_buckets[key]
+        # Auto-guard: bare unitless `time` / `时间` columns sometimes contain milliseconds (e.g. 0, 1, 2, ...).
+        if bare_time_left and len(b["t_left"]) >= 50:
+            dt_med_l = float(np.median(np.diff(b["t_left"])))
+            if 0.15 <= dt_med_l <= 25.0:
+                b["t_left"] = [x * 0.001 for x in b["t_left"]]
+        if bare_time_right and len(b["t_right"]) >= 50:
+            dt_med_r = float(np.median(np.diff(b["t_right"])))
+            if 0.15 <= dt_med_r <= 25.0:
+                b["t_right"] = [x * 0.001 for x in b["t_right"]]
         try:
             aligned = align_dual_plate_streams(b["t_left"], b["fz_left"], b["t_right"], b["fz_right"])
             b["aligned"] = aligned
@@ -897,12 +889,7 @@ def _light_zero_phase_smooth(arr: np.ndarray) -> np.ndarray:
 
 
 def _runs_bool(mask: np.ndarray, min_len: int) -> list[tuple[int, int]]:
-    if mask.size == 0:
-        return []
-    edges = np.diff(np.r_[0, mask.astype(np.int8), 0])
-    starts = np.flatnonzero(edges == 1)
-    ends = np.flatnonzero(edges == -1)
-    return [(int(a), int(b)) for a, b in zip(starts, ends) if (b - a) >= max(1, min_len)]
+    return runs_bool(mask, min_len)
 
 
 def _auto_tare_dual(
@@ -910,34 +897,9 @@ def _auto_tare_dual(
     fz_r: np.ndarray,
     fs: float,
     min_unloaded_s: float = 0.08,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
-    """Auto-remove small sensor zero-offset (-35..+65N) only when unloaded floor fails <20N threshold."""
-    fz_tot = fz_l + fz_r
-    min_pts = max(10, int(round(min_unloaded_s * fs)))
-    if _runs_bool(fz_tot < 20.0, min_pts):
-        return fz_l, fz_r, fz_tot, 0.0
-    win = max(12, int(round(0.08 * fs)))
-    if fz_tot.size < win * 3:
-        return fz_l, fz_r, fz_tot, 0.0
-    stride = max(1, win // 4)
-    peak_tot = float(np.max(fz_tot))
-    best_med = None
-    best_sl = None
-    for i in range(0, fz_tot.size - win + 1, stride):
-        seg = fz_tot[i : i + win]
-        med = float(np.median(seg))
-        if float(np.std(seg)) < 6.0 and -35.0 <= med <= 65.0 and abs(med) >= 5.0 and med < 0.30 * peak_tot:
-            if best_med is None or med < best_med:
-                best_med = med
-                best_sl = slice(i, i + win)
-    if best_med is None or best_sl is None:
-        return fz_l, fz_r, fz_tot, 0.0
-    l_off = float(np.median(fz_l[best_sl]))
-    r_off = best_med - l_off
-    trial_tot = fz_tot - best_med
-    if not _runs_bool(trial_tot < 20.0, min_pts):
-        return fz_l, fz_r, fz_tot, 0.0
-    return fz_l - l_off, fz_r - r_off, trial_tot, round(best_med, 2)
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float, float]:
+    """Per-plate independent auto-tare handling both large (>20N) and subtle/opposite-sign (±1.5..65N) drifts."""
+    return auto_tare_dual_plate(fz_l, fz_r, fs, min_unloaded_s=min_unloaded_s, min_corr_n=1.5)
 
 
 def _find_primary_flight(fz_tot: np.ndarray, fs: float, min_flight_s: float = 0.10) -> tuple[int, int] | None:
@@ -988,7 +950,10 @@ def _calibrate_quiet_standing(
             if sd < best_sd:
                 best_sd = sd
                 q_start, q_end = s, s + win_s
-        if q_start < 0 or best_sd > 25.0:
+        if q_start < 0:
+            return None
+        cand_mean = float(np.mean(fz_tot[q_start:q_end]))
+        if best_sd > max(25.0, 0.035 * cand_mean):
             return None
 
     q_seg = fz_tot[q_start:q_end]
@@ -1104,18 +1069,22 @@ def _analyze_single_trial(
     min_unloaded = 0.04 if tt in ("POGO", "POGO_FREE") else 0.08
     if tt in ISO_TYPES:
         # The initial support load is real (not an empty plate or flight).
-        fz_tot, zero_off_n = fz_l + fz_r, 0.0
+        fz_tot, zero_off_n, zero_off_l, zero_off_r = fz_l + fz_r, 0.0, 0.0, 0.0
     else:
-        fz_l, fz_r, fz_tot, zero_off_n = _auto_tare_dual(fz_l, fz_r, fs, min_unloaded_s=min_unloaded)
+        fz_l, fz_r, fz_tot, zero_off_n, zero_off_l, zero_off_r = _auto_tare_dual(
+            fz_l, fz_r, fs, min_unloaded_s=min_unloaded
+        )
     n = fz_tot.size
 
     qc_warnings: list[str] = []
-    if abs(zero_off_n) >= 5.0:
-        qc_warnings.append(f"检测到空载零偏 {zero_off_n:+.1f} N，已自动归零校正。")
+    if max(abs(zero_off_n), abs(zero_off_l), abs(zero_off_r)) >= 5.0:
+        qc_warnings.append(
+            f"检测到空载零偏（总 {zero_off_n:+.1f} N，左 {zero_off_l:+.1f} N / 右 {zero_off_r:+.1f} N），已自动归零校正。"
+        )
     if mass_drift_warning:
         qc_warnings.append(mass_drift_warning)
 
-    # Single-leg active plate & leg binding
+    # Single-leg active plate & leg binding (final opposite-plate touch check is window-scoped per protocol below!)
     channel_info: dict[str, Any] | None = None
     tested_leg = raw_trial.get("leg_label")
     if tt in ("SL_CMJ", "SL_SJ", "TTS", "SL_IMTP"):
@@ -1129,14 +1098,34 @@ def _analyze_single_trial(
         tested_leg = channel_info["tested_leg"]
         if channel_info["leg_source"] == "inferred_from_active_plate":
             qc_warnings.append(f"单腿项目未显式标注腿侧，已按物理活跃板 ({channel_info['active_plate']}) 自动绑定为 {tested_leg}。")
-        if channel_info["opposite_plate_touch"]:
-            qc_warnings.append("检测到另一块非测试板在动作或落地期间存在额外受力触碰。")
+
+    def _check_sl_touch(win_start: int, win_end: int, bw_n_ref: float | None) -> bool:
+        """Check opposite-plate touchdown strictly inside the active movement window."""
+        if not channel_info:
+            return False
+        ap = channel_info.get("active_plate")
+        if ap == "both":
+            channel_info["opposite_plate_touch"] = True
+            return True
+        if ap not in ("left", "right"):
+            channel_info["opposite_plate_touch"] = False
+            return False
+        free_sig = fz_r if ap == "left" else fz_l
+        touched, max_free = detect_opposite_plate_touch(free_sig, win_start, win_end, bw_n_ref, fs)
+        channel_info["opposite_plate_touch"] = touched
+        channel_info["opposite_plate_max_n"] = max_free
+        if touched and not any("非测试板" in w for w in qc_warnings):
+            qc_warnings.append(f"检测到动作期间另一块非测试板存在额外受力触碰（峰值 {max_free:.0f} N）。")
+        return touched
 
     # Base empty metrics dict (strict None defaults — never 0!)
     metrics: dict[str, Any] = {
         "bw_kg": _r_or_none(ref_bw_kg, 3),
         "bw_n": _r_or_none(ref_bw_kg * G_ACCEL if ref_bw_kg else None, 2),
         "mass_source": mass_source,
+        "zero_offset_n": zero_off_n,
+        "zero_offset_l_n": zero_off_l,
+        "zero_offset_r_n": zero_off_r,
         "h_imp_cm": None,
         "h_ft_cm": None,
         "h_imp_cm_raw": None,
@@ -1156,6 +1145,7 @@ def _analyze_single_trial(
         "gct_ms": None,
         "rsi_mod": None,
         "rsi_mod_imp": None,
+        "rsi_mod_ft": None,
         "rsi_jh": None,
         "ft_gct": None,
         "tts_s": None,
@@ -1168,9 +1158,12 @@ def _analyze_single_trial(
         "sj_quiet_duration_s": None,
         "rfd_braking": {"rfd_0_50_n_s": None, "rfd_0_100_n_s": None, "rfd_0_150_n_s": None},
         "rfd_propulsive": {"rfd_0_50_n_s": None, "rfd_0_100_n_s": None, "rfd_0_150_n_s": None},
+        "quiet_standing_balance": bilateral_asymmetry(None, None),
         "bilateral": {
+            "braking_impulse": bilateral_asymmetry(None, None),
             "braking_peak_force": bilateral_asymmetry(None, None),
             "propulsive_peak_power": bilateral_asymmetry(None, None),
+            "concentric_impulse": bilateral_asymmetry(None, None),
             "concentric_net_impulse": bilateral_asymmetry(None, None),
             "contact_total_impulse": bilateral_asymmetry(None, None),
         },
@@ -1206,6 +1199,10 @@ def _analyze_single_trial(
         span = max(2, round(fs * .04))
         threshold = baseline + max(15, 5 * noise)
         runs = _runs_bool(motion > threshold, span)
+        if tt == "SL_IMTP" and runs and channel_info:
+            pull_start = rest + runs[0][0]
+            pull_end = rest + runs[-1][1]
+            _check_sl_touch(pull_start, pull_end, ref_bw_kg * G_ACCEL if ref_bw_kg else None)
         reason = ""
         if n < rest + span or noise > max(10, abs(baseline) * .05):
             reason = "保留至少 0.4 秒稳定起始段后再施力"
@@ -1269,7 +1266,7 @@ def _analyze_single_trial(
         metrics["bw_kg"] = round(bw_kg, 3)
         metrics["bw_n"] = round(bw_n, 2)
 
-        flight_s = (idx_land - idx_to) * dt
+        flight_s = float(t_s[idx_land] - t_s[idx_to])
         flight_ms = flight_s * 1000.0
         h_ft_cm_raw = (G_ACCEL * (flight_s ** 2) / 8.0) * 100.0
         metrics["flight_ms"] = round(flight_ms, 2)
@@ -1277,6 +1274,10 @@ def _analyze_single_trial(
         metrics["h_ft_cm"] = round(h_ft_cm_raw, 2)
         metrics["events_s"]["takeoff_s"] = round(float(t_s[idx_to]), 4)
         metrics["events_s"]["landing_s"] = round(float(t_s[idx_land]), 4)
+        if tt not in ("SL_CMJ", "SL_SJ"):
+            metrics["quiet_standing_balance"] = bilateral_asymmetry(
+                float(np.mean(fz_l[q_start:q_end])), float(np.mean(fz_r[q_start:q_end]))
+            )
 
         # Landing peak force in first 200ms after landing
         w_land_200 = min(n - idx_land, max(1, int(round(0.200 * fs))))
@@ -1299,7 +1300,7 @@ def _analyze_single_trial(
             best_quiet_run = max(near_runs, key=lambda r: r[1] - r[0]) if near_runs else (
                 max(stable_runs, key=lambda r: r[1] - r[0]) if stable_runs else (q_start, q_end)
             )
-            quiet_dur_s = (best_quiet_run[1] - best_quiet_run[0]) * dt
+            quiet_dur_s = float(t_s[min(n - 1, best_quiet_run[1])] - t_s[best_quiet_run[0]])
             metrics["sj_quiet_duration_s"] = round(quiet_dur_s, 3)
 
             if quiet_dur_s + 1e-6 < sj_min_quiet_s:
@@ -1311,8 +1312,8 @@ def _analyze_single_trial(
                     "test_time": raw_trial["test_time"],
                     "test_type": tt,
                     "trial_index": t_idx,
-                    "tested_leg": None,
-                    "channel": None,
+                    "tested_leg": tested_leg if tt == "SL_SJ" else None,
+                    "channel": channel_info if tt == "SL_SJ" else None,
                     "alignment": al["alignment"],
                     "is_prefiltered": raw_trial["is_prefiltered"],
                     "filter_applied": filter_applied,
@@ -1324,9 +1325,11 @@ def _analyze_single_trial(
                     "metrics": metrics,
                     "series": _build_downsampled_series(t_s, fz_tot, fz_l, fz_r, None, bw_n, anchor_idx=idx_to),
                 }
+            if quiet_dur_s < 1.2:
+                qc_warnings.append(f"静蹲停顿约 {quiet_dur_s:.2f} s（已达标计分，建议下次静停 1.2–1.5 s 更稳）。")
 
-            # Local baseline on the verified >=2s quiet hold immediately preceding movement
-            hold_s = max(best_quiet_run[0], best_quiet_run[1] - int(round(1.0 * fs)))
+            # Local baseline on the verified quiet hold immediately preceding movement
+            hold_s = max(best_quiet_run[0], best_quiet_run[1] - int(round(min(1.0, quiet_dur_s) * fs)))
             hold_seg = fz_tot[hold_s : best_quiet_run[1]]
             if hold_seg.size >= 20:
                 bw_n = float(np.mean(hold_seg))
@@ -1336,7 +1339,7 @@ def _analyze_single_trial(
                 metrics["bw_n"] = round(bw_n, 2)
 
             thresh = max(14.0, 4.5 * sigma_q)
-            search_s = max(best_quiet_run[0] + int(round(0.5 * fs)), best_quiet_run[1] - int(round(0.15 * fs)))
+            search_s = max(best_quiet_run[0] + int(round(0.35 * fs)), best_quiet_run[1] - int(round(0.15 * fs)))
             win_sus = max(8, int(round(0.015 * fs)))
             idx_onset = best_quiet_run[1]
             for i in range(search_s, max(search_s, idx_to - int(round(0.06 * fs)) - win_sus)):
@@ -1344,14 +1347,11 @@ def _analyze_single_trial(
                     idx_onset = max(best_quiet_run[0], i - int(round(0.020 * fs)))
                     break
 
+            t_seg = t_s[idx_onset : idx_to + 1]
             seg_f = fz_tot[idx_onset : idx_to + 1]
             acc = (seg_f - bw_n) / bw_kg
-            vel = np.zeros_like(acc)
-            if acc.size > 1:
-                vel[1:] = np.cumsum(0.5 * (acc[:-1] + acc[1:]) * dt)
-            disp = np.zeros_like(vel)
-            if vel.size > 1:
-                disp[1:] = np.cumsum(0.5 * (vel[:-1] + vel[1:]) * dt)
+            vel = cumulative_integrate(acc, t_s=t_seg, dt=dt)
+            disp = cumulative_integrate(vel, t_s=t_seg, dt=dt)
 
             pre_dip_cm = abs(min(0.0, float(np.min(disp)))) * 100.0
             pre_dip_vel = abs(min(0.0, float(np.min(vel))))
@@ -1403,9 +1403,9 @@ def _analyze_single_trial(
 
             # Propulsion start index for SJ
             idx_prop_start = idx_onset + int(np.argmin(disp)) if not is_standard else idx_onset
-            ttt_s = (idx_to - idx_onset) * dt
-            prop_s = (idx_to - idx_prop_start) * dt
-            net_imp = float(trapezoid(seg_f - bw_n, dx=dt))
+            ttt_s = float(t_s[idx_to] - t_s[idx_onset])
+            prop_s = float(t_s[idx_to] - t_s[idx_prop_start])
+            net_imp = integrate_series(seg_f - bw_n, t_s=t_seg, dt=dt)
             v_to = net_imp / bw_kg
             h_imp_cm_raw = ((v_to ** 2) / (2.0 * G_ACCEL) * 100.0) if v_to > 0 else None
             if h_imp_cm_raw is None or ttt_s <= 0.05:
@@ -1416,8 +1416,8 @@ def _analyze_single_trial(
                     "test_time": raw_trial["test_time"],
                     "test_type": tt,
                     "trial_index": t_idx,
-                    "tested_leg": None,
-                    "channel": None,
+                    "tested_leg": tested_leg if tt == "SL_SJ" else None,
+                    "channel": channel_info if tt == "SL_SJ" else None,
                     "alignment": al["alignment"],
                     "is_prefiltered": raw_trial["is_prefiltered"],
                     "filter_applied": filter_applied,
@@ -1432,13 +1432,23 @@ def _analyze_single_trial(
 
             prop_f = fz_tot[idx_prop_start : idx_to + 1]
             prop_v = vel[(idx_prop_start - idx_onset) :]
+            t_prop = t_s[idx_prop_start : idx_to + 1]
             pf_n = float(np.max(prop_f))
             mean_f_n = float(np.mean(prop_f))
             pp_w_kg = float(np.max(prop_f * prop_v)) / bw_kg
             rfd_sj = _segmented_rfd(fz_tot, idx_prop_start, idx_to, fs)
 
-            j_con_l = float(trapezoid(fz_l[idx_prop_start : idx_to + 1] - 0.5 * bw_n, dx=dt))
-            j_con_r = float(trapezoid(fz_r[idx_prop_start : idx_to + 1] - 0.5 * bw_n, dx=dt))
+            # Use total per-plate propulsive impulse (immune to 0.5*BW bias & negative-value distortion)
+            j_con_l = integrate_series(fz_l[idx_prop_start : idx_to + 1], t_s=t_prop, dt=dt)
+            j_con_r = integrate_series(fz_r[idx_prop_start : idx_to + 1], t_s=t_prop, dt=dt)
+            con_asym_sj = bilateral_asymmetry(j_con_l, j_con_r)
+
+            if tt == "SL_SJ" and channel_info:
+                if _check_sl_touch(idx_onset - int(round(0.20 * fs)), idx_land + int(round(0.50 * fs)), bw_n):
+                    if qc_status == QC_VALID:
+                        qc_status = QC_REFERENCE
+                        qc_code = "SL_OPPOSITE_PLATE_TOUCH"
+                        qc_reason = "单腿静蹲起跳/落地期间另一侧板检测到触碰借力，列为仅参考试次"
 
             metrics.update(
                 h_imp_cm_raw=h_imp_cm_raw,
@@ -1454,19 +1464,22 @@ def _analyze_single_trial(
                 braking_ms=0.0,
                 propulsive_ms=round(prop_s * 1000.0, 1),
                 ttt_ms=round(ttt_s * 1000.0, 1),
-                rsi_mod=round((h_ft_cm_raw / 100.0) / ttt_s, 4),
+                rsi_mod=round((h_imp_cm_raw / 100.0) / ttt_s, 4),
                 rsi_mod_imp=round((h_imp_cm_raw / 100.0) / ttt_s, 4),
+                rsi_mod_ft=round((h_ft_cm_raw / 100.0) / ttt_s, 4),
                 rfd_propulsive={k: _r_or_none(v, 1) for k, v in rfd_sj.items()},
             )
             metrics["events_s"]["onset_s"] = round(float(t_s[idx_onset]), 4)
-            metrics["bilateral"]["concentric_net_impulse"] = bilateral_asymmetry(j_con_l, j_con_r)
+            if tt != "SL_SJ":
+                metrics["bilateral"]["concentric_impulse"] = con_asym_sj
+                metrics["bilateral"]["concentric_net_impulse"] = con_asym_sj
 
             phases_ms.update(
                 onset=0.0,
                 unweighting_end=0.0,
                 braking_end=0.0,
                 takeoff=round(ttt_s * 1000.0, 1),
-                landing=round((idx_land - idx_onset) * dt * 1000.0, 1),
+                landing=round(float(t_s[idx_land] - t_s[idx_onset]) * 1000.0, 1),
                 unweighting_dur=0.0,
                 braking_dur=0.0,
                 propulsive_dur=round(prop_s * 1000.0, 1),
@@ -1474,7 +1487,7 @@ def _analyze_single_trial(
             )
             vel_full = np.zeros(n, dtype=np.float64)
             vel_full[idx_onset : idx_to + 1] = vel
-            vel_full[idx_to:idx_land] = v_to - G_ACCEL * (np.arange(idx_land - idx_to) * dt)
+            vel_full[idx_to:idx_land] = v_to - G_ACCEL * (t_s[idx_to:idx_land] - t_s[idx_to])
 
             return {
                 "athlete_id": raw_trial["athlete_id"],
@@ -1483,8 +1496,8 @@ def _analyze_single_trial(
                 "test_time": raw_trial["test_time"],
                 "test_type": tt,
                 "trial_index": t_idx,
-                "tested_leg": None,
-                "channel": None,
+                "tested_leg": tested_leg if tt == "SL_SJ" else None,
+                "channel": channel_info if tt == "SL_SJ" else None,
                 "alignment": al["alignment"],
                 "is_prefiltered": raw_trial["is_prefiltered"],
                 "filter_applied": filter_applied,
@@ -1539,16 +1552,15 @@ def _analyze_single_trial(
                 "series": _build_downsampled_series(t_s, fz_tot, fz_l, fz_r, None, bw_n),
             }
 
+        t_seg = t_s[idx_onset : idx_to + 1]
         seg_f = fz_tot[idx_onset : idx_to + 1]
         acc = (seg_f - bw_n) / bw_kg
-        vel = np.zeros_like(acc)
-        vel[1:] = np.cumsum(0.5 * (acc[:-1] + acc[1:]) * dt)
-        disp = np.zeros_like(vel)
-        disp[1:] = np.cumsum(0.5 * (vel[:-1] + vel[1:]) * dt)
+        vel = cumulative_integrate(acc, t_s=t_seg, dt=dt)
+        disp = cumulative_integrate(vel, t_s=t_seg, dt=dt)
 
         rel_min_v = int(np.argmin(vel))
         rel_brake_end = int(np.argmin(disp))
-        net_imp = float(trapezoid(seg_f - bw_n, dx=dt))
+        net_imp = integrate_series(seg_f - bw_n, t_s=t_seg, dt=dt)
         v_to = net_imp / bw_kg
 
         if rel_min_v <= 0 or rel_brake_end <= rel_min_v or rel_brake_end >= len(vel) - 2 or v_to <= 0.3:
@@ -1578,16 +1590,18 @@ def _analyze_single_trial(
 
         idx_unw_end = idx_onset + rel_min_v
         idx_brake_end = idx_onset + rel_brake_end
-        unw_ms = (idx_unw_end - idx_onset) * dt * 1000.0
-        brake_ms = (idx_brake_end - idx_unw_end) * dt * 1000.0
-        prop_ms = (idx_to - idx_brake_end) * dt * 1000.0
-        ttt_s = (idx_to - idx_onset) * dt
+        unw_ms = float(t_s[idx_unw_end] - t_s[idx_onset]) * 1000.0
+        brake_ms = float(t_s[idx_brake_end] - t_s[idx_unw_end]) * 1000.0
+        prop_ms = float(t_s[idx_to] - t_s[idx_brake_end]) * 1000.0
+        ttt_s = float(t_s[idx_to] - t_s[idx_onset])
         ttt_ms = ttt_s * 1000.0
 
         h_imp_cm_raw = (v_to ** 2) / (2.0 * G_ACCEL) * 100.0
 
         prop_f = fz_tot[idx_brake_end : idx_to + 1]
         prop_v = vel[rel_brake_end:]
+        t_brake = t_s[idx_unw_end : idx_brake_end + 1]
+        t_prop = t_s[idx_brake_end : idx_to + 1]
         prop_p = prop_f * prop_v
         pf_n = float(np.max(prop_f))
         mean_f_n = float(np.mean(prop_f))
@@ -1597,45 +1611,66 @@ def _analyze_single_trial(
         rfd_br = _segmented_rfd(fz_tot, idx_unw_end, idx_brake_end, fs)
         rfd_pr = _segmented_rfd(fz_tot, idx_brake_end, idx_to, fs)
 
-        # Bilateral 3-metric suite for bilateral CMJ / CMJA
+        # Bilateral suite for bilateral CMJ / CMJA:
+        #   - Braking & Concentric asymmetries use TOTAL per-plate impulse (no 0.5*BW bias, immune to micro phase lag)
+        #   - Braking Peak Force & Propulsive Peak Power use INDEPENDENT per-plate phase peaks
         if tt in ("CMJ", "CMJA"):
-            # Independent peaks on each plate within the same concentric phase.
             metrics["cmj_pf_l_n"] = round(float(np.max(fz_l[idx_brake_end:idx_to + 1])), 2)
             metrics["cmj_pf_r_n"] = round(float(np.max(fz_r[idx_brake_end:idx_to + 1])), 2)
-            # 1) Braking peak force at total braking peak instant
-            brake_tot = fz_tot[idx_unw_end : idx_brake_end + 1]
-            idx_bpf = idx_unw_end + int(np.argmax(brake_tot))
+            j_brake_l = integrate_series(fz_l[idx_unw_end : idx_brake_end + 1], t_s=t_brake, dt=dt)
+            j_brake_r = integrate_series(fz_r[idx_unw_end : idx_brake_end + 1], t_s=t_brake, dt=dt)
+            metrics["bilateral"]["braking_impulse"] = bilateral_asymmetry(j_brake_l, j_brake_r)
             metrics["bilateral"]["braking_peak_force"] = bilateral_asymmetry(
-                float(fz_l[idx_bpf]), float(fz_r[idx_bpf])
+                float(np.max(fz_l[idx_unw_end : idx_brake_end + 1])),
+                float(np.max(fz_r[idx_unw_end : idx_brake_end + 1])),
             )
-            # 2) Propulsive peak power at total peak power instant
-            idx_pp = idx_brake_end + idx_pp_rel
-            v_pp = max(1e-6, float(vel[idx_pp - idx_onset]))
+            prop_v_pos = np.maximum(0.0, prop_v)
             metrics["bilateral"]["propulsive_peak_power"] = bilateral_asymmetry(
-                float(fz_l[idx_pp]) * v_pp, float(fz_r[idx_pp]) * v_pp
+                float(np.max(fz_l[idx_brake_end : idx_to + 1] * prop_v_pos)),
+                float(np.max(fz_r[idx_brake_end : idx_to + 1] * prop_v_pos)),
             )
-            # 3) Concentric net impulse assuming each plate bears 0.5 * BW_N
-            j_con_l = float(trapezoid(fz_l[idx_brake_end : idx_to + 1] - 0.5 * bw_n, dx=dt))
-            j_con_r = float(trapezoid(fz_r[idx_brake_end : idx_to + 1] - 0.5 * bw_n, dx=dt))
-            metrics["bilateral"]["concentric_net_impulse"] = bilateral_asymmetry(j_con_l, j_con_r)
+            j_con_l = integrate_series(fz_l[idx_brake_end : idx_to + 1], t_s=t_prop, dt=dt)
+            j_con_r = integrate_series(fz_r[idx_brake_end : idx_to + 1], t_s=t_prop, dt=dt)
+            con_bil = bilateral_asymmetry(j_con_l, j_con_r)
+            metrics["bilateral"]["concentric_impulse"] = con_bil
+            metrics["bilateral"]["concentric_net_impulse"] = con_bil
 
         # Extra CMJ biomechanical detail for Channel B compatibility
         concentric_net_arr = seg_f[rel_brake_end:] - bw_n
-        con_samples = np.arange(len(concentric_net_arr))
+        con_t_rel = t_prop - t_prop[0]
 
-        def _imp_sub(end_pos: float) -> float:
-            idxs = np.append(np.arange(0, end_pos), end_pos)
-            return float(trapezoid(np.interp(idxs, con_samples, concentric_net_arr), x=idxs * dt))
+        def _imp_sub_t(end_s: float) -> float:
+            if con_t_rel.size < 2 or end_s <= 0.0:
+                return 0.0
+            mask_in = con_t_rel < end_s
+            ts_sub = np.append(con_t_rel[mask_in], end_s)
+            ys_sub = np.interp(ts_sub, con_t_rel, concentric_net_arr)
+            return float(trapezoid(ys_sub, x=ts_sub))
 
-        con_total_ns = float(trapezoid(concentric_net_arr, dx=dt))
-        p1_ns = _imp_sub(con_samples[-1] / 2.0) if con_samples.size > 2 else con_total_ns * 0.5
+        con_total_ns = integrate_series(concentric_net_arr, t_s=t_prop, dt=dt)
+        p1_ns = _imp_sub_t(float(con_t_rel[-1]) / 2.0) if con_t_rel.size > 2 else con_total_ns * 0.5
         ecc_seg = seg_f[: rel_brake_end + 1]
         depth_cm = abs(float(np.min(disp))) * 100.0
         fv0_n = float(seg_f[rel_brake_end])
 
+        ft_imp_diff = h_ft_cm_raw - h_imp_cm_raw
+        action_cues = detect_cmj_action_cues(
+            fz_tot, fz_l, fz_r, bw_n, fs,
+            idx_onset=idx_onset, idx_unw_end=idx_unw_end, idx_brake_end=idx_brake_end,
+            idx_to=idx_to, idx_land=idx_land,
+            h_imp_cm=h_imp_cm_raw, h_ft_cm=h_ft_cm_raw,
+            t_s=t_s, is_single_leg=(tt == "SL_CMJ"),
+        )
+        if ft_imp_diff > 5.0:
+            qc_warnings.append(
+                f"腾空法跳高 ({h_ft_cm_raw:.1f} cm) 比冲量法 ({h_imp_cm_raw:.1f} cm) 高出 {ft_imp_diff:.1f} cm，疑似落地屈膝收腿，已采用冲量法主成绩。"
+            )
+
         metrics.update(
             h_imp_cm_raw=h_imp_cm_raw,
             h_imp_cm=round(h_imp_cm_raw, 2),
+            ft_imp_diff_cm=round(ft_imp_diff, 2),
+            knee_tuck_suspected=bool(ft_imp_diff > 5.0),
             takeoff_vel_m_s=round(v_to, 3),
             net_impulse_ns=round(net_imp, 2),
             pf_n=round(pf_n, 1),
@@ -1647,8 +1682,9 @@ def _analyze_single_trial(
             braking_ms=round(brake_ms, 1),
             propulsive_ms=round(prop_ms, 1),
             ttt_ms=round(ttt_ms, 1),
-            rsi_mod=round((h_ft_cm_raw / 100.0) / ttt_s, 4),
+            rsi_mod=round((h_imp_cm_raw / 100.0) / ttt_s, 4),
             rsi_mod_imp=round((h_imp_cm_raw / 100.0) / ttt_s, 4),
+            rsi_mod_ft=round((h_ft_cm_raw / 100.0) / ttt_s, 4),
             rfd_braking={k: _r_or_none(v, 1) for k, v in rfd_br.items()},
             rfd_propulsive={k: _r_or_none(v, 1) for k, v in rfd_pr.items()},
             cmj_depth_cm=round(depth_cm, 2),
@@ -1656,7 +1692,7 @@ def _analyze_single_trial(
             cmj_p1_ns=round(p1_ns, 4),
             cmj_p2_ns=round(con_total_ns - p1_ns, 4),
             cmj_con_impulse_ns=round(con_total_ns, 4),
-            cmj_con_impulse_100ms_ns=round(_imp_sub(0.10 * fs), 4) if prop_ms >= 100.0 else None,
+            cmj_con_impulse_100ms_ns=round(_imp_sub_t(0.10), 4) if prop_ms >= 100.0 else None,
             cmj_fv0_n_kg=round(fv0_n / bw_kg, 3),
             cmj_edrfd_n_s_kg=round((fv0_n - float(seg_f[rel_min_v])) / max(1e-4, brake_ms / 1000.0) / bw_kg, 2),
             cmj_ecc_peak_power_w_kg=round(float(np.max(np.abs(ecc_seg * vel[: rel_brake_end + 1]))) / bw_kg, 2),
@@ -1668,7 +1704,7 @@ def _analyze_single_trial(
             unweighting_end=round(unw_ms, 1),
             braking_end=round(unw_ms + brake_ms, 1),
             takeoff=round(ttt_ms, 1),
-            landing=round((idx_land - idx_onset) * dt * 1000.0, 1),
+            landing=round(float(t_s[idx_land] - t_s[idx_onset]) * 1000.0, 1),
             unweighting_dur=round(unw_ms, 1),
             braking_dur=round(brake_ms, 1),
             propulsive_dur=round(prop_ms, 1),
@@ -1677,15 +1713,16 @@ def _analyze_single_trial(
 
         vel_full = np.zeros(n, dtype=np.float64)
         vel_full[idx_onset : idx_to + 1] = vel
-        vel_full[idx_to:idx_land] = v_to - G_ACCEL * (np.arange(idx_land - idx_to) * dt)
+        vel_full[idx_to:idx_land] = v_to - G_ACCEL * (t_s[idx_to:idx_land] - t_s[idx_to])
 
         qc_status = QC_VALID
         qc_code = "VALID"
         qc_reason = "有效计分试次"
-        if tt == "SL_CMJ" and channel_info and channel_info["opposite_plate_touch"]:
-            qc_status = QC_REFERENCE
-            qc_code = "SL_OPPOSITE_PLATE_TOUCH"
-            qc_reason = "单腿起跳/落地期间另一侧板检测到触碰借力，列为仅参考试次"
+        if tt == "SL_CMJ" and channel_info:
+            if _check_sl_touch(idx_onset - int(round(0.20 * fs)), idx_land + int(round(0.50 * fs)), bw_n):
+                qc_status = QC_REFERENCE
+                qc_code = "SL_OPPOSITE_PLATE_TOUCH"
+                qc_reason = "单腿起跳/落地期间另一侧板检测到触碰借力，列为仅参考试次"
 
         mf = compute_bilateral_mfdxa(fz_l[idx_onset:idx_to], fz_r[idx_onset:idx_to], fs=int(round(fs))) if tt in ("CMJ", "CMJA") else {"available": False}
 
@@ -1705,6 +1742,7 @@ def _analyze_single_trial(
             "qc_code": qc_code,
             "qc_reason": qc_reason,
             "qc_warnings": qc_warnings,
+            "action_cues": action_cues,
             "phases_ms": phases_ms,
             "metrics": metrics,
             "multifractal": mf,
@@ -1745,8 +1783,8 @@ def _analyze_single_trial(
             c_start = true_flights[k - 1][1]
             c_end = true_flights[k][0]
             f_start, f_end = true_flights[k]
-            gct_s = (c_end - c_start) * dt
-            fl_s = (f_end - f_start) * dt
+            gct_s = float(t_s[c_end] - t_s[c_start])
+            fl_s = float(t_s[f_end] - t_s[f_start])
             gct_ms = gct_s * 1000.0
             fl_ms = fl_s * 1000.0
             # Check if contact had a pseudo-flight break or standing pause (> 750 ms)
@@ -1756,8 +1794,9 @@ def _analyze_single_trial(
             h_cm = (G_ACCEL * (fl_s ** 2) / 8.0) * 100.0
             rsi_jh = (h_cm / 100.0) / gct_s
             ft_gct = fl_s / gct_s
-            jl = float(trapezoid(fz_l[c_start : c_end + 1], dx=dt))
-            jr = float(trapezoid(fz_r[c_start : c_end + 1], dx=dt))
+            t_c = t_s[c_start : c_end + 1]
+            jl = integrate_series(fz_l[c_start : c_end + 1], t_s=t_c, dt=dt)
+            jr = integrate_series(fz_r[c_start : c_end + 1], t_s=t_c, dt=dt)
             asym_c = bilateral_asymmetry(jl, jr)
             pf_hop = float(np.max(fz_tot[c_start : c_end + 1]))
 
@@ -1830,12 +1869,20 @@ def _analyze_single_trial(
         mean_ft_gct = float(np.mean([x["ft_gct_raw"] for x in scored_hops]))
         mean_gct = float(np.mean([x["gct_ms"] for x in scored_hops]))
         mean_h = float(np.mean([x["height_cm_raw"] for x in scored_hops]))
-        asym_vals = [
-            x["contact_impulse_asymmetry"]["signed_asym_pct"]
+        tot_jl = sum(
+            x["contact_impulse_asymmetry"]["left"]
             for x in scored_hops
-            if x["contact_impulse_asymmetry"]["signed_asym_pct"] is not None
-        ]
-        rep_signed_asym = float(np.mean(asym_vals)) if asym_vals else None
+            if x["contact_impulse_asymmetry"]["left"] is not None
+            and x["contact_impulse_asymmetry"]["right"] is not None
+        )
+        tot_jr = sum(
+            x["contact_impulse_asymmetry"]["right"]
+            for x in scored_hops
+            if x["contact_impulse_asymmetry"]["left"] is not None
+            and x["contact_impulse_asymmetry"]["right"] is not None
+        )
+        pogo_bil = bilateral_asymmetry(tot_jl, tot_jr) if (tot_jl > 0 and tot_jr > 0) else bilateral_asymmetry(None, None)
+        rep_signed_asym = pogo_bil["signed_asym_pct"]
 
         metrics.update(
             h_ft_cm_raw=mean_h,
@@ -1847,10 +1894,7 @@ def _analyze_single_trial(
             pogo_best_height_cm=round(max(x["height_cm_raw"] for x in scored_hops), 2),
             pogo_mean_signed_asym_pct=_r_or_none(rep_signed_asym, 2),
         )
-        if rep_signed_asym is not None:
-            s_l = 50.0 + rep_signed_asym / 4.0
-            s_r = 50.0 - rep_signed_asym / 4.0
-            metrics["bilateral"]["contact_total_impulse"] = bilateral_asymmetry(s_l, s_r)
+        metrics["bilateral"]["contact_total_impulse"] = pogo_bil
 
         any_anom = any(not h["valid_for_scoring"] for h in raw_rebounds)
         if len(valid_hops) == target_hops and not any_anom and not pseudo_flights:
@@ -1947,8 +1991,8 @@ def _analyze_single_trial(
             }
 
         c1_s, c1_e, c2_s, _ = flights_between[0]
-        gct_s = (c1_e - c1_s) * dt
-        fl_s = (c2_s - c1_e) * dt
+        gct_s = float(t_s[c1_e] - t_s[c1_s])
+        fl_s = float(t_s[c2_s] - t_s[c1_e])
         gct_ms = gct_s * 1000.0
         fl_ms = fl_s * 1000.0
 
@@ -1977,13 +2021,15 @@ def _analyze_single_trial(
         h_ft_cm_raw = (G_ACCEL * (fl_s ** 2) / 8.0) * 100.0
         rsi_jh = (h_ft_cm_raw / 100.0) / gct_s
         ft_gct = fl_s / gct_s
-        jl = float(trapezoid(fz_l[c1_s : c1_e + 1], dx=dt))
-        jr = float(trapezoid(fz_r[c1_s : c1_e + 1], dx=dt))
+        t_c1 = t_s[c1_s : c1_e + 1]
+        jl = integrate_series(fz_l[c1_s : c1_e + 1], t_s=t_c1, dt=dt)
+        jr = integrate_series(fz_r[c1_s : c1_e + 1], t_s=t_c1, dt=dt)
         contact_asym = bilateral_asymmetry(jl, jr)
         contact_pf_n = float(np.max(fz_tot[c1_s : c1_e + 1]))
 
         metrics.update(
             drop_cm=drop_cm,
+            primary_height_method="flight_time",
             gct_ms=round(gct_ms, 2),
             flight_ms=round(fl_ms, 2),
             h_ft_cm_raw=h_ft_cm_raw,
@@ -2001,22 +2047,26 @@ def _analyze_single_trial(
             landing_s=round(float(t_s[c2_s]), 4),
         )
 
-        # Impulse-method jump height & relative kinetics when reference body mass is available
+        # Theoretical box-height impulse estimate (flight-time remains primary for DJ due to step-off drop variance)
         if ref_bw_kg is not None and ref_bw_kg > 0:
             ref_bw_n = ref_bw_kg * G_ACCEL
             seg_c = fz_tot[c1_s : c1_e + 1]
-            net_c_imp = float(trapezoid(seg_c - ref_bw_n, dx=dt))
+            net_c_imp = integrate_series(seg_c - ref_bw_n, t_s=t_c1, dt=dt)
             v_impact = math.sqrt(2.0 * G_ACCEL * (drop_cm / 100.0))
             acc_c = (seg_c - ref_bw_n) / ref_bw_kg
-            vel_c = np.full_like(acc_c, -v_impact)
-            if acc_c.size > 1:
-                vel_c[1:] = -v_impact + np.cumsum(0.5 * (acc_c[:-1] + acc_c[1:]) * dt)
-            disp_c = np.zeros_like(vel_c)
-            if vel_c.size > 1:
-                disp_c[1:] = np.cumsum(0.5 * (vel_c[:-1] + vel_c[1:]) * dt)
+            vel_c = -v_impact + cumulative_integrate(acc_c, t_s=t_c1, dt=dt)
+            disp_c = cumulative_integrate(vel_c, t_s=t_c1, dt=dt)
 
             v_to = net_c_imp / ref_bw_kg - v_impact
             h_imp_raw = ((v_to ** 2) / (2.0 * G_ACCEL) * 100.0) if v_to > 0 else None
+            drop_dev = (
+                h_imp_raw is None
+                or abs(h_imp_raw - h_ft_cm_raw) > max(8.0, 0.30 * h_ft_cm_raw)
+            )
+            if drop_dev:
+                qc_warnings.append(
+                    f"下箱实际下落高度可能偏离标称箱高 {drop_cm:g} cm（理论冲量估算与腾空法差异较大），DJ 跳高与 RSI 已按腾空法为主口径。"
+                )
             rel_turn = int(np.argmin(disp_c))
             prop_f = seg_c[rel_turn:] if rel_turn < seg_c.size - 1 else seg_c
             prop_v = np.maximum(0.0, vel_c[rel_turn:] if rel_turn < vel_c.size - 1 else vel_c)
@@ -2027,6 +2077,7 @@ def _analyze_single_trial(
             metrics.update(
                 h_imp_cm_raw=h_imp_raw,
                 h_imp_cm=_r_or_none(h_imp_raw, 2),
+                drop_height_deviation_suspected=bool(drop_dev),
                 takeoff_vel_m_s=_r_or_none(v_to if v_to > 0 else None, 3),
                 net_impulse_ns=round(net_c_imp, 2),
                 pf_n=round(pf_prop_n, 1),
@@ -2035,14 +2086,15 @@ def _analyze_single_trial(
                 mean_f_bw=round(mean_prop_n / ref_bw_n, 3),
                 peak_power_w_kg=_r_or_none(pp_w_kg, 2),
             )
+            turn_ms = float(t_c1[rel_turn] - t_c1[0]) * 1000.0
             phases_ms.update(
                 onset=0.0,
                 unweighting_end=0.0,
-                braking_end=round(rel_turn * dt * 1000.0, 1),
+                braking_end=round(turn_ms, 1),
                 takeoff=round(gct_ms, 1),
-                landing=round((c2_s - c1_s) * dt * 1000.0, 1),
-                braking_dur=round(rel_turn * dt * 1000.0, 1),
-                propulsive_dur=round((c1_e - c1_s - rel_turn) * dt * 1000.0, 1),
+                landing=round(float(t_s[c2_s] - t_s[c1_s]) * 1000.0, 1),
+                braking_dur=round(turn_ms, 1),
+                propulsive_dur=round(max(0.0, gct_ms - turn_ms), 1),
                 flight_dur=round(fl_ms, 1),
             )
         else:
@@ -2159,21 +2211,15 @@ def _analyze_single_trial(
         ref_bw_n = eff_bw_kg * G_ACCEL
         metrics["landing_pf_bw"] = round(land_pf_n / ref_bw_n, 3)
 
-        win_1s = max(10, int(round(1.00 * fs)))
         lo_band = 0.95 * ref_bw_n
         hi_band = 1.05 * ref_bw_n
-        in_band = (obs >= lo_band) & (obs <= hi_band)
-
-        rel_stable_start: int | None = None
-        if obs.size >= win_1s:
-            csum = np.concatenate([[0], np.cumsum(in_band.astype(np.int32))])
-            ok_mask = (csum[win_1s:] - csum[:-win_1s]) == win_1s
-            ok_idxs = np.flatnonzero(ok_mask)
-            if ok_idxs.size > 0:
-                rel_stable_start = int(ok_idxs[0])
+        obs_t_s = t_s[idx_touch:]
+        rel_stable_start, tts_s_val, win_hold = compute_tts_stability(
+            obs, ref_bw_n, fs, hold_s=0.50, t_s=obs_t_s
+        )
 
         # Check if test foot left the plate (<20N for >=15ms) BEFORE stabilization was achieved
-        check_end = (rel_stable_start + win_1s) if rel_stable_start is not None else obs.size
+        check_end = (rel_stable_start + win_hold) if rel_stable_start is not None else obs.size
         leave_runs = _runs_bool(obs[:check_end] < 20.0, max(3, int(round(0.015 * fs))))
         if leave_runs:
             return {
@@ -2197,7 +2243,7 @@ def _analyze_single_trial(
                 "series": _build_downsampled_series(t_s, fz_tot, fz_l, fz_r, None, ref_bw_n, anchor_idx=idx_touch),
             }
 
-        if rel_stable_start is None:
+        if rel_stable_start is None or tts_s_val is None:
             return {
                 "athlete_id": raw_trial["athlete_id"],
                 "athlete_name": raw_trial["athlete_name"],
@@ -2212,28 +2258,29 @@ def _analyze_single_trial(
                 "filter_applied": filter_applied,
                 "qc_status": QC_INVALID,
                 "qc_code": "TTS_UNSTABLE_WINDOW",
-                "qc_reason": "未取得稳定时间（观察期内未连续 1.00 s 保持在参考体重 ±5% 区间）",
+                "qc_reason": "未取得稳定时间（观察期内未连续 0.50 s 保持在参考体重 ±5% 区间）",
                 "qc_warnings": qc_warnings,
                 "phases_ms": phases_ms,
                 "metrics": metrics,
                 "series": _build_downsampled_series(t_s, fz_tot, fz_l, fz_r, None, ref_bw_n, anchor_idx=idx_touch),
             }
 
-        tts_s = rel_stable_start * dt
+        tts_s = tts_s_val
         tts_ms = tts_s * 1000.0
         metrics["tts_s"] = round(tts_s, 3)
         metrics["tts_ms"] = round(tts_ms, 1)
         metrics["tts_stable_start_s"] = round(float(t_s[idx_touch + rel_stable_start]), 4)
-        metrics["tts_stable_confirm_s"] = round(float(t_s[min(n - 1, idx_touch + rel_stable_start + win_1s)]), 4)
+        metrics["tts_stable_confirm_s"] = round(float(t_s[min(n - 1, idx_touch + rel_stable_start + win_hold)]), 4)
         phases_ms.update(landing=0.0)
 
         qc_status = QC_VALID
         qc_code = "TTS_VALID"
-        qc_reason = f"连续 1.00 s 保持于参考体重 ±5% ({lo_band:.0f}–{hi_band:.0f} N)，稳定时间 {tts_s:.3f} s"
-        if channel_info and channel_info["opposite_plate_touch"]:
-            qc_status = QC_REFERENCE
-            qc_code = "TTS_OPPOSITE_TOUCH_REF"
-            qc_reason = "落地稳定期间另一侧板检测到受力，稳定时间列为仅参考"
+        qc_reason = f"连续 0.50 s 保持于参考体重 ±5% ({lo_band:.0f}–{hi_band:.0f} N)，稳定时间 {tts_s:.3f} s"
+        if channel_info:
+            if _check_sl_touch(idx_touch, min(n, idx_touch + rel_stable_start + win_hold), ref_bw_n):
+                qc_status = QC_REFERENCE
+                qc_code = "TTS_OPPOSITE_TOUCH_REF"
+                qc_reason = "落地判稳期间另一侧板检测到受力，稳定时间列为仅参考"
 
         return {
             "athlete_id": raw_trial["athlete_id"],
@@ -2271,7 +2318,7 @@ def isometric_channels(kind, left, right, fs, bw_kg, leg=None):
              is_prefiltered=True, leg_label=parse_leg_label(leg),
              aligned=dict(t_s=np.arange(left.size) / fs, fs=fs, fz_left=left, fz_right=right, alignment={})),
         ref_bw_kg=bw_kg, mass_source="manual_override", mass_drift_warning=None, allow_light_smooth=False,
-        sj_min_quiet_s=2.0)
+        sj_min_quiet_s=0.8)
     if trial["qc_status"] != QC_VALID:
         raise ValueError(trial["qc_reason"])
     return trial
@@ -2477,9 +2524,9 @@ def _aggregate_athlete_day(
                 if m_c.get("landing_pf_n") is not None and m_c.get("bw_kg")
                 else None
             ),
-            cmj_asym_ecc=_r_or_none(bil_c["braking_peak_force"]["signed_asym_pct"], 4),
+            cmj_asym_ecc=_r_or_none(bil_c["braking_impulse"]["signed_asym_pct"], 4),
             cmj_asym_power=_r_or_none(bil_c["propulsive_peak_power"]["signed_asym_pct"], 4),
-            cmj_asym_con=_r_or_none(bil_c["concentric_net_impulse"]["signed_asym_pct"], 4),
+            cmj_asym_con=_r_or_none(bil_c["concentric_impulse"]["signed_asym_pct"], 4),
         )
 
     if best_cmja is not None:
@@ -2589,8 +2636,13 @@ def _aggregate_athlete_day(
                 "bw_n": _r_or_none(rm.get("bw_n") or (eff_bw_kg * G_ACCEL if eff_bw_kg else None), 1),
                 "sigma_quiet_n": 1.5,
                 "onset_threshold_n": 15.0,
-                "zero_offset_n": 0.0,
+                "zero_offset_n": rm.get("zero_offset_n", 0.0),
+                "zero_offset_l_n": rm.get("zero_offset_l_n", 0.0),
+                "zero_offset_r_n": rm.get("zero_offset_r_n", 0.0),
+                "standing_left_pct": _r_or_none((rm.get("quiet_standing_balance") or {}).get("left_pct"), 1),
+                "standing_right_pct": _r_or_none((rm.get("quiet_standing_balance") or {}).get("right_pct"), 1),
             },
+            "action_cues": rep_wf_trial.get("action_cues", []),
             "phases_ms": rep_wf_trial["phases_ms"],
             "extracted_metrics": {
                 "cmj_h_cm": rm.get("h_imp_cm"),
@@ -2608,10 +2660,11 @@ def _aggregate_athlete_day(
                 "cmj_ecc_peak_power_w_kg": rm.get("cmj_ecc_peak_power_w_kg"),
                 "cmj_rsi_mod": rm.get("rsi_mod"),
                 "cmj_rsi_mod_imp": rm.get("rsi_mod_imp"),
+                "cmj_rsi_mod_ft": rm.get("rsi_mod_ft"),
                 "cmj_depth_cm": rm.get("cmj_depth_cm"),
-                "cmj_asym_ecc_pct": _r_or_none(rb["braking_peak_force"]["signed_asym_pct"], 2),
+                "cmj_asym_ecc_pct": _r_or_none(rb["braking_impulse"]["signed_asym_pct"], 2),
                 "cmj_asym_power_pct": _r_or_none(rb["propulsive_peak_power"]["signed_asym_pct"], 2),
-                "cmj_asym_con_pct": _r_or_none(rb["concentric_net_impulse"]["signed_asym_pct"], 2),
+                "cmj_asym_con_pct": _r_or_none(rb["concentric_impulse"]["signed_asym_pct"], 2),
                 "land_asym_pct": None,
                 "land_pf_bw": rm.get("landing_pf_bw"),
                 "tts_30_ms": clean_payload.get("tts_30_ms"),
@@ -2669,7 +2722,7 @@ def _aggregate_athlete_day(
                     mk: _r_or_none(mv, 1 if mk.endswith("_pct") else 2)
                     for mk, mv in best_cmj["metrics"]["bilateral"][k].items()
                 }
-                for k in ("braking_peak_force", "propulsive_peak_power", "concentric_net_impulse")
+                for k in ("braking_impulse", "braking_peak_force", "propulsive_peak_power", "concentric_impulse", "concentric_net_impulse")
             }
             if best_cmj is not None
             else None
@@ -2680,11 +2733,17 @@ def _aggregate_athlete_day(
                     mk: _r_or_none(mv, 1 if mk.endswith("_pct") else 2)
                     for mk, mv in best_cmja["metrics"]["bilateral"][k].items()
                 }
-                for k in ("braking_peak_force", "propulsive_peak_power", "concentric_net_impulse")
+                for k in ("braking_impulse", "braking_peak_force", "propulsive_peak_power", "concentric_impulse", "concentric_net_impulse")
             }
             if best_cmja is not None
             else None
         ),
+        "primary_cmj_source": (
+            {"test_type": primary_cmj["test_type"], "trial_index": primary_cmj["trial_index"]}
+            if primary_cmj is not None
+            else None
+        ),
+        "action_cues": primary_cmj.get("action_cues", []) if primary_cmj is not None else [],
         "single_leg_cmj": {
             "left_imp_cm": _r_or_none(best_sl_l["metrics"]["h_imp_cm_raw"], 2) if best_sl_l else None,
             "right_imp_cm": _r_or_none(best_sl_r["metrics"]["h_imp_cm_raw"], 2) if best_sl_r else None,
@@ -2744,7 +2803,7 @@ def process_partner_csv(
     bw_kg_override: float | None = None,
     default_is_prefiltered: bool = True,
     allow_light_smooth: bool = False,
-    sj_min_quiet_s: float = 2.0,
+    sj_min_quiet_s: float = 0.8,
     overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
@@ -2765,7 +2824,7 @@ def process_partner_csv(
                           sj_min_quiet_s=sj_min_quiet_s)
 
 
-def process_trials(parsed, *, bw_kg_override=None, allow_light_smooth=False, sj_min_quiet_s=2.0):
+def process_trials(parsed, *, bw_kg_override=None, allow_light_smooth=False, sj_min_quiet_s=0.8):
     """Pool compatible files before mass calibration and trial selection."""
     raw_trials = parsed["trials"]
 
@@ -2793,7 +2852,7 @@ def process_trials(parsed, *, bw_kg_override=None, allow_light_smooth=False, sj_
                 continue
             tt = rt["test_type"]
             if tt in ("SJ", "SJA", "SL_SJ", "CMJ", "CMJA", "SL_CMJ"):
-                fz_l, fz_r, fz_tot, _ = _auto_tare_dual(al["fz_left"], al["fz_right"], al["fs"])
+                fz_l, fz_r, fz_tot, *_ = _auto_tare_dual(al["fz_left"], al["fz_right"], al["fs"])
                 fl = _find_primary_flight(fz_tot, al["fs"], min_flight_s=0.08 if tt in ("SL_CMJ", "SL_SJ") else 0.10)
                 lim = fl[0] if fl is not None else int(fz_tot.size * 0.6)
                 cal = _calibrate_quiet_standing(fz_tot, al["fs"], lim)

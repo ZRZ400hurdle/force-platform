@@ -32,8 +32,9 @@ class CoachRadarTest(unittest.TestCase):
         right = [2.0 if v == 1140 else 1.0 for v in t]
         waveform = {"source_test_type": "CMJ", "series": {"t_ms": t, "fz_l_bw": left, "fz_r_bw": right},
                     "phases_ms": {"takeoff": 700, "landing": 1000}}
+        # Unified max-normalized asymmetry: (2.4 - 2.0) / 2.4 * 100 = 16.7% (strictly complementary to LSI 83.3%)
         self.assertEqual(landing_window(waveform),
-                         {"start": 1000, "end": 1200, "peak_ms": 1150, "pct": 18.2})
+                         {"start": 1000, "end": 1200, "peak_ms": 1150, "pct": 16.7})
         self.assertIsNone(landing_window({**waveform, "source_test_type": "SL_CMJ"}))
         self.assertIsNone(landing_window({**waveform, "series": {"t_ms": t[:120], "fz_l_bw": left, "fz_r_bw": right}}))
 

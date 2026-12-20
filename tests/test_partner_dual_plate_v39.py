@@ -276,8 +276,8 @@ class TestPartnerDualPlateUpgrade(unittest.TestCase):
     # Module 2 & 3: Trial-Level QC, Mass Backfill/Drift, Kinetics & Non-Zero-Imputation
     # =========================================================================
     def test_sj_quiet_baseline_and_three_tier_predip_grading(self):
-        # Trial 1: Quiet start < 2.0s (only 1.15s) -> SJ_INSUFFICIENT_QUIET (INVALID_FOR_SCORING)
-        t1, fl1, fr1 = _synth_sj(bw_kg=80.0, h_cm=44.0, fs=500, quiet_s=1.15, dip_n=0.0)
+        # Trial 1: Quiet start < 0.8s (only 0.45s) -> SJ_INSUFFICIENT_QUIET (INVALID_FOR_SCORING)
+        t1, fl1, fr1 = _synth_sj(bw_kg=80.0, h_cm=44.0, fs=500, quiet_s=0.45, dip_n=0.0)
         # Trial 2: Minor pre-dip (~1.3 cm / ~0.11 m/s) -> SJ_MINOR_PRE_DIP_REF (REFERENCE_ONLY, excluded from EUR!)
         t2, fl2, fr2 = _synth_sj(bw_kg=80.0, h_cm=45.0, fs=500, quiet_s=2.25, dip_n=68.0)
         # Trial 3: Obvious pre-dip (~3.4 cm / ~0.27 m/s) -> SJ_OBVIOUS_PRE_DIP (INVALID_FOR_SCORING, h_imp=None, h_ft kept!)
@@ -332,13 +332,14 @@ class TestPartnerDualPlateUpgrade(unittest.TestCase):
             places=1,
         )
 
-        # Verify unified bilateral asymmetry algebra on CMJ 3 metrics: |L - R| / ((L + R) / 2) * 100%
+        # Verify unified max-normalized bilateral asymmetry algebra on CMJ metrics: |L - R| / max(L, R) * 100%
         bil = sess["summary"]["bilateral_cmj"]
-        for key in ("braking_peak_force", "propulsive_peak_power", "concentric_net_impulse"):
+        for key in ("braking_impulse", "braking_peak_force", "propulsive_peak_power", "concentric_impulse", "concentric_net_impulse"):
             m = trs[4]["metrics"]["bilateral"][key]
             l_v, r_v = m["left"], m["right"]
-            expected_asym = abs(l_v - r_v) / ((l_v + r_v) / 2.0) * 100.0
+            expected_asym = abs(l_v - r_v) / max(l_v, r_v) * 100.0
             self.assertAlmostEqual(m["asym_pct"], expected_asym, places=6)
+            self.assertAlmostEqual(m["asym_pct"] + m["lsi_pct"], 100.0, places=6)
             self.assertAlmostEqual(m["left_pct"] + m["right_pct"], 100.0, places=6)
             self.assertIsNotNone(bil[key]["asym_pct"])
 

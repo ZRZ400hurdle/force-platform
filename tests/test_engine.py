@@ -78,9 +78,10 @@ class TestBiomechanicsWorkbench(unittest.TestCase):
         gate = validate_dirty_data(norm)
         self.assertFalse(gate["passed"])
         codes = {e["code"] for e in gate["errors"]}
+        warn_codes = {w["code"] for w in gate["warnings"]}
         self.assertIn("GATE_SJ_EXCEEDS_CMJ", codes)
         self.assertIn("GATE_SJ_PREDIP_WAVE", codes)
-        self.assertIn("GATE_IMTP_BELOW_SQ_BOUND", codes)
+        self.assertIn("WARN_IMTP_BELOW_SQ_BOUND", warn_codes)
         self.assertIn("GATE_TTS_UNSTABLE_END", codes)
 
     def test_reference_profile_a_math_and_p0_veto(self):

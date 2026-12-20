@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from .constants import G_ACCEL
+
 VERSION = "2026.12.16-v3.3"
 POSITIONS = {
     "basketball_guard": (0.60, 0.69, 0.80, 30, 35),
@@ -488,12 +490,26 @@ def extra_inputs(raw, pick):
 
 
 def mrsi(n):
-    h, t = n.get("cmj_h_ft_cm"), n.get("cmj_ttt_s")
-    if h is not None and t:
-        return round(h / 100 / t, 10)
+    """Compute mRSI strictly matching the active jump-height method so displayed H / TTT == mRSI."""
+    t = n.get("cmj_ttt_s")
+    method = n.get("cmj_height_method", "unspecified")
+    if t:
+        if method == "impulse":
+            h_m = (n["cmj_h_imp_cm"] / 100.0) if n.get("cmj_h_imp_cm") is not None else n.get("cmj_h_m")
+            if h_m is not None:
+                return round(h_m / t, 10)
+        elif method == "ft":
+            h_m = (n["cmj_h_ft_cm"] / 100.0) if n.get("cmj_h_ft_cm") is not None else n.get("cmj_h_m")
+            if h_m is not None:
+                return round(h_m / t, 10)
+        else:
+            if n.get("cmj_h_m") is not None:
+                return round(n["cmj_h_m"] / t, 10)
+            if n.get("cmj_h_ft_cm") is not None:
+                return round(n["cmj_h_ft_cm"] / 100.0 / t, 10)
     if n.get("reported_rsi_mod") is not None:
         return n["reported_rsi_mod"]
-    return round(n["cmj_h_m"] / t, 10) if n.get("cmj_h_m") and t else None
+    return None
 
 
 def validate(norm):
@@ -556,7 +572,7 @@ def apply_readiness(f, result, safety, bayes, quality):
         red |= bayes["triggered"]
     else:
         result.update(volume_coeff=.85 if m["flag"] == "YELLOW" else 1., intensity_coeff=1.)
-        result.update(light="AMBER" if safety["warning"] or not safety["complete"] else "GREEN")
+        result.update(light="AMBER" if safety["warning"] else "GREEN")
         result["coach_redlines"] = ["按个人基线跟踪", "保持测试协议一致", "结合主观状态复核"]
     if not quality["passed"]:
         alerts.append("数据校验未通过，暂停出课表")
@@ -574,12 +590,12 @@ def apply_readiness(f, result, safety, bayes, quality):
         if safety["veto"] or f["today"] == "WHITE" or not quality["passed"]:
             result.update(volume_coeff=0., intensity_coeff=0.)
         result.update(light="RED", light_label="红灯 · 暂缓高负荷")
-    elif not safety["complete"] or alerts or f["screen"] == "复核" or result["light"] == "AMBER":
+    elif safety["warning"] or alerts or f["screen"] == "复核" or result["light"] == "AMBER":
         result.update(light="AMBER", light_label="黄灯 · 需要复核")
     else:
         result.update(light="GREEN", light_label="绿灯 · 已测项未触发限制")
     if not safety["complete"] and not red:
-        alerts.append("四维记录未齐，不作联合判读")
+        alerts.append("部分风险项未测，仅按已测项判读")
     if red:
         alerts += ["今日先做同协议复测", "教练复核后再调整负荷"]
     result["coach_redlines"] = (alerts + result["coach_redlines"])[:3]
@@ -619,8 +635,8 @@ def extend_metrics(d, n):
     mcp_w_kg = d.get("cmj_peak_power_w_kg")
     mcp_is_est = False
     if mcp_w_kg is None and d.get("cmj_pf_bw") and d.get("cmj_h_cm"):
-        v_to = math.sqrt(max(0.0, 2.0 * 9.81 * (d["cmj_h_cm"] / 100.0)))
-        mcp_w_kg = round(0.55 * d["cmj_pf_bw"] * 9.81 * v_to, 1)
+        v_to = math.sqrt(max(0.0, 2.0 * G_ACCEL * (d["cmj_h_cm"] / 100.0)))
+        mcp_w_kg = round(0.55 * d["cmj_pf_bw"] * G_ACCEL * v_to, 1)
         mcp_is_est = True
     d["mcp_w_kg"] = mcp_w_kg
     d["mcp_is_est"] = mcp_is_est
@@ -630,7 +646,7 @@ def extend_metrics(d, n):
     if sl_l and sl_r and max(sl_l, sl_r) > 0:
         d["sl_cmj_asym_pct"] = round(abs(sl_l - sl_r) / max(sl_l, sl_r) * 100.0, 2)
         d["sl_cmj_signed_pct"] = round((sl_l - sl_r) / max(sl_l, sl_r) * 100.0, 2)
-        d["sl_cmj_bilateral_asym_pct"] = round(abs(sl_l - sl_r) / ((sl_l + sl_r) / 2.0) * 100.0, 2)
+        d["sl_cmj_bilateral_asym_pct"] = d["sl_cmj_asym_pct"]
         if d.get("sl_cmj_lsi_pct") is None:
             d["sl_cmj_lsi_pct"] = round(min(sl_l, sl_r) / max(sl_l, sl_r) * 100.0, 2)
         if n["cmj_protocol"] == "akimbo" and (n.get("cmj_h_m") or 0) > 0:

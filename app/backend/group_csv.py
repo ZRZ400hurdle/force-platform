@@ -127,6 +127,14 @@ def _import_scores(session, rows):
                 "arm_swing_gain_pct","reported_eur","prone_press_peak_n","ash_i_l_n","ash_i_r_n"):
         p.pop(key, None)
     jump_keys = {"CMJ":"cmj_h_cm","SJ":"sj_h_cm","CMJA":"cmja_h_cm","SJA":"sja_h_cm"}
+    cmj_kinetic_keys = (
+        "cmj_h_imp_cm", "cmj_h_ft_cm", "cmj_ttt_ms", "reported_rsi_mod", "cmj_pf_n",
+        "cmj_pf_l_n", "cmj_pf_r_n", "cmj_pf_bw", "cmj_peak_power_w_kg", "cmj_con_impulse_ns",
+        "cmj_con_impulse_100ms_ns", "cmj_p1_ns", "cmj_p2_ns", "cmj_epf_bw", "cmj_depth_cm",
+        "cmj_edrfd_n_s_kg", "cmj_ecc_peak_power_w_kg", "cmj_landing_peak_n_kg",
+        "cmj_asym_ecc", "cmj_asym_power", "cmj_asym_con",
+    )
+    primary_cmj_src = session.get("summary", {}).get("primary_cmj_source")
     uniform = {}
     notes = []
     for r in rows:
@@ -147,7 +155,32 @@ def _import_scores(session, rows):
                                  ("预下沉" if "PRE_DIP" in r["qc"] else "起点或动作异常") +
                                  "，主 EUR 使用设备原成绩，波形复算结果单列。")
             elif kind == "CMJ":
-                p.update(cmj_h_m=score/100, cmj_h_imp_cm=score, cmj_protocol="akimbo", cmj_height_method="impulse")
+                unit_l = (r.get("unit") or "").lower()
+                if "腾空" in unit_l or "ft" in unit_l or "flight" in unit_l:
+                    h_method = "ft"
+                elif "冲量" in unit_l or "imp" in unit_l:
+                    h_method = "impulse"
+                else:
+                    h_method = "impulse" if (primary_cmj_src and primary_cmj_src.get("test_type") == "CMJ") else "unspecified"
+                # Never mix adopted CMJ jump height with kinetics from a different trial or CMJA fallback!
+                matched_cmj_wf = (
+                    primary_cmj_src is not None
+                    and primary_cmj_src.get("test_type") == "CMJ"
+                    and primary_cmj_src.get("trial_index") == r["index"]
+                )
+                if not matched_cmj_wf:
+                    for k_drop in cmj_kinetic_keys:
+                        p.pop(k_drop, None)
+                    if primary_cmj_src is not None:
+                        notes.append(
+                            f"索引已采用 CMJ 第 {r['index']} 次成绩，与本地默认动力学试次"
+                            f"（{primary_cmj_src.get('test_type')} #{primary_cmj_src.get('trial_index')}）不同，已清空跨试次动力学字段避免混拼。"
+                        )
+                p.update(cmj_h_m=score/100, cmj_protocol="akimbo", cmj_height_method=h_method)
+                if h_method == "impulse":
+                    p["cmj_h_imp_cm"] = score
+                elif h_method == "ft":
+                    p["cmj_h_ft_cm"] = score
         elif kind == "TTS" and (r["box_cm"] or 30) == 30:
             p[f"tts_{side}_ms"] = score if "ms" in r["unit"].lower() else round(score*1000, 6)
             if r["mass_kg"]:

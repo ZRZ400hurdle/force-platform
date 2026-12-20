@@ -9,7 +9,9 @@ from scipy.integrate import cumulative_trapezoid, trapezoid
 from scipy.ndimage import uniform_filter1d
 from scipy.signal import find_peaks
 
-G = 9.80665
+from .constants import G_ACCEL as G
+from .signal_core import auto_tare_single_or_dual, compute_tts_stability, runs_bool
+
 JUMPS = ("DL-CMJ", "SL-CMJ-L", "SL-CMJ-R", "SJ")
 SLOTS = (*JUMPS, "DJ", "10-HOP", "IMTP", "LANDING")
 NAMES = {"startMs":"开始", "brakeMs":"刹车", "pushMs":"蹬地", "takeoffMs":"离地",
@@ -204,37 +206,12 @@ def diff(left, right):
 
 
 def _auto_tare_flight_floor(fs: float, f: np.ndarray, l: np.ndarray | None, r: np.ndarray | None, min_flight_s: float):
-    """#8: Automatically detects and removes small hardware zero-offset drift (-35N..+65N) when flight exceeds 20N."""
-    min_len = max(10, int(round(min_flight_s * fs)))
-    if runs(f < 20.0, min_len):
-        return f, l, r, 0.0
-    win = max(12, int(round(0.10 * fs)))
-    if len(f) < win * 3:
-        return f, l, r, 0.0
-    stride = max(1, win // 4)
-    best_med = None
-    best_slice = None
-    peak_f = float(np.max(f))
-    for i in range(0, len(f) - win + 1, stride):
-        seg = f[i : i + win]
-        sd = float(np.std(seg))
-        med = float(np.median(seg))
-        if sd < 6.0 and -35.0 <= med <= 65.0 and abs(med) >= 6.0 and med < 0.35 * peak_f:
-            if best_med is None or med < best_med:
-                best_med = med
-                best_slice = slice(i, i + win)
-    if best_med is None or best_slice is None:
-        return f, l, r, 0.0
-    f_corr = f - best_med
-    l_corr, r_corr = l, r
-    if l is not None and r is not None:
-        l_off = float(np.median(l[best_slice]))
-        r_off = best_med - l_off
-        l_corr = l - l_off
-        r_corr = r - r_off
-    if not runs(f_corr < 20.0, min_len):
-        return f, l, r, 0.0
-    return f_corr, l_corr, r_corr, round(best_med, 2)
+    """Per-plate independent auto-tare handling both large (>20N) and subtle/opposite-sign (±1.5..65N) drifts."""
+    f_corr, l_corr, r_corr, tot_off, l_off, r_off = auto_tare_single_or_dual(
+        f, l, r, fs, min_unloaded_s=min_flight_s, min_corr_n=1.5
+    )
+    rep_off = tot_off if abs(tot_off) >= max(abs(l_off), abs(r_off)) else (l_off if abs(l_off) >= abs(r_off) else r_off)
+    return f_corr, l_corr, r_corr, rep_off
 
 
 def _find_quietest_window(f: np.ndarray, fs: float, limit_idx: int) -> tuple[int, int]:
@@ -458,10 +435,10 @@ class Trial:
             self.notes.append("请提供体重或保留末端静站段，暂不能判断落地稳定时间。")
             return
         section = self.f[a:b+1]
-        steady = runs(abs(section-self.bw)<=.05*self.bw, .5*self.fs)
+        rel_idx, tts_s, _ = compute_tts_stability(section, self.bw, self.fs, hold_s=0.50)
         self.metrics.update(landingPeakBW=float(section.max()/self.bw),
-                            ttsMs=self.ms(steady[0][0]) if steady else None)
-        if not steady:
+                            ttsMs=round(tts_s * 1000.0, 5) if tts_s is not None else None)
+        if rel_idx is None:
             self.notes.append("未记录到持续站稳，请延长录制并复测。")
 
     def jump(self):

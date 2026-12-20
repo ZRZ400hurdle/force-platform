@@ -469,18 +469,30 @@ def validate_dirty_data(norm: dict[str, Any]) -> dict[str, Any]:
             "message": f"体重 {bw_kg:.1f}kg 处于青少年或大级别运动员区间，请结合年龄段解读常模。",
         })
 
-    # Rule 1: SJ height > CMJ height + 1.5 cm tolerance -> Pre-dip cheat
+    # Rule 1: SJ height > CMJ height
+    #   - Waveform-verified SJ (no pre-dip) or modest +1.5..+3.5cm gap -> soft warning (preserve real athlete data!)
+    #   - Unverified summary input with >3.5cm inversion -> hard review block (likely pre-dip cheat or swapped columns)
     cmj_h = norm.get("cmj_h_m")
     sj_h = norm.get("sj_h_m")
     if norm["cmj_protocol"] != "single" and cmj_h is not None and sj_h is not None:
         diff_cm = (sj_h - cmj_h) * 100.0
-        if diff_cm > 1.5:
+        waveform_verified_sj = (norm.get("vendor") == "dual_plate_partner") and (norm.get("sj_qc_status") == "valid")
+        if diff_cm > 3.5 and not waveform_verified_sj:
             errors.append({
                 "code": "GATE_SJ_EXCEEDS_CMJ",
                 "field": "sj_h_m",
                 "message": (
-                    f"SJ 高度 ({sj_h*100:.1f}cm) 反超 CMJ ({cmj_h*100:.1f}cm) 达 +{diff_cm:.1f}cm (>1.5cm 测量容差)，"
-                    "超出工作台复核线，请核对 SJ 静止起动、摆臂协议和数据顺序。"
+                    f"SJ 高度 ({sj_h*100:.1f}cm) 反超 CMJ ({cmj_h*100:.1f}cm) 达 +{diff_cm:.1f}cm (>3.5cm 复核线)，"
+                    "请核对 SJ 静止起动、摆臂协议和数据顺序。"
+                ),
+            })
+        elif diff_cm > 1.5:
+            warnings.append({
+                "code": "WARN_SJ_EXCEEDS_CMJ",
+                "field": "sj_h_m",
+                "message": (
+                    f"SJ 高度 ({sj_h*100:.1f}cm) 略高于 CMJ ({cmj_h*100:.1f}cm) +{diff_cm:.1f}cm，"
+                    "提示下蹲节奏偏慢或静止起动占优，已保留记录供复核。"
                 ),
             })
 
@@ -495,19 +507,29 @@ def validate_dirty_data(norm: dict[str, Any]) -> dict[str, Any]:
             ),
         })
 
-    # Rule 3: IMTP peak force below local review threshold of Squat 1RM
+    # Rule 3: IMTP physical floor vs Squat 1RM advisory check
+    #   - Hard-block ONLY when IMTP total peak <= 1.05*BW (physically impossible / forgot to add BW net-force)
+    #   - Soft-warn when IMTP < theoretical squat system load (common in grip-limited youth/female athletes!)
     imtp_pf_n = norm.get("imtp_pf_n")
     sq_1rm = norm.get("sq_1rm")
-    if imtp_pf_n is not None and sq_1rm is not None:
-        # Static system load at 1RM squat is (sq_1rm + bw_kg)*g; cross-test heuristic only
+    if imtp_pf_n is not None and imtp_pf_n <= bw_n * 1.05:
+        errors.append({
+            "code": "GATE_IMTP_BELOW_BW",
+            "field": "imtp_pf_n",
+            "message": (
+                f"IMTP 峰值总力 ({imtp_pf_n:.0f}N) 未超过静立体重力 ({bw_n:.0f}N)，"
+                "请检查是否误填净力（未加回体重）或力台未正常触发。"
+            ),
+        })
+    elif imtp_pf_n is not None and sq_1rm is not None:
         theo_lower_n = (sq_1rm + bw_kg) * G_ACCEL * 1.02
         if imtp_pf_n < theo_lower_n:
-            errors.append({
-                "code": "GATE_IMTP_BELOW_SQ_BOUND",
+            warnings.append({
+                "code": "WARN_IMTP_BELOW_SQ_BOUND",
                 "field": "imtp_pf_n",
                 "message": (
-                    f"IMTP 峰值总力 ({imtp_pf_n:.0f}N / {imtp_pf_n/bw_n:.2f}BW) 低于深蹲 1RM ({sq_1rm:.0f}kg) 对应的项目复核线 "
-                    f"({theo_lower_n:.0f}N)，请核对动作与净力口径，此线是经验设定。"
+                    f"IMTP 峰值总力 ({imtp_pf_n:.0f}N / {imtp_pf_n/bw_n:.2f}BW) 低于深蹲 1RM ({sq_1rm:.0f}kg) 理论参考 "
+                    f"({theo_lower_n:.0f}N)，可能受握力限制或深蹲口径差异，已保留记录供复核。"
                 ),
             })
 
@@ -519,22 +541,37 @@ def validate_dirty_data(norm: dict[str, Any]) -> dict[str, Any]:
             "message": "30cm 落地测试末端未连续 500ms 稳定在 [0.95BW, 1.05BW] 基线通道内，判定当次落地试跳无效。",
         })
 
-    # Rule 5: Contact time & peak force physical sanity
+    # Rule 5: Contact time & peak force — hard-block only physically impossible sensor faults;
+    # keep slow/low-force rehab & beginner records with clear advisory warnings!
     dj30_ct = norm.get("dj30_ct_s")
-    if dj30_ct is not None and (dj30_ct < 0.095 or dj30_ct > 0.600):
-        errors.append({
-            "code": "GATE_DJ30_CT_PHYS",
-            "field": "dj30_ct_s",
-            "message": f"30cm 跌落跳触地时间 {dj30_ct*1000:.0f}ms 超出人体生理范围 [95ms, 600ms]，请检查阈值触发点。",
-        })
+    if dj30_ct is not None:
+        if dj30_ct < 0.045 or dj30_ct > 1.500:
+            errors.append({
+                "code": "GATE_DJ30_CT_PHYS",
+                "field": "dj30_ct_s",
+                "message": f"30cm 跌落跳触地时间 {dj30_ct*1000:.0f}ms 超出传感器有效范围 [45ms, 1500ms]，请检查触发点。",
+            })
+        elif dj30_ct > 0.600:
+            warnings.append({
+                "code": "WARN_DJ30_CT_SLOW",
+                "field": "dj30_ct_s",
+                "message": f"30cm 跌落跳触地时间 {dj30_ct*1000:.0f}ms (>600ms) 偏慢，已转为慢速下蹲反跳模式，记录已保留。",
+            })
 
     cmj_pf_bw = norm.get("cmj_pf_bw")
-    if cmj_pf_bw is not None and (cmj_pf_bw < 1.35 or cmj_pf_bw > 6.50):
-        errors.append({
-            "code": "GATE_CMJ_PF_PHYS",
-            "field": "cmj_pf_bw",
-            "message": f"CMJ 相对峰值力 {cmj_pf_bw:.2f}BW 超出合理物理边界 [1.35, 6.50]BW。",
-        })
+    if cmj_pf_bw is not None:
+        if cmj_pf_bw < 1.02 or cmj_pf_bw > 8.00:
+            errors.append({
+                "code": "GATE_CMJ_PF_PHYS",
+                "field": "cmj_pf_bw",
+                "message": f"CMJ 相对峰值力 {cmj_pf_bw:.2f}BW 超出合理物理边界 [1.02, 8.00]BW。",
+            })
+        elif cmj_pf_bw < 1.35:
+            warnings.append({
+                "code": "WARN_CMJ_PF_LOW",
+                "field": "cmj_pf_bw",
+                "message": f"CMJ 相对峰值力 {cmj_pf_bw:.2f}BW 偏低（常见于康复初期、青少年或未全力起跳），记录已保留。",
+            })
 
     # Advisory warnings (do not block ingestion)
     if norm.get("imtp_250_pct") is not None and norm["imtp_250_pct"] > 100.0:
@@ -1217,10 +1254,13 @@ def _compute_bayesian_fatigue_gate(
         te: float,
         min_swc: float,
     ) -> dict[str, Any]:
-        if cur_val is None or len(hist_vals) < 2:
+        # Require at least 3 prior sessions so sample variance is statistically meaningful (avoid 2-point fake precision)
+        if cur_val is None or len(hist_vals) < 3:
             return {"available": False, "prob_pct": 0.0, "z_drop": 0.0, "mu0": None, "sigma0": None, "swc": min_swc}
-        mu0 = float(np.mean(hist_vals))
-        sigma0 = max(te * 1.15, float(np.std(hist_vals, ddof=1)))
+        mu0 = float(np.median(hist_vals))
+        mad_sd = 1.4826 * float(np.median(np.abs(np.asarray(hist_vals, dtype=np.float64) - mu0)))
+        sample_sd = float(np.std(hist_vals, ddof=1))
+        sigma0 = max(te * 1.15, min(sample_sd, max(mad_sd, te * 1.15)))
         swc = max(min_swc, 0.5 * sigma0)
         # Conjugate Normal-Normal posterior for athlete's true latent performance today
         prec_prior = 1.0 / (sigma0 ** 2)

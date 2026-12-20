@@ -216,10 +216,8 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
         return round(l_u / tot * 100.0, 1), round(r_u / tot * 100.0, 1)
 
     def _share_from_mean_asym(signed_pct: float) -> tuple[float, float]:
-        # Bilateral dual-plate formula: signed = (L - R) / ((L + R) / 2) * 100 => L_share = 50 + signed / 4
-        s_l = max(5.0, min(95.0, 50.0 + float(signed_pct) / 4.0))
-        l_round = round(s_l, 1)
-        return l_round, round(100.0 - l_round, 1)
+        # Unified max-normalized formula across all bilateral & unilateral metrics: (L - R) / max(L, R) * 100
+        return _share_from_signed(signed_pct)
 
     if ila_rsi is not None:
         gap = round(float(ila_rsi), 1)

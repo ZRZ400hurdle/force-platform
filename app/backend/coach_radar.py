@@ -5,6 +5,7 @@ from math import isfinite
 from statistics import median
 
 from .coach_evidence import collect_measures
+from .signal_core import compute_bilateral_asymmetry
 
 
 RTP_TESTS = {
@@ -107,8 +108,9 @@ def landing_window(waveform):
     left, right = peak_l[1], peak_r[2]
     if min(left, right) <= 0.05:
         return None
+    asym = compute_bilateral_asymmetry(left, right)
     return {"start": start, "end": end, "peak_ms": peak_l[0] if left >= right else peak_r[0],
-            "pct": round(200 * (left - right) / (left + right), 1)}
+            "pct": round(asym["signed_asym_pct"], 1) if asym["signed_asym_pct"] is not None else 0.0}
 
 
 def phase_windows(waveform):
@@ -193,7 +195,7 @@ def build_radar(diag, payload, history, date, channel, waveform=None):
     rows = [
         ("推进", "向心净冲量", d.get("cmj_asym_con"), "propulsion"),
         ("推进", "等长推蹬峰值", _isometric_asymmetry(payload), None),
-        ("制动与落地", "离心制动峰值" if protocol[2] == "partner_best_trial" else "离心制动冲量", d.get("cmj_asym_ecc"), "braking"),
+        ("制动与落地", "离心制动冲量", d.get("cmj_asym_ecc"), "braking"),
         ("制动与落地", "落地峰值" if landing else "单腿落地峰值", landing["pct"] if landing else d.get("tts_asym"), None),
     ]
     if protocol[0] == "single":
@@ -223,5 +225,6 @@ def _isometric_asymmetry(payload):
     left = number(payload.get("rtp_hip_l"), positive=True)
     right = number(payload.get("rtp_hip_r"), positive=True)
     if left is not None and right is not None:
-        return round(200 * (left - right) / (left + right), 1)
+        asym = compute_bilateral_asymmetry(left, right)
+        return round(asym["signed_asym_pct"], 1) if asym["signed_asym_pct"] is not None else None
     return None
