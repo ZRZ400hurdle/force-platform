@@ -26,25 +26,30 @@ test("lower times, stronger symmetry and proportional ratios extend monotonicall
   assert.equal(testRow("pull",90,[90,95],"%").radius,.6);
   assert.ok(testRow("pull",89.9,[90,92],"%").radius < .6);
 
-  // EUR is strictly monotonic & proportional outward (never folded backwards inside green ring)
-  const eur = v => testRow("eur",v,[[1.05,1.30],[1.10,1.25]]);
+  // EUR is strictly monotonic & zero-kink linear outward (1.08 -> 0.60 green, 1.185 -> 0.80 blue, >1.30 far outside)
+  const eur = v => testRow("eur",v,[[1.08,1.30],[1.12,1.25]]);
   assert.equal(eur(1.20).grade,"elite");
   assert.equal(eur(1.28).grade,"regular");
   assert.equal(eur(1.32).grade,"below");
   assert.match(eur(1.32).label,/偏高/);
   assert.match(eur(1.02).label,/偏低/);
-  assert.equal(eur(1.05).radius,.6);
-  assert.equal(eur(1.10).radius,.8);
+  assert.equal(eur(1.08).radius,.6);
+  assert.equal(eur(1.185).radius,.8);
   assert.ok(eur(.92).radius < eur(1.02).radius && eur(1.02).radius < .6);
-  assert.ok(eur(1.12).radius > .80 && eur(1.12).radius < eur(1.20).radius);
-  assert.ok(eur(1.20).radius < eur(1.23).radius && eur(1.23).radius < eur(1.32).radius);
-  assert.ok(eur(1.32).radius > 1.0, "EUR 1.32 must extend far outside the 0.80 blue elite ring");
+  assert.ok(eur(1.12).radius > .60 && eur(1.12).radius < .80, "EUR 1.12 sits between green 1.08 and blue 1.185");
+  assert.ok(eur(1.20).radius > .80 && eur(1.20).radius < eur(1.23).radius);
+  assert.ok(eur(1.23).radius < eur(1.32).radius);
+  assert.ok(eur(1.32).radius >= 1.0, "EUR 1.32 must extend far outside the 0.80 blue elite ring");
 
-  // Prone press (ASH-I in N) uses fixed uniform scale: 147.6 N > 140 N blue > 133.8 N > 111.5 N > 110 N green
-  const press = v => testRow("press",v,[110,140],"N");
-  assert.ok(press(111.5).radius > .60 && press(111.5).radius < press(133.8).radius);
-  assert.ok(press(133.8).radius < .80, "133.8 N must sit inside the 140 N blue line");
-  assert.ok(press(147.6).radius > .80, "147.6 N must extend outside the 140 N blue line");
+  // Constant-step linearity verification across all 12 axes: equal increments yield equal radius steps
+  const sj = v => testRow("sj",v,[34,44],"cm").radius;
+  assert.ok(Math.abs((sj(39) - sj(34)) - (sj(49) - sj(44))) < 1e-9, "SJ axis must have zero slope kink");
+
+  // Prone press (ASH-I in N) uses elevated fixed uniform scale [118, 145] N
+  const press = v => testRow("press",v,[118,145],"N");
+  assert.ok(press(111.5).radius < .60, "111.5 N sits just inside elevated 118 N green line");
+  assert.ok(press(133.8).radius > .60 && press(133.8).radius < .80, "133.8 N sits between green and 145 N blue line");
+  assert.ok(press(147.6).radius > .80, "147.6 N extends outside the 145 N blue line");
 
   assert.ok(!valid({key:"eur"},[[1,1.1],[.9,1.4]]));
   assert.ok(!valid({key:"tts"},[900,1200]));

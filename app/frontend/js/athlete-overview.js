@@ -52,7 +52,7 @@
   const escape = s => String(s ?? "").replace(/[<>&"']/g, c =>
     ({"<":"&lt;",">":"&gt;","&":"&amp;",'"':"&quot;","'":"&#39;"})[c]);
   const unit = u => u === "%" ? "%" : u ? " " + u : "";
-  const storageKey = "force-platform.overview-targets.v2";
+  const storageKey = "force-platform.overview-targets.v3";
   const id = (data, row) => [data.sex, row.key, row.protocol || row.unit].join("/");
   const get = () => {
     try { return JSON.parse(localStorage.getItem(storageKey)) || {}; } catch { return {}; }
@@ -79,36 +79,40 @@
     return saved;
   }
 
-  // Strictly monotonic proportional radius mapping along every spoke:
-  //   Center (0.00) = 0 | Green ring (0.60) = gVal | Blue ring (0.80) = bVal | Outer ring (1.00) = topScale
-  // Larger measurements (or faster stabilization speed 1000/tts) ALWAYS extend proportionally further outward,
-  // never folding high EUR values backwards inside the green ring.
+  // Unified zero-kink constant-step proportional radius mapping across all 12 axes:
+  //   Green dashed ring (0.60) = gVal | Blue solid ring (0.80) = bVal | Ring step (0.20) = |bVal - gVal|
+  // Every ring (0.20, 0.40, 0.60, 0.80, 1.00) advances by the exact same physical increment with zero slope
+  // kinks across the active range, and positive readings below the inner 0.20 ring taper smoothly to 0.06
+  // so missing items (0.00 at origin) remain unambiguous.
   function proportionalRadius(key, v, limits, unitStr) {
     const [base, top] = limits;
-    let val = v, gVal = base, bVal = top;
     if (key === "tts") {
-      val = 1000 / v;
-      gVal = 1000 / base;
-      bVal = 1000 / top;
-    } else if (key === "eur") {
-      gVal = base[0];
-      bVal = top[0];
+      const step = Math.max(1, base - top);
+      const lowRingVal = base + 2 * step;
+      const r = v <= lowRingVal
+        ? 0.60 + 0.20 * ((base - v) / step)
+        : 0.20 * (lowRingVal / Math.max(1, v));
+      return Math.min(1.05, Math.max(0.06, r));
     }
-    const span = Math.max(1e-6, bVal - gVal);
+    const gVal = key === "eur" ? base[0] : base;
+    const bVal = key === "eur" ? (top[0] + top[1]) / 2 : top;
+    const step = Math.max(1e-6, bVal - gVal);
+    const lowRingVal = gVal - 2 * step;
     let r;
-    if (val <= gVal) {
-      r = 0.60 * (val / Math.max(1e-6, gVal));
-    } else if (val <= bVal) {
-      r = 0.60 + 0.20 * ((val - gVal) / span);
+    if (lowRingVal > 0) {
+      if (v < lowRingVal) {
+        r = 0.20 * (v / lowRingVal);
+      } else if (v <= bVal || !(unitStr === "%" && key !== "single")) {
+        r = 0.60 + 0.20 * ((v - gVal) / step);
+      } else {
+        r = 0.80 + 0.20 * ((v - bVal) / Math.max(step, 100 - bVal));
+      }
     } else {
-      const upperSpan = key === "eur"
-        ? Math.max(0.05, base[1] - top[0])
-        : (unitStr === "%" && key !== "single")
-          ? Math.max(1, 100 - bVal)
-          : span;
-      r = 0.80 + 0.20 * ((val - bVal) / upperSpan);
+      r = v <= gVal
+        ? 0.60 * (v / Math.max(1e-6, gVal))
+        : 0.60 + 0.20 * ((v - gVal) / step);
     }
-    return Math.min(1.04, Math.max(0.035, r));
+    return Math.min(1.05, Math.max(0.06, r));
   }
 
   function evaluateGrade(key, v, limits) {
@@ -324,7 +328,7 @@
       ${offline ? "" : `<div class="ov-buttons"><button type="submit" class="btn btn-primary">保存本机参考线</button>
         <button type="button" class="btn" data-ov-reset>恢复默认参考线</button></div>`}
       </form>
-      <p>参考线是训练对照。各轴均按实测数值同比例向外绘制（绿虚线为普通线，蓝实线为精英线）。稳定时间取较慢一侧，越短越靠外；左右对称率取低值除以高值。借力比（EUR）按比值等比向外延伸（1.10–1.25 理想平衡，1.05–1.30 合理；&gt;1.30 会延伸至蓝线外圈并标注“偏高”，提示着重提升最大力量与静蹲跳）。图上各轴分别换算，不能用图形面积估算受伤概率。</p>
+      <p>参考线是训练对照。各轴均按等步长实测比例单调向外绘制（绿虚线为普通线，蓝实线为精英线，相邻环间距恒等于普通与精英之差）。稳定时间取较慢一侧，越短越靠外；左右对称率取低值除以高值。借力比（EUR）按比值等比向外延伸（1.12–1.25 理想平衡，1.08–1.30 合理；&gt;1.30 延伸至蓝线外圈并标注“偏高”，提示着重提升最大力量与静蹲跳）。图上各轴分别换算，不能用图形面积估算受伤概率。</p>
       <nav>${sources.map(([label,url])=>`<a href="${url}" target="_blank" rel="noreferrer">${label} ↗</a>`).join("")}</nav>
     </details>`;
   }

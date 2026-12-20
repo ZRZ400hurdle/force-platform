@@ -161,7 +161,7 @@ class TestProgressReport(unittest.TestCase):
                 health = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(health["version"], "4.0.0")
                 self.assertTrue(health["has_progress_report"])
-                self.assertIn("vald-unified", health["standards_version"])
+                self.assertIn("v4.1", health["standards_version"])
             with urlopen(f"http://127.0.0.1:{port}/index.html", timeout=5) as resp:
                 cc = resp.headers.get("Cache-Control", "")
                 self.assertIn("no-store", cc)
@@ -195,8 +195,8 @@ class TestProgressReport(unittest.TestCase):
         self.assertIn("跨项建档", rep["comparisons"]["first"]["verdict_label"])
         cmj = next(s for s in rep["series"] if s["key"] == "cmj_h_cm")
         self.assertIn("女参考", cmj["benchmark_hint"])
-        self.assertIn("28", cmj["benchmark_hint"])
-        self.assertIn("36", cmj["benchmark_hint"])
+        self.assertIn("30", cmj["benchmark_hint"])
+        self.assertIn("38", cmj["benchmark_hint"])
 
 
 if __name__ == "__main__":

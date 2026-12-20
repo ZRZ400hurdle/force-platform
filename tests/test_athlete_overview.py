@@ -50,17 +50,17 @@ class TestAthleteOverview(unittest.TestCase):
         self.assertEqual([m[k]["value"] for k in ("pull", "push", "height", "single")], [80, 90, 95, 47.5])
         self.assertEqual(m["tts"]["value"], 1120)
         self.assertEqual(m["hip"]["value"], .625)
-        self.assertEqual(m["hip"]["limits"], [.55, .625])
+        self.assertEqual(m["hip"]["limits"], [.59, .68])
         self.assertFalse(m["hip"]["provisional"])
         self.assertAlmostEqual(m["eur"]["value"], 40 / 36, places=4)
         self.assertIn("左侧较低", m["pull"]["basis"])
         self.assertEqual(m["press"]["unit"], "N")
-        self.assertEqual(m["press"]["limits"], [110.0, 140.0])
+        self.assertEqual(m["press"]["limits"], [118.0, 145.0])
         # Heavier and lighter male athletes share the exact same Newton scale on ASH-I prone press
         light = run_full_diagnosis({"bw_kg": 75.9, "prone_press_peak_n": 133.8})["overview"]
         heavy = run_full_diagnosis({"bw_kg": 93.1, "prone_press_peak_n": 147.6})["overview"]
-        self.assertEqual(light["ability"][-1]["limits"], [110.0, 140.0])
-        self.assertEqual(heavy["ability"][-1]["limits"], [110.0, 140.0])
+        self.assertEqual(light["ability"][-1]["limits"], [118.0, 145.0])
+        self.assertEqual(heavy["ability"][-1]["limits"], [118.0, 145.0])
         self.assertEqual(m["rsi"]["unit"], "m/s")
         self.assertEqual(profile({"dj30_rsi_ft": 1.81})["rsi"]["unit"], "FT/CT")
         self.assertAlmostEqual(profile({"rtp_standing_ankle_l": 19.62})["ankle"]["value"], 2)

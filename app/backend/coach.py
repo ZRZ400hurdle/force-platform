@@ -464,9 +464,12 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
         extra_hits = sum(1 for p in penalties if p >= 40.0) - 1
         severity = int(round(_clamp(top_p + max(0, extra_hits) * 5.0, 0.0, 99.0)))
 
+    _, asym_eli = get_tier_pair("ila_rsi_pct")
+    _, usr_eli = get_tier_pair("usr")
+    _, tts_eli = get_tier_pair("tts_30_ms")
     all_elite = measurable and all(
-        b["diff_pct"] <= 8.0 for b in bars
-    ) and (usr is None or usr >= 0.55) and (tts_ms is None or tts_ms <= 950.0)
+        b["diff_pct"] <= asym_eli for b in bars
+    ) and (usr is None or usr >= usr_eli) and (tts_ms is None or tts_ms <= tts_eli)
     level, level_label = _level_from_severity(severity, measurable, all_elite)
     is_shortcoming = measurable and severity >= 38
 

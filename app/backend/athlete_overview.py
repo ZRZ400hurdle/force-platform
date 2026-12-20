@@ -144,23 +144,20 @@ def build_overview(raw, n, d, framework, wave=None):
     add("imtp", None if d["imtp_is_proxy"] else d.get("imtp_rel"), "BW", limits("imtp_rel_measured"),
         "双腿等长大腿中段拉总峰值力 ÷ 体重力", benchmarks["imtp_rel_measured"]["source"])
     if not d.get("dj30_rsi_jh") and not d.get("dj30_rsi_ft") and n.get("pogo_selected_rsi"):
-        pogo_lims = [0.60, 0.95] if female else [0.80, 1.25]
-        add("rsi", n["pogo_selected_rsi"], "m/s", pogo_lims, "选中直腿反弹的跳高 / 触地时间均值",
-            "自由直腿跳 · 仅作示意，单独设置参考线", provisional=True, protocol="pogo_free")
-    elif d.get("dj30_rsi_jh") is not None or d.get("dj30_rsi_ft") is None:
-        ct_s = n.get("dj30_ct_s")
-        jh_lims = dj30_rsi_jh_limits(ct_s=ct_s, sex=sex)
-        ft_reg, ft_eli = get_tier_pair("dj30_rsi_ft", sex)
-        jh_src = (
-            f"VALD/冠能 30 cm 跌落跳统一标准（由 FT/CT {ft_reg:g}/{ft_eli:g} 按实测触地 {ct_s*1000:.0f} ms 精确换算，两口径评级一致）"
-            if ct_s and ct_s > 0
-            else f"VALD/冠能 30 cm 跌落跳高度法参考（由 FT/CT {ft_reg:g}/{ft_eli:g} 换算）"
-        )
-        add("rsi", d.get("dj30_rsi_jh"), "m/s", jh_lims, "30 cm 跌落跳的跳高（米）÷ 触地时间（秒）",
-            jh_src, provisional=False, protocol="jh")
-    else:
+        pogo_spec = OVERVIEW_ISO_SPECS["pogo_rsi_jh"]
+        add("rsi", n["pogo_selected_rsi"], "m/s", list(pogo_spec[sex]), "选中直腿反弹的跳高 / 触地时间均值",
+            pogo_spec["source"], provisional=True, protocol="pogo_free")
+    elif d.get("dj30_rsi_ft") is not None:
+        # Prefer uniform fixed FT/CT scale across all athletes so radar radii stay strictly proportional
+        # to RSI without per-athlete contact-time shifting, matching Standards Table 1:1.
         add("rsi", d["dj30_rsi_ft"], "FT/CT", limits("dj30_rsi_ft"),
             "30 cm 跌落跳的腾空时间 ÷ 触地时间", benchmarks["dj30_rsi_ft"]["source"], protocol="ft")
+    else:
+        jh_lims = dj30_rsi_jh_limits(None, sex=sex)
+        ft_reg, ft_eli = get_tier_pair("dj30_rsi_ft", sex)
+        jh_src = f"VALD/冠能 30 cm 跌落跳高度法统一固定刻度（由 FT/CT {ft_reg:g}/{ft_eli:g} 换算）"
+        add("rsi", d.get("dj30_rsi_jh"), "m/s", jh_lims, "30 cm 跌落跳的跳高（米）÷ 触地时间（秒）",
+            jh_src, provisional=False, protocol="jh")
     sj_valid = n.get("sj_qc_status") in (None, "", "valid") and (n.get("sj_pre_dip_pct") or 0) <= 5
     akimbo = n.get("cmj_protocol") == "akimbo"
     eur = d.get("eur") if akimbo and sj_valid else None

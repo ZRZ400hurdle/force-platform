@@ -2081,8 +2081,8 @@ window.WorkbenchCharts = (function () {
       ctx.fillStyle = alpha(t.slate, 0.55);
       ctx.fillRect(barStart, boxY + 11, sjW, 13);
       const goodGain = tierMode === "elite"
-        ? (jc.gain_pct >= 10 && jc.gain_pct <= 25)
-        : (jc.gain_pct >= 5 && jc.gain_pct <= 30);
+        ? (jc.gain_pct >= 12 && jc.gain_pct <= 25)
+        : (jc.gain_pct >= 8 && jc.gain_pct <= 30);
       const gainColor = goodGain ? t.teal : t.amber;
       ctx.fillStyle = alpha(gainColor, 0.85);
       ctx.fillRect(barStart, boxY + 33, cmjW, 13);
