@@ -370,6 +370,9 @@ def analyze_cmj_waveform(
     cmj_metrics = {}
     if proto_kind == "CMJ":
         con_100_ok = (prop_ms + 1e-9 >= 100.0) and (rfd_pr["reasons"].get("rfd_0_100_n_s") != "TIMESTAMP_GAP_IN_WINDOW")
+        depth_m = (cmj_depth_cm / 100.0) if cmj_depth_cm else 0.0
+        ecc_range_stiff = (float(np.ptp(ecc)) / depth_m) if depth_m > 0 else None
+        vald_stiff = (float(pf_total) / depth_m) if depth_m > 0 else None
         cmj_metrics = {
             "cmj_p1_ns": round(p1, 5),
             "cmj_p2_ns": round(total - p1, 5),
@@ -387,14 +390,22 @@ def analyze_cmj_waveform(
             "cmj_peak_power_w_kg": float(np.max(con_power)),
             "cmj_ecc_peak_power_w_kg": float(np.max(np.abs(power[: rel_brake_end + 1]))),
             "cmj_edrfd_n_s_kg": float((fv0 - seg_fz[rel_min_v]) / (brake_ms / 1000.0) / bw_kg) if brake_ms > 0 else None,
+            "cmj_ecc_rfd_50_n_s": round(rfd_br["rfd_0_50_n_s"], 1) if rfd_br.get("rfd_0_50_n_s") is not None else None,
             "cmj_ecc_rfd_100_n_s": round(rfd_br["rfd_0_100_n_s"], 1) if rfd_br["rfd_0_100_n_s"] is not None else None,
+            "cmj_ecc_rfd_150_n_s": round(rfd_br["rfd_0_150_n_s"], 1) if rfd_br.get("rfd_0_150_n_s") is not None else None,
+            "cmj_con_rfd_50_n_s": round(rfd_pr["rfd_0_50_n_s"], 1) if rfd_pr.get("rfd_0_50_n_s") is not None else None,
             "cmj_con_rfd_100_n_s": round(rfd_pr["rfd_0_100_n_s"], 1) if rfd_pr["rfd_0_100_n_s"] is not None else None,
+            "cmj_con_rfd_150_n_s": round(rfd_pr["rfd_0_150_n_s"], 1) if rfd_pr.get("rfd_0_150_n_s") is not None else None,
             "cmj_ecc_rfd_100_reason": rfd_br["reasons"].get("rfd_0_100_n_s"),
             "cmj_con_rfd_100_reason": rfd_pr["reasons"].get("rfd_0_100_n_s"),
             "cmj_ecc_duration_s": float(t[idx_brake_end] - t[idx_onset]),
             "cmj_ecc_peak_velocity_m_s": abs(float(vel[rel_min_v])),
             "cmj_ecc_mean_force_n": float(np.mean(ecc)),
-            "cmj_stiffness_n_m": float(np.ptp(ecc)) / (cmj_depth_cm / 100.0) if cmj_depth_cm else None,
+            # V05: Preserve legacy project eccentric-range stiffness under dedicated name + alias,
+            # AND provide distinct VALD ForceDecks Technical Glossary v2.0 stiffness (Concentric PF / depth).
+            "cmj_stiffness_n_m": ecc_range_stiff,
+            "cmj_ecc_range_stiffness_n_m": ecc_range_stiff,
+            "cmj_vald_stiffness_n_m": vald_stiff,
         }
 
     brake_asym_obj = brake_imp["gross"]
@@ -564,7 +575,22 @@ def analyze_cmj_waveform(
             "tts_30_ms": round(tts_ms, 1) if tts_ms is not None else None,
             "tts_stable_end": tts_stable_end,
             "braking_impulse_ns": round(net_brake, 5),
+            "braking_gross_impulse_ns": (
+                round((brake_asym_obj["left"] or 0.0) + (brake_asym_obj["right"] or 0.0), 5)
+                if brake_asym_obj.get("left") is not None and brake_asym_obj.get("right") is not None
+                else None
+            ),
+            "braking_net_equal_bw_impulse_ns": (
+                round((brake_net_eq_obj["left"] or 0.0) + (brake_net_eq_obj["right"] or 0.0), 5)
+                if brake_net_eq_obj.get("left") is not None and brake_net_eq_obj.get("right") is not None
+                else None
+            ),
             "propulsive_impulse_ns": round(total, 5),
+            "propulsive_gross_impulse_ns": (
+                round((prop_asym_obj["left"] or 0.0) + (prop_asym_obj["right"] or 0.0), 5)
+                if prop_asym_obj.get("left") is not None and prop_asym_obj.get("right") is not None
+                else None
+            ),
         },
         "metric_meta": {
             "cmj_h_cm": {
@@ -573,6 +599,22 @@ def analyze_cmj_waveform(
                 "fallback_reason": height_fallback_reason,
                 "source": "waveform",
                 "status": "valid" if not gap_info["has_gap"] else "degraded_flight_time",
+                "algorithm_version": SIGNAL_ALGORITHM_VERSION,
+            },
+            "cmj_ecc_range_stiffness_n_m": {
+                "contract_id": "cmj_ecc_range_stiffness_n_m",
+                "legacy_alias": "cmj_stiffness_n_m",
+                "unit": "N/m",
+                "formula": "ptp(Fz_ecc) / abs(eccentric_displacement_m)",
+                "source": "waveform",
+                "algorithm_version": SIGNAL_ALGORITHM_VERSION,
+            },
+            "cmj_vald_stiffness_n_m": {
+                "contract_id": "cmj_vald_stiffness_n_m",
+                "unit": "N/m",
+                "formula": "concentric_peak_vertical_force_n / abs(eccentric_displacement_m)",
+                "source": "waveform",
+                "vald_glossary": "ForceDecks Technical Glossary v2.0",
                 "algorithm_version": SIGNAL_ALGORITHM_VERSION,
             },
             "cmj_asym_ecc_pct": {

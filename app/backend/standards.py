@@ -634,6 +634,9 @@ FIELDS = {
     **{k: f"{v[0]} ({v[1]})" for k, v in NBA.items() if k not in ("rsi_mod", "cmj_asym_ecc")},
     "cmj_epf_bw": "离心峰值力 EPF (BW)",
     "cmj_ecc_mean_force_n": "离心平均力 (N)",
+    "cmj_ecc_range_stiffness_n_m": "CMJ 离心力极差刚度（项目原口径 N/m）",
+    "cmj_vald_stiffness_n_m": "CMJ 垂直刚度（VALD v2.0 口径 N/m）",
+    "cmj_stiffness_vendor_reported": "CMJ 刚度（厂商报告原值 N/m）",
     "cmj_braking_net_ns": "制动净冲量 (N·s)",
     "cmj_p1_ns": "前半程 P1 (N·s)", "cmj_p2_ns": "后半程 P2 (N·s)",
     "quartile_p1_median_ns": "同档 P1 中位数 (N·s)", "quartile_p2_median_ns": "同档 P2 中位数 (N·s)",
@@ -680,7 +683,21 @@ def extra_inputs(raw, pick):
     values["cmj_fv0_n"] = pick("cmj_fv0_n")
     values["cmj_braking_net_ns"] = pick("cmj_braking_net_ns", "braking_impulse_ns")
     values["cmj_con_impulse_ns"] = pick("cmj_con_impulse_ns", "propulsive_impulse_ns")
-    values["cmj_protocol"] = str(raw.get("cmj_protocol") or "akimbo")
+    if values.get("cmj_ecc_range_stiffness_n_m") is None and values.get("cmj_stiffness_n_m") is not None:
+        values["cmj_ecc_range_stiffness_n_m"] = values["cmj_stiffness_n_m"]
+    elif values.get("cmj_stiffness_n_m") is None and values.get("cmj_ecc_range_stiffness_n_m") is not None:
+        values["cmj_stiffness_n_m"] = values["cmj_ecc_range_stiffness_n_m"]
+    raw_proto = raw.get("cmj_protocol")
+    raw_proto_s = str(raw_proto).strip().lower() if raw_proto not in (None, "") else ""
+    if raw_proto_s in ("unspecified", "unknown"):
+        values["cmj_protocol"] = "unspecified"
+        values["cmj_protocol_explicit"] = False
+    elif raw_proto_s:
+        values["cmj_protocol"] = raw_proto_s
+        values["cmj_protocol_explicit"] = bool(raw.get("cmj_protocol_explicit", True))
+    else:
+        values["cmj_protocol"] = "akimbo"
+        values["cmj_protocol_explicit"] = False
     values["cmj_height_method"] = str(raw.get("cmj_height_method") or "unspecified").strip().lower()
     values["sj_height_method"] = str(raw.get("sj_height_method") or "unspecified").strip().lower()
     values["sj_qc_status"] = str(raw.get("sj_qc_status") or "").strip().lower()
@@ -688,9 +705,39 @@ def extra_inputs(raw, pick):
     values["score_origin"] = str(raw.get("score_origin") or "").strip().lower()
     values["cmj_trial_index"] = raw.get("cmj_trial_index")
     values["sj_trial_index"] = raw.get("sj_trial_index")
+    values["external_load_kg"] = pick("external_load_kg")
+    values["mass_basis"] = str(raw.get("mass_basis") or "").strip().lower()
+    values["force_caliber"] = str(raw.get("force_caliber") or "").strip().lower()
+    values["box_height_cm"] = pick("box_height_cm")
+    values["device_model"] = str(raw.get("device_model") or raw.get("device") or "").strip()
+    values["algorithm_version"] = str(raw.get("algorithm_version") or "").strip()
     values["baseline_session"] = str(raw.get("baseline_session", "")).lower() in ("1", "true", "yes")
     values["reported_rsi_mod"] = pick("reported_rsi_mod", "cmj_rsi_mod", "rsi_mod")
     return values
+
+
+def mrsi_by_method(n: dict[str, Any]) -> dict[str, float | None]:
+    """Computes distinct FT and Imp-Mom mRSI values without ever cross-mixing height methods (V05)."""
+    t = n.get("cmj_ttt_s")
+    rsi_ft = None
+    rsi_imp = None
+    if t and t > 0:
+        ft_cm = n.get("cmj_h_ft_cm")
+        if ft_cm is None and n.get("cmj_height_method") == "ft" and n.get("cmj_h_m") is not None:
+            ft_cm = n["cmj_h_m"] * 100.0
+        if ft_cm is not None:
+            rsi_ft = round((ft_cm / 100.0) / t, 10)
+        imp_cm = n.get("cmj_h_imp_cm")
+        if imp_cm is None and n.get("cmj_height_method") == "impulse" and n.get("cmj_h_m") is not None:
+            imp_cm = n["cmj_h_m"] * 100.0
+        if imp_cm is not None:
+            rsi_imp = round((imp_cm / 100.0) / t, 10)
+    return {
+        "rsi_mod": mrsi(n),
+        "rsi_mod_ft": rsi_ft,
+        "rsi_mod_imp": rsi_imp,
+        "reported_rsi_mod": n.get("reported_rsi_mod"),
+    }
 
 
 def mrsi(n):
@@ -762,8 +809,8 @@ def validate(norm):
     if (norm.get("imtp_pf_bw") or 0) > 20:
         errors.append({"code": "GATE_FORCE_UNIT", "field": "imtp_pf_bw",
                        "message": "峰值拉力超过 20 倍体重，请检查是否将牛顿数填入了体重倍数栏。"})
-    if norm.get("cmj_protocol") not in ("akimbo", "arms", "single"):
-        errors.append({"code": "GATE_PROTOCOL", "field": "cmj_protocol", "message": "请核对叉腰、摆臂或单脚跳测试方式。"})
+    if norm.get("cmj_protocol") not in ("akimbo", "arms", "single", "unspecified"):
+        errors.append({"code": "GATE_PROTOCOL", "field": "cmj_protocol", "message": "请核对叉腰、摆臂、单脚跳或未注明测试方式。"})
     if norm.get("cmj_height_method") not in ("ft", "impulse", "unspecified"):
         errors.append({"code": "GATE_METHOD", "field": "cmj_height_method", "message": "请选择 ft、impulse 或 unspecified。"})
     if norm.get("sj_height_method", "unspecified") not in ("ft", "impulse", "unspecified"):

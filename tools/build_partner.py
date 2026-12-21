@@ -1,5 +1,7 @@
 """Build the offline Windows release/demo package from a clean, verified staging tree."""
 import argparse
+import hashlib
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,10 +10,20 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app"
+sys.path.insert(0, str(ROOT))
+
+from app.backend import APP_VERSION  # noqa: E402
+from app.backend.release_guard import (  # noqa: E402
+    DEMO_SAMPLE_WHITELIST,
+    FORBIDDEN_RELEASE_TOKENS,
+    verify_offline_html,
+    verify_release_tree,
+)
+
 EXE = "力台数据解读工作台"
-OUT = "ForcePlatform-3.5-Windows-x64"
-FORBIDDEN_PERSONAL_TOKENS = ("熊教练", "ATH_XIONG", "西南大学附中")
-INSTRUCTIONS = r"""力台数据解读工作台   3.5   |   Windows 10 / 11，64 位
+OUT = f"ForcePlatform-{APP_VERSION}-Windows-x64"
+FORBIDDEN_PERSONAL_TOKENS = FORBIDDEN_RELEASE_TOKENS
+INSTRUCTIONS = rf"""力台数据解读工作台   {APP_VERSION}   |   Windows 10 / 11，64 位
 
 1. 右键压缩包，选择“全部解压”。请保留 _internal 文件夹和程序的相对位置。
 2. 双击“力台数据解读工作台.exe”。浏览器将自动打开。无需安装 Python，无需联网。
@@ -105,9 +117,36 @@ def main() -> None:
     demo = ROOT / "力台教练详解-演示版.html"
     if demo.is_file():
         data = demo.read_bytes()
-        if any(tok.encode("utf-8") in data for tok in FORBIDDEN_PERSONAL_TOKENS) or b"btn-role-visual" not in data:
-            raise ValueError("Only a current, synthetic offline demo can be shared.")
+        html_text = data.decode("utf-8", errors="ignore")
+        guard_demo = verify_offline_html(html_text, context=demo.name)
+        if not guard_demo["passed"] or b"btn-role-visual" not in data:
+            raise ValueError(f"Only a current, synthetic offline demo can be shared: {guard_demo['violations']}")
         (directory / "免启动预览（只读）.html").write_bytes(data)
+    guard_tree = verify_release_tree(directory, forbid_csv=True)
+    if not guard_tree["passed"]:
+        raise ValueError(f"Release directory failed security/whitelist guard: {guard_tree['violations']}")
+    manifest_entries = []
+    for f in sorted(directory.rglob("*")):
+        if not f.is_file():
+            continue
+        if f.suffix.lower() in (".db", ".sqlite", ".csv", ".py", ".pyw", ".log", ".env"):
+            raise ValueError(f"Unexpected file in build: {f.name}")
+        rel = f.relative_to(directory).as_posix()
+        manifest_entries.append({
+            "path": rel,
+            "bytes": f.stat().st_size,
+            "sha256": hashlib.sha256(f.read_bytes()).hexdigest(),
+        })
+    manifest = {
+        "app_version": APP_VERSION,
+        "package_name": OUT,
+        "sample_whitelist": list(DEMO_SAMPLE_WHITELIST),
+        "release_guard_passed": True,
+        "files": manifest_entries,
+    }
+    (directory / "release_manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     archive = build / (OUT + ".zip")
     with ZipFile(archive, "w", compression=ZIP_DEFLATED, compresslevel=7) as z:
         for f in sorted(directory.rglob("*")):

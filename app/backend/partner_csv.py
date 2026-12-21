@@ -1778,6 +1778,9 @@ def _analyze_single_trial(
                 f"腾空法跳高 ({h_ft_cm_raw:.1f} cm) 比冲量法 ({h_imp_cm_raw:.1f} cm) 高出 {ft_imp_diff:.1f} cm，疑似落地屈膝收腿，已采用冲量法主成绩。"
             )
 
+        depth_m_val = depth_cm / 100.0
+        ecc_range_stiff_val = round(float(np.ptp(ecc_seg)) / depth_m_val, 2) if depth_m_val > 0 else None
+        vald_stiff_val = round(float(pf_n) / depth_m_val, 2) if depth_m_val > 0 else None
         metrics.update(
             h_imp_cm_raw=h_imp_cm_raw,
             h_imp_cm=round(h_imp_cm_raw, 2),
@@ -1800,6 +1803,9 @@ def _analyze_single_trial(
             rfd_braking={k: _r_or_none(v, 1) for k, v in rfd_br.items()},
             rfd_propulsive={k: _r_or_none(v, 1) for k, v in rfd_pr.items()},
             cmj_depth_cm=round(depth_cm, 2),
+            cmj_stiffness_n_m=ecc_range_stiff_val,
+            cmj_ecc_range_stiffness_n_m=ecc_range_stiff_val,
+            cmj_vald_stiffness_n_m=vald_stiff_val,
             cmj_epf_bw=round(float(np.max(ecc_seg)) / bw_n, 3),
             cmj_p1_ns=round(p1_ns, 4),
             cmj_p2_ns=round(con_total_ns - p1_ns, 4),
@@ -2679,6 +2685,9 @@ def _aggregate_athlete_day(
             cmj_p2_ns=m_c.get("cmj_p2_ns"),
             cmj_epf_bw=m_c.get("cmj_epf_bw"),
             cmj_depth_cm=m_c.get("cmj_depth_cm"),
+            cmj_stiffness_n_m=m_c.get("cmj_stiffness_n_m"),
+            cmj_ecc_range_stiffness_n_m=m_c.get("cmj_ecc_range_stiffness_n_m"),
+            cmj_vald_stiffness_n_m=m_c.get("cmj_vald_stiffness_n_m"),
             cmj_edrfd_n_s_kg=m_c.get("cmj_edrfd_n_s_kg"),
             cmj_ecc_peak_power_w_kg=m_c.get("cmj_ecc_peak_power_w_kg"),
             cmj_landing_peak_n_kg=(
@@ -2839,6 +2848,9 @@ def _aggregate_athlete_day(
                 "cmj_rsi_mod_imp": rm.get("rsi_mod_imp"),
                 "cmj_rsi_mod_ft": rm.get("rsi_mod_ft"),
                 "cmj_depth_cm": rm.get("cmj_depth_cm"),
+                "cmj_stiffness_n_m": rm.get("cmj_stiffness_n_m"),
+                "cmj_ecc_range_stiffness_n_m": rm.get("cmj_ecc_range_stiffness_n_m"),
+                "cmj_vald_stiffness_n_m": rm.get("cmj_vald_stiffness_n_m"),
                 "cmj_asym_ecc_pct": _r_or_none(rb["braking_impulse"]["signed_asym_pct"], 2),
                 "cmj_asym_power_pct": _r_or_none(rb["propulsive_peak_power"]["signed_asym_pct"], 2),
                 "cmj_asym_con_pct": _r_or_none(rb["concentric_impulse"]["signed_asym_pct"], 2),
@@ -2896,7 +2908,7 @@ def _aggregate_athlete_day(
         "bilateral_cmj": (
             {
                 k: {
-                    mk: _r_or_none(mv, 1 if mk.endswith("_pct") else 2)
+                    mk: (_r_or_none(mv, 1 if mk.endswith("_pct") else 2) if (mv is None or (isinstance(mv, (int, float)) and not isinstance(mv, bool))) else mv)
                     for mk, mv in best_cmj["metrics"]["bilateral"][k].items()
                 }
                 for k in ("braking_impulse", "braking_peak_force", "propulsive_peak_power", "concentric_impulse", "concentric_net_impulse")
@@ -2907,7 +2919,7 @@ def _aggregate_athlete_day(
         "bilateral_cmja": (
             {
                 k: {
-                    mk: _r_or_none(mv, 1 if mk.endswith("_pct") else 2)
+                    mk: (_r_or_none(mv, 1 if mk.endswith("_pct") else 2) if (mv is None or (isinstance(mv, (int, float)) and not isinstance(mv, bool))) else mv)
                     for mk, mv in best_cmja["metrics"]["bilateral"][k].items()
                 }
                 for k in ("braking_impulse", "braking_peak_force", "propulsive_peak_power", "concentric_impulse", "concentric_net_impulse")

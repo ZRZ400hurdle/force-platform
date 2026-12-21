@@ -23,6 +23,7 @@ Endpoints:
 
 from __future__ import annotations
 
+import copy
 import csv
 import io
 import json
@@ -41,7 +42,7 @@ import numpy as np
 from datetime import date, datetime
 import hashlib
 import os
-from . import APP_VERSION, athlete_overview, group_csv, history_filter, pilot_eval, review_checklist, rule_registry, standards, vendor_export_adapter
+from . import APP_VERSION, athlete_overview, group_csv, history_filter, metric_contracts, pilot_eval, review_checklist, rule_registry, standards, vendor_export_adapter
 from .gateway import Gateway
 from .license_store import GateError
 from .coach import coach_brief, coach_squad_tags, coach_status
@@ -261,10 +262,17 @@ class WorkbenchService:
                 "sex": norm.get("sex"),
                 "cmja_h_cm": norm.get("cmja_h_cm"),
                 "cmj_protocol": norm["cmj_protocol"],
+                "cmj_protocol_explicit": norm.get("cmj_protocol_explicit", False),
                 "cmj_height_method": norm["cmj_height_method"],
                 "sj_height_method": norm.get("sj_height_method", "unspecified"),
                 "sj_qc_status": norm.get("sj_qc_status", "valid"),
                 "cmj_asym_caliber": norm.get("cmj_asym_caliber", "gross_impulse"),
+                "external_load_kg": norm.get("external_load_kg"),
+                "mass_basis": norm.get("mass_basis"),
+                "force_caliber": norm.get("force_caliber"),
+                "box_height_cm": norm.get("box_height_cm"),
+                "device_model": norm.get("device_model"),
+                "algorithm_version": norm.get("algorithm_version") or "",
                 "baseline_session": norm["baseline_session"],
                 "radar_protocol": protocol_key(norm, s["channel"]),
                 "radar_mass_drift": bool(isinstance(pay.get("radar_qc"), dict) and pay["radar_qc"].get("mass_drift")),
@@ -298,15 +306,55 @@ class WorkbenchService:
         ref_meta: dict[str, Any],
         prior_session_ids: list[int],
         input_fp: str,
+        prescription_base: dict[str, Any] | None = None,
+        review_items: list[dict[str, Any]] | None = None,
+        brief: dict[str, Any] | None = None,
+        athlete_profile: dict[str, Any] | None = None,
+        waveform: dict[str, Any] | None = None,
+        channel: str = "A",
     ) -> dict[str, Any]:
+        norm = diag.get("normalized_input") or {}
+        wf_summary = None
+        if isinstance(waveform, dict):
+            wf_summary = {
+                "has_waveform": True,
+                "algorithm_version": waveform.get("algorithm_version"),
+                "fs": waveform.get("fs"),
+                "extracted_metrics": copy.deepcopy(waveform.get("extracted_metrics") or {}),
+                "phases_ms": copy.deepcopy(waveform.get("phases_ms") or {}),
+                "calibration": copy.deepcopy(waveform.get("calibration") or {}),
+                "dirty_data_checks": copy.deepcopy(waveform.get("dirty_data_checks") or {}),
+                "vendor_waveform_provenance": copy.deepcopy(waveform.get("vendor_waveform_provenance")),
+            }
         return {
+            "snapshot_schema_version": 2,
             "captured_at": datetime.now().isoformat(timespec="seconds"),
             "app_version": APP_VERSION,
             "rule_version": rule_registry.RULE_REGISTRY_VERSION,
             "standards_version": standards.VERSION,
+            "metric_contract_version": metric_contracts.METRIC_CONTRACT_VERSION,
+            "algorithm_version": (waveform or {}).get("algorithm_version") or norm.get("algorithm_version") or "fp-sig-v2",
             "operating_mode": diag.get("operating_mode", "production"),
             "input_fingerprint": input_fp,
             "prior_session_ids": prior_session_ids,
+            "protocol_device_meta": {
+                "channel": channel,
+                "has_waveform": bool(wf_summary),
+                "cmj_protocol": norm.get("cmj_protocol"),
+                "cmj_protocol_explicit": bool(norm.get("cmj_protocol_explicit", False)),
+                "cmj_height_method": norm.get("cmj_height_method"),
+                "sj_height_method": norm.get("sj_height_method"),
+                "external_load_kg": norm.get("external_load_kg"),
+                "mass_basis": norm.get("mass_basis"),
+                "force_caliber": norm.get("force_caliber"),
+                "vendor": norm.get("vendor"),
+                "device_model": norm.get("device_model"),
+            },
+            "athlete_profile_frozen": {
+                "sex": (athlete_profile or {}).get("sex") or norm.get("sex"),
+                "sport_position": (athlete_profile or {}).get("sport_position") or norm.get("sport_position"),
+                "team": (athlete_profile or {}).get("team") or "",
+            },
             "reference_meta": {
                 "reference_count": ref_meta["reference_count"],
                 "reference_athlete_ids": ref_meta["reference_athlete_ids"],
@@ -314,13 +362,153 @@ class WorkbenchService:
                 "used_team_blend": ref_meta["used_team_blend"],
                 "fallback_reason": ref_meta["fallback_reason"],
             },
-            "tier": diag["tier"],
-            "readiness": diag["readiness"],
+            # Legacy v1 summary keys preserved verbatim for backward compatibility
+            "tier": copy.deepcopy(diag["tier"]),
+            "readiness": copy.deepcopy(diag["readiness"]),
             "derived_key_metrics": {
                 k: diag["derived"].get(k)
                 for k in ("bw_kg", "cmj_h_cm", "sj_h_cm", "eur", "dsi", "imtp_rel", "rsi_mod", "dj30_rsi_ft", "tts_30_ms", "cmj_asym_ecc")
             },
+            # Complete v2 frozen artifacts (V07): never silently replaced by fresh recalculation in snapshot mode
+            "frozen_diagnosis": copy.deepcopy(diag),
+            "frozen_prescription_base": copy.deepcopy(prescription_base) if prescription_base is not None else None,
+            "frozen_review_checklist": copy.deepcopy(review_items) if review_items is not None else [],
+            "frozen_coach_brief": copy.deepcopy(brief) if brief is not None else None,
+            "frozen_waveform_summary": wf_summary,
         }
+
+    @staticmethod
+    def _stamp_snapshot_session_id(snap: dict[str, Any], session_id: int) -> dict[str, Any]:
+        for it in snap.get("frozen_review_checklist") or []:
+            it["session_id"] = int(session_id)
+        return snap
+
+    @staticmethod
+    def _merge_resolutions_into_frozen_checklist(
+        frozen_items: list[dict[str, Any]],
+        session_id: int,
+        res_map: dict[tuple[int, str], dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        merged = copy.deepcopy(frozen_items)
+        for it in merged:
+            it["session_id"] = int(session_id)
+            ikey = str(it.get("item_key") or "")
+            res = res_map.get((int(session_id), ikey))
+            if res:
+                it["status"] = "resolved"
+                it["resolution"] = dict(res)
+            else:
+                it.setdefault("status", "pending")
+                it.setdefault("resolution", None)
+        return merged
+
+    @staticmethod
+    def _apply_decisions_to_frozen_prescription(
+        frozen_diag: dict[str, Any],
+        frozen_presc_base: dict[str, Any] | None,
+        decisions: dict[str, dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Re-applies recorded coach decisions onto the frozen historical prescription without recalculating rules."""
+        if frozen_presc_base is None:
+            return generate_prescription_diff(frozen_diag, coach_decisions=decisions)
+        presc = copy.deepcopy(frozen_presc_base)
+        cards = presc.get("diff_cards") or []
+        accepted = rejected = pending = modified = actionable = 0
+        for card in cards:
+            rid = str(card.get("rule_id") or "")
+            is_act = bool(card.get("actionable", card.get("overridable", False)))
+            if is_act:
+                actionable += 1
+            dec = decisions.get(rid)
+            if dec:
+                st = str(dec.get("status") or "pending").lower()
+                card["coach_decision"] = st
+                card["coach_reason"] = dec.get("reason") or ""
+                card["coach_actor"] = dec.get("actor") or ""
+                card["coach_updated_at"] = dec.get("updated_at")
+            else:
+                st = str(card.get("coach_decision") or "pending").lower()
+            if st == "accepted":
+                accepted += 1
+            elif st == "rejected":
+                rejected += 1
+            elif st == "modified":
+                modified += 1
+            elif is_act:
+                pending += 1
+        presc["summary_counts"] = {
+            **(presc.get("summary_counts") or {}),
+            "total_rules": len(cards),
+            "actionable_rules": actionable,
+            "accepted": accepted,
+            "rejected": rejected,
+            "modified": modified,
+            "pending": pending,
+        }
+        return presc
+
+    @staticmethod
+    def _compute_snapshot_diff(
+        stored_snap: dict[str, Any] | None,
+        recalc_diag: dict[str, Any],
+        recalc_rev_items: list[dict[str, Any]],
+    ) -> tuple[bool, list[dict[str, Any]]]:
+        if not isinstance(stored_snap, dict):
+            return False, []
+        diffs: list[dict[str, Any]] = []
+        if stored_snap.get("rule_version") and stored_snap.get("rule_version") != rule_registry.RULE_REGISTRY_VERSION:
+            diffs.append({
+                "field": "rule_version",
+                "snapshot": stored_snap.get("rule_version"),
+                "recalculated": rule_registry.RULE_REGISTRY_VERSION,
+            })
+        if stored_snap.get("standards_version") and stored_snap.get("standards_version") != standards.VERSION:
+            diffs.append({
+                "field": "standards_version",
+                "snapshot": stored_snap.get("standards_version"),
+                "recalculated": standards.VERSION,
+            })
+        snap_tier = (stored_snap.get("tier") or {}).get("tier")
+        rec_tier = (recalc_diag.get("tier") or {}).get("tier")
+        if snap_tier != rec_tier:
+            diffs.append({"field": "tier", "snapshot": snap_tier, "recalculated": rec_tier})
+        snap_light = (stored_snap.get("readiness") or {}).get("light")
+        rec_light = (recalc_diag.get("readiness") or {}).get("light")
+        if snap_light != rec_light:
+            diffs.append({"field": "readiness.light", "snapshot": snap_light, "recalculated": rec_light})
+        snap_sex = (stored_snap.get("athlete_profile_frozen") or {}).get("sex")
+        rec_sex = (recalc_diag.get("normalized_input") or {}).get("sex")
+        if snap_sex and rec_sex and snap_sex != rec_sex:
+            diffs.append({"field": "athlete_profile.sex", "snapshot": snap_sex, "recalculated": rec_sex})
+        snap_dkm = stored_snap.get("derived_key_metrics") or {}
+        rec_der = recalc_diag.get("derived") or {}
+        for k, sv in snap_dkm.items():
+            rv = rec_der.get(k)
+            if sv != rv:
+                diffs.append({"field": f"derived.{k}", "snapshot": sv, "recalculated": rv})
+        if "frozen_review_checklist" in stored_snap:
+            snap_keys = sorted(str(it.get("item_key") or "") for it in (stored_snap.get("frozen_review_checklist") or []))
+            rec_keys = sorted(str(it.get("item_key") or "") for it in recalc_rev_items)
+            if snap_keys != rec_keys:
+                diffs.append({"field": "review_checklist_keys", "snapshot": snap_keys, "recalculated": rec_keys})
+        if "frozen_diagnosis" in stored_snap:
+            snap_std = ((stored_snap["frozen_diagnosis"].get("standards") or {}).get("today"))
+            rec_std = ((recalc_diag.get("standards") or {}).get("today"))
+            if snap_std != rec_std:
+                diffs.append({"field": "standards.today", "snapshot": snap_std, "recalculated": rec_std})
+            snap_grades = [
+                (b.get("key"), b.get("grade"))
+                for b in ((stored_snap["frozen_diagnosis"].get("standards") or {}).get("tier_benchmarks") or [])
+                if b.get("value") is not None
+            ]
+            rec_grades = [
+                (b.get("key"), b.get("grade"))
+                for b in ((recalc_diag.get("standards") or {}).get("tier_benchmarks") or [])
+                if b.get("value") is not None
+            ]
+            if snap_grades != rec_grades:
+                diffs.append({"field": "standards.tier_benchmarks", "snapshot": snap_grades, "recalculated": rec_grades})
+        return bool(diffs), diffs
 
     def _build_pb_and_current_waveforms(
         self,
@@ -621,39 +809,14 @@ class WorkbenchService:
 
         stored_snap = latest.get("analysis_snapshot")
         req_view = str(view_mode or "recalculate").strip().lower()
-        if req_view == "snapshot":
-            if stored_snap:
-                snapshot_meta = {
-                    "mode": "snapshot",
-                    "has_snapshot": True,
-                    "label": "按当时版本查看",
-                    "stored_rule_version": stored_snap.get("rule_version") or latest.get("rule_version") or None,
-                    "current_rule_version": rule_registry.RULE_REGISTRY_VERSION,
-                    "captured_at": stored_snap.get("captured_at"),
-                    "snapshot": stored_snap,
-                }
-            else:
-                snapshot_meta = {
-                    "mode": "recalculated_no_snapshot",
-                    "has_snapshot": False,
-                    "label": "旧记录无历史快照，仅支持按当前规则重算",
-                    "stored_rule_version": None,
-                    "current_rule_version": rule_registry.RULE_REGISTRY_VERSION,
-                    "captured_at": None,
-                    "snapshot": None,
-                }
-        else:
-            snapshot_meta = {
-                "mode": "recalculate",
-                "has_snapshot": stored_snap is not None,
-                "label": "按当前规则重算",
-                "stored_rule_version": (stored_snap or {}).get("rule_version") or latest.get("rule_version") or None,
-                "current_rule_version": rule_registry.RULE_REGISTRY_VERSION,
-                "captured_at": (stored_snap or {}).get("captured_at"),
-                "snapshot": stored_snap,
-            }
+        recalc_brief = coach_brief(diag, prescription, hist_metrics)
+        differs_flag, diff_summary = self._compute_snapshot_diff(stored_snap, diag, ath_rev_items)
 
-        ref_meta_out = {
+        out_diag = diag
+        out_presc = prescription
+        out_rev_items = ath_rev_items
+        out_brief = recalc_brief
+        out_ref_meta = {
             "reference_count": ref_info["reference_count"],
             "reference_athlete_ids": ref_info["reference_athlete_ids"],
             "compared_session_ids": ref_info["compared_session_ids"],
@@ -662,6 +825,150 @@ class WorkbenchService:
             "fallback_reason": ref_info["fallback_reason"],
             "disclaimer": ref_info["disclaimer"],
         }
+
+        if req_view == "snapshot":
+            if isinstance(stored_snap, dict):
+                snap_ver = int(stored_snap.get("snapshot_schema_version") or 1)
+                stored_rv = stored_snap.get("rule_version") or latest.get("rule_version") or "legacy"
+                if snap_ver >= 2 and isinstance(stored_snap.get("frozen_diagnosis"), dict):
+                    out_diag = copy.deepcopy(stored_snap["frozen_diagnosis"])
+                    out_presc = self._apply_decisions_to_frozen_prescription(
+                        out_diag,
+                        stored_snap.get("frozen_prescription_base"),
+                        decisions,
+                    )
+                    out_rev_items = self._merge_resolutions_into_frozen_checklist(
+                        stored_snap.get("frozen_review_checklist") or [],
+                        int(latest["id"]),
+                        res_map,
+                    )
+                    out_brief = (
+                        copy.deepcopy(stored_snap["frozen_coach_brief"])
+                        if isinstance(stored_snap.get("frozen_coach_brief"), dict)
+                        else coach_brief(out_diag, out_presc, hist_metrics)
+                    )
+                    if isinstance(stored_snap.get("reference_meta"), dict):
+                        out_ref_meta = {
+                            **stored_snap["reference_meta"],
+                            "prior_session_ids": stored_snap.get("prior_session_ids") or [],
+                            "disclaimer": ref_info["disclaimer"],
+                        }
+                    missing_fields = [
+                        k for k in ("frozen_diagnosis", "frozen_prescription_base", "frozen_review_checklist", "frozen_coach_brief")
+                        if stored_snap.get(k) is None
+                    ]
+                    snapshot_meta = {
+                        "mode": "snapshot",
+                        "has_snapshot": True,
+                        "snapshot_schema_version": snap_ver,
+                        "is_frozen_top_level": True,
+                        "is_partial_legacy_snapshot": False,
+                        "missing_fields": missing_fields,
+                        "label": "按当时版本查看（冻结快照）",
+                        "version_badge": f"历史冻结快照 · 规则 {stored_rv}",
+                        "stored_rule_version": stored_rv,
+                        "stored_standards_version": stored_snap.get("standards_version"),
+                        "stored_metric_contract_version": stored_snap.get("metric_contract_version"),
+                        "current_rule_version": rule_registry.RULE_REGISTRY_VERSION,
+                        "captured_at": stored_snap.get("captured_at"),
+                        "differs_from_recalculation": differs_flag,
+                        "recalculation_diff_summary": diff_summary,
+                        "snapshot": stored_snap,
+                    }
+                else:
+                    # Legacy v1 snapshot: do NOT silently pass newly recalculated fields off as frozen history!
+                    missing_fields = [
+                        "frozen_diagnosis",
+                        "frozen_prescription_base",
+                        "frozen_review_checklist",
+                        "frozen_coach_brief",
+                    ]
+                    out_diag = {
+                        "snapshot_partial_legacy": True,
+                        "missing_fields": missing_fields,
+                        "tier": copy.deepcopy(stored_snap.get("tier") or diag["tier"]),
+                        "readiness": copy.deepcopy(stored_snap.get("readiness") or diag["readiness"]),
+                        "derived": copy.deepcopy(stored_snap.get("derived_key_metrics") or {}),
+                        "normalized_input": copy.deepcopy(diag["normalized_input"]),
+                        "dirty_data_gate": copy.deepcopy(diag["dirty_data_gate"]),
+                        "standards": {"version": stored_snap.get("standards_version"), "legacy_partial_snapshot": True, "tier_benchmarks": []},
+                        "note": "旧版 v1 快照仅保存了分层、准备度与核心派生指标，其余完整诊断字段在当年未冻结；如需现行规则重算请切换 recalculate 模式。",
+                    }
+                    out_presc = {
+                        "legacy_partial_snapshot": True,
+                        "rule_version": stored_rv,
+                        "diff_cards": [],
+                        "summary_counts": {"total_rules": 0, "actionable_rules": 0, "accepted": 0, "rejected": 0, "modified": 0, "pending": 0},
+                        "note": "旧版 v1 快照未冻结历史处方明细，未混入当前重算处方。",
+                    }
+                    out_rev_items = []
+                    out_brief = {
+                        "legacy_partial_snapshot": True,
+                        "headline": "旧版部分快照（仅含当年分层与核心指标）",
+                        "actions": [],
+                    }
+                    if isinstance(stored_snap.get("reference_meta"), dict):
+                        out_ref_meta = {
+                            **stored_snap["reference_meta"],
+                            "prior_session_ids": stored_snap.get("prior_session_ids") or [],
+                            "disclaimer": ref_info["disclaimer"],
+                        }
+                    snapshot_meta = {
+                        "mode": "snapshot",
+                        "has_snapshot": True,
+                        "snapshot_schema_version": snap_ver,
+                        "is_frozen_top_level": True,
+                        "is_partial_legacy_snapshot": True,
+                        "missing_fields": missing_fields,
+                        "label": "按当时版本查看（旧版部分快照，缺字段已显式标记）",
+                        "version_badge": f"旧版部分快照 v1 · 规则 {stored_rv}",
+                        "stored_rule_version": stored_rv,
+                        "stored_standards_version": stored_snap.get("standards_version"),
+                        "current_rule_version": rule_registry.RULE_REGISTRY_VERSION,
+                        "captured_at": stored_snap.get("captured_at"),
+                        "differs_from_recalculation": differs_flag,
+                        "recalculation_diff_summary": diff_summary,
+                        "snapshot": stored_snap,
+                    }
+            else:
+                snapshot_meta = {
+                    "mode": "recalculated_no_snapshot",
+                    "has_snapshot": False,
+                    "snapshot_schema_version": None,
+                    "is_frozen_top_level": False,
+                    "is_partial_legacy_snapshot": False,
+                    "missing_fields": ["analysis_snapshot"],
+                    "label": "旧记录无历史快照，仅支持按当前规则重算",
+                    "version_badge": f"无快照 · 按当前规则重算 ({rule_registry.RULE_REGISTRY_VERSION})",
+                    "stored_rule_version": None,
+                    "current_rule_version": rule_registry.RULE_REGISTRY_VERSION,
+                    "captured_at": None,
+                    "differs_from_recalculation": False,
+                    "recalculation_diff_summary": [],
+                    "snapshot": None,
+                }
+        else:
+            stored_rv = (stored_snap or {}).get("rule_version") or latest.get("rule_version") or None
+            snapshot_meta = {
+                "mode": "recalculate",
+                "has_snapshot": stored_snap is not None,
+                "snapshot_schema_version": (stored_snap or {}).get("snapshot_schema_version") if isinstance(stored_snap, dict) else None,
+                "is_frozen_top_level": False,
+                "is_partial_legacy_snapshot": False,
+                "missing_fields": [],
+                "label": "按当前规则重算" + ("（与历史快照存在差异）" if differs_flag else ""),
+                "version_badge": (
+                    f"当前规则重算 ({rule_registry.RULE_REGISTRY_VERSION}) · 相对快照有变化"
+                    if differs_flag
+                    else f"当前规则重算 ({rule_registry.RULE_REGISTRY_VERSION})"
+                ),
+                "stored_rule_version": stored_rv,
+                "current_rule_version": rule_registry.RULE_REGISTRY_VERSION,
+                "captured_at": (stored_snap or {}).get("captured_at"),
+                "differs_from_snapshot": differs_flag,
+                "snapshot_diff_summary": diff_summary,
+                "snapshot": stored_snap,
+            }
 
         return {
             "athlete": ath,
@@ -672,19 +979,19 @@ class WorkbenchService:
             "batch_id": latest.get("batch_id"),
             "sessions_list": sessions_list,
             "test_date": latest["test_date"],
-            "reference_meta": ref_meta_out,
+            "reference_meta": out_ref_meta,
             "snapshot_meta": snapshot_meta,
-            "review_checklist": ath_rev_items,
+            "review_checklist": out_rev_items,
             "history": all_hist,
             "risk_radar": radar,
             "rtp_history": [{"id": row["session_id"], "date": row["test_date"],
                              "protocol": row["radar_protocol"], "metrics": row["rtp"]}
                             for row in hist_metrics if row["rtp"] and not row["radar_mass_drift"]],
             "trajectory_3": trajectory,
-            "diagnosis": diag,
-            "coach_brief": coach_brief(diag, prescription, hist_metrics),
+            "diagnosis": out_diag,
+            "coach_brief": out_brief,
             "progress_report": build_progress_report(ath, all_hist),
-            "prescription": prescription,
+            "prescription": out_presc,
             "waveforms": waveforms,
         }
 
@@ -917,8 +1224,14 @@ class WorkbenchService:
 
         return "none", None, None
 
-    def ingest_summary(self, body: dict[str, Any], *, deduplicate: bool = False) -> dict[str, Any]:
-        """Channel A single-record ingestion with Dirty Data Gate & scoped external session governance."""
+    def ingest_summary(
+        self,
+        body: dict[str, Any],
+        *,
+        deduplicate: bool = False,
+        waveform: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Channel A (or Channel B when verified raw waveform supplied) ingestion with Dirty Data Gate & v2 snapshot."""
         folded = {str(k).strip().lower(): v for k, v in body.items() if isinstance(k, str)}
         raw_aid = body.get("athlete_id") or body.get("athleteId") or folded.get("athlete_id") or folded.get("athleteid") or ""
         athlete_id = str(raw_aid).strip()
@@ -1058,14 +1371,43 @@ class WorkbenchService:
             eval_body,
             history_sessions=hist_metrics,
             team_healthy_matrix=ref_info["matrix"],
+            waveform_data=waveform,
             operating_mode=self.operating_mode,
         )
-        coach_brief(diag)
+        presc_base = generate_prescription_diff(diag)
+        brief_snap = coach_brief(diag, presc_base, hist_metrics)
+        tags_snap = coach_squad_tags(diag)
+        ath_stub = {
+            "id": athlete_id,
+            "name": body.get("athlete_name") or (athlete or {}).get("name") or athlete_id,
+            "jersey": body.get("jersey") or (athlete or {}).get("jersey") or "",
+            "team": eff_team,
+            "sport_position": eval_body.get("sport_position") or "general",
+            "sex": eval_body.get("sex") or "unknown",
+        }
+        rev_items_snap = review_checklist.build_athlete_review_items(
+            athlete=ath_stub,
+            session_id=0,
+            test_date=norm["test_date"],
+            session_time=stime_clean,
+            payload=eval_body,
+            diagnosis=diag,
+            coach_tags=tags_snap,
+            waveform=waveform,
+            resolutions={},
+        )
+        eff_channel = "B" if waveform else "A"
         snap = self._build_session_snapshot_dict(
             diag=diag,
             ref_meta=ref_info,
             prior_session_ids=[int(s["id"]) for s in prior_sessions],
             input_fp=input_fp,
+            prescription_base=presc_base,
+            review_items=rev_items_snap,
+            brief=brief_snap,
+            athlete_profile=ath_stub,
+            waveform=waveform,
+            channel=eff_channel,
         )
         profile_body = {
             **body,
@@ -1075,9 +1417,10 @@ class WorkbenchService:
         sid = self.db.add_session(
             athlete_id=athlete_id,
             test_date=norm["test_date"],
-            channel="A",
+            channel=eff_channel,
             tier=diag["tier"]["tier"],
             payload=body,
+            waveform=waveform,
             profile=profile_body,
             session_time=stime_clean,
             source_org=source_org_clean,
@@ -1087,10 +1430,14 @@ class WorkbenchService:
             input_fingerprint=input_fp,
             analysis_snapshot=snap,
         )
+        self._stamp_snapshot_session_id(snap, sid)
+        self.db.update_session_snapshot(sid, snap)
         return {
             "accepted": True,
             "session_id": sid,
             "athlete_id": athlete_id,
+            "channel": eff_channel,
+            "has_waveform": bool(waveform),
             "tier": diag["tier"],
             "dirty_data_gate": dirty,
             "alignment_log": align_log,
@@ -1290,11 +1637,37 @@ class WorkbenchService:
                         if chk_msg:
                             align_notes.append(chk_msg)
                     if not is_dup:
+                        tags_p = coach_squad_tags(diag)
+                        ath_stub_p = {
+                            "id": aid,
+                            "name": aname,
+                            "jersey": payload.get("jersey") or (existing_ath or {}).get("jersey") or "",
+                            "team": eff_team_p,
+                            "sport_position": eval_payload.get("sport_position") or "general",
+                            "sex": eval_payload.get("sex") or "unknown",
+                        }
+                        rev_p = review_checklist.build_athlete_review_items(
+                            athlete=ath_stub_p,
+                            session_id=0,
+                            test_date=norm["test_date"],
+                            session_time=stime_p,
+                            payload=eval_payload,
+                            diagnosis=diag,
+                            coach_tags=tags_p,
+                            waveform=wf,
+                            resolutions={},
+                        )
                         snap_p = self._build_session_snapshot_dict(
                             diag=diag,
                             ref_meta=ref_info_p,
                             prior_session_ids=[int(s["id"]) for s in prior],
                             input_fp=input_fp_p,
+                            prescription_base=presc,
+                            review_items=rev_p,
+                            brief=brief,
+                            athlete_profile=ath_stub_p,
+                            waveform=wf,
+                            channel="B" if wf else "A",
                         )
                         partner_profile = {
                             **payload,
@@ -1317,6 +1690,8 @@ class WorkbenchService:
                             input_fingerprint=input_fp_p,
                             analysis_snapshot=snap_p,
                         )
+                        self._stamp_snapshot_session_id(snap_p, sid)
+                        self.db.update_session_snapshot(sid, snap_p)
                 if is_dup:
                     skipped_duplicates += 1
                 else:
@@ -1681,10 +2056,48 @@ class WorkbenchService:
                             else:
                                 save_skipped_reason = "；".join(e["message"] for e in merged_diag["dirty_data_gate"]["errors"])
                     else:
+                        wf_presc = generate_prescription_diff(diag)
+                        wf_brief = coach_brief(diag, wf_presc, self._extract_history_metrics(prior, default_sex=resolved_sex))
+                        wf_tags = coach_squad_tags(diag)
+                        wf_rev = review_checklist.build_athlete_review_items(
+                            athlete=athlete,
+                            session_id=0,
+                            test_date=payload["test_date"],
+                            session_time="",
+                            payload=payload,
+                            diagnosis=diag,
+                            coach_tags=wf_tags,
+                            waveform=wf_analysis,
+                            resolutions={},
+                        )
+                        wf_ref = self._select_team_reference(
+                            target_athlete_id=athlete_id,
+                            team=(athlete or {}).get("team"),
+                            source_org=(athlete or {}).get("source_org"),
+                            as_of_date=payload["test_date"],
+                        )
+                        wf_fp = self._compute_session_fingerprint(diag["normalized_input"], payload)
+                        wf_snap = self._build_session_snapshot_dict(
+                            diag=diag,
+                            ref_meta=wf_ref,
+                            prior_session_ids=[int(s["id"]) for s in prior],
+                            input_fp=wf_fp,
+                            prescription_base=wf_presc,
+                            review_items=wf_rev,
+                            brief=wf_brief,
+                            athlete_profile=athlete,
+                            waveform=wf_analysis,
+                            channel="B",
+                        )
                         saved_session_id = self.db.add_session(
                             athlete_id=athlete_id, test_date=payload["test_date"], channel="B",
                             tier=diag["tier"]["tier"], payload=payload, waveform=wf_analysis,
+                            rule_version=rule_registry.RULE_REGISTRY_VERSION,
+                            input_fingerprint=wf_fp,
+                            analysis_snapshot=wf_snap,
                         )
+                        self._stamp_snapshot_session_id(wf_snap, saved_session_id)
+                        self.db.update_session_snapshot(saved_session_id, wf_snap)
 
         return {
             "test_type": test_type,
@@ -1811,8 +2224,178 @@ class WorkbenchService:
         return {"ok": True, "resolution": saved}
 
     # ------------------------------------------------------------------
-    # P2-12 single-template vendor export adapter → existing ingest path
+    # P2-12 / V01 / V02 single-template vendor export adapter → Channel A/B ingest
     # ------------------------------------------------------------------
+    @staticmethod
+    def _build_vendor_waveform_artifact(
+        bound_waveforms: list[dict[str, Any]],
+        session_payload: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
+        """
+        V01: Converts verified bound vendor waveform files into a persistable SQLite
+        waveform artifact connected to `analyze_cmj_waveform` (with compact lossless
+        raw signal blob for recomputation) while cleanly logging excluded bad waveforms.
+        Returns (primary_waveform_dict_or_None, excluded_log, additional_warnings).
+        """
+        excluded: list[dict[str, Any]] = []
+        extra_warn: list[dict[str, Any]] = []
+        analyzed_records: list[dict[str, Any]] = []
+
+        for wf in bound_waveforms:
+            if not wf.get("format_readable") or not wf.get("qc_passed"):
+                excluded.append({
+                    "file": wf.get("file"),
+                    "file_sha256": wf.get("file_sha256"),
+                    "test_id": wf.get("test_id"),
+                    "trial_id": wf.get("trial_id") or None,
+                    "reasons": list(wf.get("reasons") or ["WAVEFORM_QC_FAILED"]),
+                    "states": dict(wf.get("states") or {}),
+                })
+                continue
+
+            raw = wf.get("_raw_arrays")
+            if not isinstance(raw, dict):
+                excluded.append({
+                    "file": wf.get("file"),
+                    "file_sha256": wf.get("file_sha256"),
+                    "test_id": wf.get("test_id"),
+                    "trial_id": wf.get("trial_id") or None,
+                    "reasons": ["WAVEFORM_RAW_ARRAYS_UNAVAILABLE"],
+                })
+                continue
+
+            t_list = raw["time_s"]
+            fz_l_list = raw.get("fz_l_n")
+            fz_r_list = raw.get("fz_r_n")
+            fz_tot_list = raw["fz_tot_n"]
+            fs = float(raw["sample_rate_hz"])
+            channels = list(raw["channels"])
+            blob = vendor_export_adapter.encode_raw_signal_blob(
+                t_list, fz_l_list, fz_r_list, fz_tot_list, sample_rate_hz=fs, channels=channels,
+            )
+            prov = {
+                "file": wf.get("file"),
+                "file_sha256": wf.get("file_sha256"),
+                "source_system": wf.get("source_system") or None,
+                "tenant_id": wf.get("tenant_id") or None,
+                "profile_id": wf.get("profile_id") or None,
+                "session_id": wf.get("session_id") or None,
+                "test_id": wf.get("test_id") or None,
+                "trial_id": wf.get("trial_id") or None,
+                "recording_id": wf.get("recording_id") or None,
+                "binding_mode": wf.get("binding_mode"),
+                "declared_sample_rate_hz": wf.get("declared_sample_rate_hz"),
+                "channels": channels,
+                "qc": copy.deepcopy(wf.get("qc") or {}),
+                "states": dict(wf.get("states") or {}),
+            }
+
+            if wf.get("analyzable"):
+                tt = wf.get("test_type") or "CMJ"
+                if tt not in ("CMJ", "SJ"):
+                    tt = "CMJ"
+                fz_l_arr = np.asarray(fz_l_list if fz_l_list is not None else [v * 0.5 for v in fz_tot_list], dtype=np.float64)
+                fz_r_arr = np.asarray(fz_r_list if fz_r_list is not None else [v * 0.5 for v in fz_tot_list], dtype=np.float64)
+                t_arr = np.asarray(t_list, dtype=np.float64)
+                try:
+                    analyzed = analyze_cmj_waveform(
+                        fz_l_arr,
+                        fz_r_arr,
+                        fs=fs,
+                        test_type=tt,
+                        t_s=t_arr,
+                        is_prefiltered=bool(raw.get("is_prefiltered", True)),
+                        clock_sync_verified=bool(raw.get("clock_sync_verified", False)),
+                    )
+                    analyzed["source_test_type"] = tt
+                    analyzed["analysis_status"] = "analyzed_channel_b"
+                    analyzed["vendor_waveform_provenance"] = prov
+                    analyzed["raw_signal_blob"] = blob
+                    analyzed_records.append(analyzed)
+                except ValueError as exc:
+                    wf["analyzable"] = False
+                    wf["states"]["analyzable"] = False
+                    wf["analyzable_reasons"] = list(wf.get("analyzable_reasons") or []) + ["WAVEFORM_ENGINE_REJECTED"]
+                    extra_warn.append({
+                        "code": "WAVEFORM_ENGINE_REJECTED",
+                        "file": wf.get("file"),
+                        "message": f"波形 {wf.get('file')} 基础质控通过但通道 B 生物力学解算未通过：{exc}",
+                    })
+                    excluded.append({
+                        "file": wf.get("file"),
+                        "file_sha256": wf.get("file_sha256"),
+                        "test_id": wf.get("test_id"),
+                        "trial_id": wf.get("trial_id") or None,
+                        "reasons": ["WAVEFORM_ENGINE_REJECTED", str(exc)],
+                    })
+            else:
+                # Format & clock QC passed, but not a full jump trial (e.g. quiet standing / short trace):
+                # persist retrievable raw reference + channel metadata without inventing jump metrics!
+                bw_ref_n = float(session_payload.get("bw_kg") or 75.0) * 9.81
+                step = max(1, len(t_list) // 240)
+                t0 = t_list[0]
+                analyzed_records.append({
+                    "fs": fs,
+                    "algorithm_version": "raw_archive_only",
+                    "analysis_status": "stored_raw_not_jump_analyzed",
+                    "analyzable": False,
+                    "analyzable_reasons": list(wf.get("analyzable_reasons") or []),
+                    "vendor_waveform_provenance": prov,
+                    "raw_signal_blob": blob,
+                    "extracted_metrics": {},
+                    "series": {
+                        "t_ms": [round((t_list[i] - t0) * 1000.0, 2) for i in range(0, len(t_list), step)],
+                        "fz_bw": [round(fz_tot_list[i] / bw_ref_n, 3) for i in range(0, len(t_list), step)],
+                        "fz_l_bw": [round(fz_l_list[i] / bw_ref_n, 3) for i in range(0, len(t_list), step)] if fz_l_list else [],
+                        "fz_r_bw": [round(fz_r_list[i] / bw_ref_n, 3) for i in range(0, len(t_list), step)] if fz_r_list else [],
+                    },
+                })
+
+        if not analyzed_records:
+            return None, excluded, extra_warn
+
+        # Primary waveform is the first analyzed Channel-B jump (else first stored raw trace);
+        # multi-rep waveforms are preserved inside `attached_trials` so no rep is dropped or overwritten.
+        primary = next((r for r in analyzed_records if r.get("analysis_status") == "analyzed_channel_b"), analyzed_records[0])
+        if len(analyzed_records) > 1:
+            primary["attached_trials"] = [
+                {
+                    "provenance": r.get("vendor_waveform_provenance"),
+                    "analysis_status": r.get("analysis_status"),
+                    "extracted_metrics": r.get("extracted_metrics"),
+                    "phases_ms": r.get("phases_ms"),
+                    "raw_signal_blob": r.get("raw_signal_blob"),
+                }
+                for r in analyzed_records
+            ]
+        return primary, excluded, extra_warn
+
+    def recompute_session_from_waveform(self, session_id: int) -> dict[str, Any]:
+        """Re-opens a persisted session waveform from SQLite and recomputes metrics from its raw signal blob (V01)."""
+        wf = self.db.get_session_waveform(int(session_id))
+        if not isinstance(wf, dict):
+            raise KeyError(f"场次 {session_id} 没有已持久化的波形记录。")
+        blob = wf.get("raw_signal_blob")
+        raw = vendor_export_adapter.decode_raw_signal_blob(blob)
+        if not raw:
+            raise ValueError(f"场次 {session_id} 波形记录缺少可重算原始采样数据（raw_signal_blob）。")
+        t_arr = np.asarray(raw["time_s"], dtype=np.float64)
+        fz_tot = np.asarray(raw["fz_tot_n"], dtype=np.float64)
+        fz_l = np.asarray(raw["fz_l_n"], dtype=np.float64) if raw.get("fz_l_n") is not None else fz_tot * 0.5
+        fz_r = np.asarray(raw["fz_r_n"], dtype=np.float64) if raw.get("fz_r_n") is not None else fz_tot * 0.5
+        fs = float(raw["sample_rate_hz"])
+        tt = str(wf.get("source_test_type") or "CMJ")
+        prov = wf.get("vendor_waveform_provenance") or {}
+        qc_meta = prov.get("qc") or {}
+        return analyze_cmj_waveform(
+            fz_l,
+            fz_r,
+            fs=fs,
+            test_type=tt if tt in ("CMJ", "SJ") else "CMJ",
+            t_s=t_arr,
+            clock_sync_verified=bool(qc_meta.get("clock_sync_verified", False)),
+        )
+
     def ingest_vendor_export(
         self,
         files: list[dict[str, str]],
@@ -1820,15 +2403,35 @@ class WorkbenchService:
         save_to_db: bool = True,
         default_tz: str | None = None,
         athlete_id_map: dict[str, str] | None = None,
+        strict_waveform_binding: bool = False,
     ) -> dict[str, Any]:
         if not isinstance(files, list) or not files:
             raise ValueError("请提供 files 数组（每项含 name 与 text）。")
-        parsed = vendor_export_adapter.parse_export(files, default_tz=default_tz, athlete_id_map=athlete_id_map)
-        counts = {"imported": 0, "duplicates": 0, "revision_conflicts": 0, "blocked": 0, "validated": 0, "errors": 0}
+        parsed = vendor_export_adapter.parse_export(
+            files,
+            default_tz=default_tz,
+            athlete_id_map=athlete_id_map,
+            include_waveform_arrays=True,
+            strict_waveform_binding=strict_waveform_binding,
+        )
+        counts = {
+            "imported": 0, "duplicates": 0, "revision_conflicts": 0,
+            "blocked": 0, "validated": 0, "errors": 0,
+            "waveforms_persisted": 0, "waveforms_excluded": 0, "waveforms_quarantined": len(parsed["quarantined_waveforms"]),
+        }
         out_sessions = []
         for sess in parsed["sessions"]:
             payload = dict(sess["payload"])
             payload["vendor_metric_meta"] = sess["metric_meta"]
+            bound_wfs = sess.get("_bound_waveforms") or []
+            wf_artifact, wf_excluded, wf_extra_warn = self._build_vendor_waveform_artifact(bound_wfs, payload)
+            counts["waveforms_excluded"] += len(wf_excluded)
+            if wf_excluded:
+                payload["waveform_exclusion_log"] = wf_excluded
+            sess_warnings = list(sess["warnings"]) + wf_extra_warn
+
+            # Preserve public waveform_qc copy (never leaking internal _raw_arrays)
+            public_wf_qc = copy.deepcopy(sess["waveform_qc"])
             entry = {
                 "athlete_id": sess["athlete_id"],
                 "source_org": sess["source_org"],
@@ -1838,10 +2441,13 @@ class WorkbenchService:
                 "test_ids": sess["test_ids"],
                 "test_types": sess["test_types"],
                 "layers": sess["layers"],
-                "waveform_qc": sess["waveform_qc"],
+                "has_waveform": False,
+                "waveform_persisted": False,
+                "waveform_qc": public_wf_qc,
+                "waveform_exclusions": wf_excluded,
                 "metric_meta": sess["metric_meta"],
-                "warnings": sess["warnings"],
-                "canonical_keys": sorted(k for k in payload if k not in ("vendor_metric_meta",)),
+                "warnings": sess_warnings,
+                "canonical_keys": sorted(k for k in payload if k not in ("vendor_metric_meta", "waveform_exclusion_log")),
             }
             try:
                 if not save_to_db:
@@ -1851,25 +2457,81 @@ class WorkbenchService:
                         eval_payload["sex"] = known["sex"]
                     norm, log = normalize_vendor_payload(eval_payload)
                     dirty = validate_dirty_data(norm)
-                    entry.update(status="validated" if dirty["passed"] else "blocked", dirty_data_gate=dirty, alignment_log=log)
+                    entry.update(
+                        status="validated" if dirty["passed"] else "blocked",
+                        has_waveform=bool(wf_artifact),
+                        waveform_persisted=False,
+                        dirty_data_gate=dirty,
+                        alignment_log=log,
+                    )
                     counts["validated" if dirty["passed"] else "blocked"] += 1
                 else:
-                    res = self.ingest_summary(payload)
+                    res = self.ingest_summary(payload, waveform=wf_artifact)
+                    persisted_ok = False
+                    sid_out = res.get("session_id") or res.get("existing_session_id")
                     if res.get("deduplicated"):
-                        status = "duplicate"
-                        counts["duplicates"] += 1
+                        # V02 retry-after-fixing-link: if summary session already existed WITHOUT waveform
+                        # and this import now provides a valid bound waveform, attach it non-destructively!
+                        existing_wf = self.db.get_session_waveform(int(sid_out)) if sid_out else None
+                        if wf_artifact is not None and existing_wf is None and sid_out:
+                            ex_sess = next((s for s in self.db.get_sessions(sess["athlete_id"], with_waveforms=False) if s["id"] == int(sid_out)), None)
+                            if ex_sess is not None:
+                                merged_pay = dict(ex_sess["payload"])
+                                merged_pay.setdefault("waveform_backfill_log", []).append({
+                                    "attached_at": datetime.now().isoformat(timespec="seconds"),
+                                    "file": (wf_artifact.get("vendor_waveform_provenance") or {}).get("file"),
+                                    "file_sha256": (wf_artifact.get("vendor_waveform_provenance") or {}).get("file_sha256"),
+                                })
+                                self.db.attach_waveform_to_session(int(sid_out), ex_sess["tier"], merged_pay, wf_artifact)
+                                persisted_ok = self.db.get_session_waveform(int(sid_out)) is not None
+                                status = "waveform_attached"
+                                counts["duplicates"] += 1
+                            else:
+                                status = "duplicate"
+                                counts["duplicates"] += 1
+                        elif wf_artifact is not None and existing_wf is not None:
+                            old_sha = ((existing_wf.get("vendor_waveform_provenance") or {}).get("file_sha256"))
+                            new_sha = ((wf_artifact.get("vendor_waveform_provenance") or {}).get("file_sha256"))
+                            if old_sha and new_sha and old_sha != new_sha:
+                                status = "revision_conflict"
+                                counts["revision_conflicts"] += 1
+                                sess_warnings.append({
+                                    "code": "WAVEFORM_CONFLICT_ALREADY_ATTACHED",
+                                    "message": "该场次已关联不同内容的波形文件，拒绝静默覆盖。",
+                                })
+                            else:
+                                status = "duplicate"
+                                persisted_ok = True
+                                counts["duplicates"] += 1
+                        else:
+                            status = "duplicate"
+                            counts["duplicates"] += 1
                     elif res.get("conflict"):
                         status = "revision_conflict"
                         counts["revision_conflicts"] += 1
                     elif res.get("accepted"):
                         status = "imported"
                         counts["imported"] += 1
+                        if wf_artifact is not None and sid_out:
+                            persisted_ok = self.db.get_session_waveform(int(sid_out)) is not None
                     else:
                         status = "blocked"
                         counts["blocked"] += 1
+
+                    if persisted_ok and wf_artifact is not None:
+                        counts["waveforms_persisted"] += 1
+                        for wq in entry["waveform_qc"]:
+                            if wq.get("qc_passed") and wq.get("binding_status") == "bound":
+                                wq["persisted"] = True
+                                if isinstance(wq.get("states"), dict):
+                                    wq["states"]["persisted"] = True
+                                wq["persisted_session_id"] = int(sid_out)
                     entry.update(
                         status=status,
-                        session_id=res.get("session_id") or res.get("existing_session_id"),
+                        session_id=sid_out,
+                        channel="B" if persisted_ok else "A",
+                        has_waveform=bool(persisted_ok),
+                        waveform_persisted=bool(persisted_ok),
                         dirty_data_gate=res.get("dirty_data_gate"),
                         alignment_log=res.get("alignment_log", []),
                     )
@@ -1886,6 +2548,8 @@ class WorkbenchService:
             "saved_to_db": bool(save_to_db),
             "counts": counts,
             "sessions": out_sessions,
+            "quarantined_waveforms": parsed["quarantined_waveforms"],
+            "duplicate_waveforms_skipped": parsed["duplicate_waveforms_skipped"],
             "row_records": len(parsed["records"]),
             "duplicate_rows_skipped": parsed["duplicate_rows_skipped"],
             "revisions": parsed["revisions"],
@@ -1895,8 +2559,19 @@ class WorkbenchService:
         }
 
     # ------------------------------------------------------------------
-    # P2-13 optional local pilot evaluation
+    # P2-13 / V03 / V07 / V13 optional local pilot evaluation
     # ------------------------------------------------------------------
+    def enroll_pilot_session(self, body: dict[str, Any]) -> dict[str, Any]:
+        rec = self.db.enroll_pilot_session(
+            pilot_id=str(body.get("pilot_id") or ""),
+            athlete_id=str(body.get("athlete_id") or ""),
+            session_id=body.get("session_id"),
+            arm=str(body.get("arm") or ""),
+            pilot_round=int(body.get("pilot_round", 1)) if not isinstance(body.get("pilot_round", 1), bool) else body.get("pilot_round"),
+            status=str(body.get("status") or "enrolled"),
+        )
+        return {"ok": True, "enrollment": rec}
+
     def record_pilot_review(self, body: dict[str, Any]) -> dict[str, Any]:
         aid = str(body.get("athlete_id") or "").strip()
         sid_int = self.db._validate_positive_session_id(body.get("session_id"))
@@ -1904,10 +2579,6 @@ class WorkbenchService:
         for s in self.db.get_sessions(aid, with_waveforms=False) if aid else []:
             if s["id"] == sid_int:
                 rule_version = s.get("rule_version") or ""
-        nr = body.get("needs_review")
-        if isinstance(nr, str):
-            nr_l = nr.strip().lower()
-            nr = True if nr_l in ("true", "1", "yes") else (False if nr_l in ("false", "0", "no") else (None if nr_l == "" else nr))
         rec = self.db.save_pilot_review_record(
             pilot_id=str(body.get("pilot_id") or ""),
             athlete_id=aid,
@@ -1917,12 +2588,15 @@ class WorkbenchService:
             sample_frame=str(body.get("sample_frame") or ""),
             review_started_at=body.get("review_started_at"),
             review_ended_at=body.get("review_ended_at"),
-            needs_review=nr,
+            needs_review=body.get("needs_review"),
             conclusion_code=str(body.get("conclusion_code") or ""),
-            reason_codes=body.get("reason_codes") or [],
-            retest_performed=bool(body.get("retest_performed")),
+            reason_codes=body.get("reason_codes") if "reason_codes" in body else [],
+            retest_performed=body.get("retest_performed", False),
             retest_linked_trial_index=body.get("retest_linked_trial_index"),
             rule_version=rule_version,
+            reviewer_id=str(body.get("reviewer_id") or ""),
+            idempotency_key=body.get("idempotency_key"),
+            require_tz=bool(body.get("require_tz", False)),
         )
         return {"ok": True, "record": rec}
 
@@ -1931,16 +2605,29 @@ class WorkbenchService:
         if not pid:
             raise ValueError("请指定试点编号 pilot_id。")
         records = self.db.list_pilot_review_records(pid)
-        if not records:
-            raise KeyError(f"试点 {pid} 尚无复核记录。")
+        enrollments = self.db.list_pilot_enrollments(pid)
+        if not records and not enrollments:
+            raise KeyError(f"试点 {pid} 尚无复核或入组记录。")
+
+        enroll_by_sid = {int(e["session_id"]): e for e in enrollments}
+        cohort_pairs: set[tuple[str, int]] = {(r["athlete_id"], int(r["session_id"])) for r in records}
+        cohort_pairs.update((e["athlete_id"], int(e["session_id"])) for e in enrollments)
+
         sessions = []
-        for aid, sid in sorted({(r["athlete_id"], int(r["session_id"])) for r in records}):
+        for aid, sid in sorted(cohort_pairs):
             ath = self.db.get_athlete(aid) or {}
-            analysis = self.get_athlete_analysis(aid, session_id=sid)
+            # V07: Always read frozen historical snapshot in pilot exports so later edits/backfills/thresholds
+            # CANNOT retroactively alter pilot evaluation denominators, alerts, or outcomes!
+            analysis = self.get_athlete_analysis(aid, session_id=sid, view_mode="snapshot")
+            snap_meta = analysis.get("snapshot_meta") or {}
+            snap_mode = "frozen_snapshot" if (snap_meta.get("has_snapshot") and not snap_meta.get("is_partial_legacy_snapshot")) else (
+                "legacy_partial_snapshot" if snap_meta.get("is_partial_legacy_snapshot") else "legacy_recalculated_no_snapshot"
+            )
             presc = analysis.get("prescription") or {}
             counts = presc.get("summary_counts") or {}
             cards = presc.get("diff_cards") or []
             row = next((s for s in self.db.get_sessions(aid, with_waveforms=False) if s["id"] == sid), {})
+            enr = enroll_by_sid.get(sid)
             sessions.append({
                 "athlete_id": aid,
                 "athlete_name": ath.get("name") or "",
@@ -1948,7 +2635,11 @@ class WorkbenchService:
                 "team": ath.get("team") or "",
                 "session_id": sid,
                 "test_date": analysis.get("test_date") or row.get("test_date") or "",
-                "rule_version": row.get("rule_version") or "",
+                "rule_version": snap_meta.get("stored_rule_version") or row.get("rule_version") or "",
+                "snapshot_mode": snap_mode,
+                "enrolled_arm": enr["arm"] if enr else None,
+                "pilot_round": enr["pilot_round"] if enr else None,
+                "enrollment_status": enr["status"] if enr else "unregistered_review_only",
                 "review_items": analysis.get("review_checklist") or [],
                 "decision_counts": {
                     "pending": counts.get("pending", 0),
@@ -1965,7 +2656,21 @@ class WorkbenchService:
                     if (it.get("resolution") or {}).get("retested")
                 ],
             })
-        return pilot_eval.build_pilot_export(sessions, records, pilot_id=pid, salt=salt)
+        enrollment_meta = {
+            "explicit_cohort_frozen": bool(enrollments),
+            "enrolled_sessions": len(enrollments),
+            "exported_sessions": len(sessions),
+            "unreviewed_enrolled_sessions": sum(
+                1 for e in enrollments if int(e["session_id"]) not in {int(r["session_id"]) for r in records}
+            ),
+            "attrition_counts": {
+                "withdrawn": sum(1 for e in enrollments if e.get("status") == "withdrawn"),
+                "lost_to_followup": sum(1 for e in enrollments if e.get("status") == "lost_to_followup"),
+            },
+        }
+        return pilot_eval.build_pilot_export(
+            sessions, records, pilot_id=pid, salt=salt, enrollment_meta=enrollment_meta
+        )
 
 
 VALID_SERVER_MODES = {"local_research", "public_demo", "production_readonly", "gateway"}
@@ -2357,6 +3062,10 @@ def make_handler(
                         default_tz=str(body.get("default_tz") or "") or None,
                         athlete_id_map=amap if isinstance(amap, dict) else None,
                     ))
+
+                if path == "/api/v1/pilot/enroll":
+                    self._require_writable_archive()
+                    return self._send_json(service.enroll_pilot_session(body))
 
                 if path == "/api/v1/pilot/review":
                     self._require_writable_archive()

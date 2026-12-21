@@ -15,8 +15,13 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ -r requirements.txt
 
 COPY app ./app
-COPY sample_data ./sample_data
-RUN mkdir -p /app/data && chmod -R 755 /app/data
+RUN mkdir -p /app/sample_data /app/data && chmod -R 755 /app/data
+COPY sample_data/cmj_standards.csv \
+     sample_data/hardware_api_payloads.json \
+     sample_data/raw_waveform_1000hz_demo.csv \
+     sample_data/synthetic_vendor_export_fd_style.csv \
+     sample_data/template_empty.csv \
+     ./sample_data/
 
 EXPOSE 7860
 CMD ["python", "-m", "backend.server"]

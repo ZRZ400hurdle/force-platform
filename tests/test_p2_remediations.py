@@ -604,7 +604,10 @@ class TestP2PilotEvaluation(unittest.TestCase):
             self.assertTrue(exp["local_only"])
             self.assertEqual(len(exp["rows"]), 2)
             row_a = next(r for r in exp["rows"] if r["coach_decisions"]["rejected"] == 1)
-            self.assertTrue(any("[队员]" in m and "[联系方式]" in m for m in row_a["modification_reasons"]))
+            # V03: external pilot export emits audited enum codes only; raw free-text notes stay strictly in local SQLite.
+            self.assertEqual(row_a["modification_reasons"], ["LOCAL_FREE_TEXT_REDACTED"])
+            self.assertEqual(row_a["local_notes_redacted_count"], 1)
+            self.assertNotIn("今日状态差", blob)
             self.assertTrue(all(r["rule_version"] for r in exp["rows"]))
             # pseudonyms are stable with the same salt and unlinkable without it
             exp2 = svc.export_pilot_evaluation("PILOT-1", salt="pilot-salt-xyz")

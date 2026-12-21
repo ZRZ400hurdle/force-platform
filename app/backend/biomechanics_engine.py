@@ -13,7 +13,7 @@ import math
 import re
 from typing import Any
 from datetime import date
-from . import athlete_overview, history_filter, measurement_ratios, rule_registry, standards
+from . import athlete_overview, history_filter, measurement_ratios, metric_contracts, rule_registry, standards
 
 _FLEX_DATE_RE = re.compile(
     r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$"
@@ -721,7 +721,11 @@ def derive_metrics(norm, tier_info, alignment_log):
     eur_legacy_ref = eur_eval["eur_legacy_ref"]
     eur_device_raw_ref = eur_eval["eur_device_raw_ref"]
     cmj_ttt_s = norm["cmj_ttt_s"]
-    rsi_mod = standards.mrsi(norm)
+    mrsi_split = standards.mrsi_by_method(norm)
+    rsi_mod = mrsi_split["rsi_mod"]
+    rsi_mod_ft = mrsi_split["rsi_mod_ft"]
+    rsi_mod_imp = mrsi_split["rsi_mod_imp"]
+    reported_rsi_mod = mrsi_split["reported_rsi_mod"]
 
     # --- Derived Group 5: 30cm DJ & High-box DJ (RSI_FT, RSI_JH, ETI, Gamma_DJ, Delta_RSI_drop) ---
     dj30_ct_s = norm["dj30_ct_s"]
@@ -836,6 +840,10 @@ def derive_metrics(norm, tier_info, alignment_log):
         "eur_legacy_ref": _r(eur_legacy_ref, 10),
         "eur_device_raw_ref": _r(eur_device_raw_ref, 10),
         "rsi_mod": _r(rsi_mod, 10),
+        "cmj_rsi_mod_ft": _r(rsi_mod_ft, 10),
+        "cmj_rsi_mod_imp": _r(rsi_mod_imp, 10),
+        "reported_rsi_mod": _r(reported_rsi_mod, 10),
+        "metric_contract_version": metric_contracts.METRIC_CONTRACT_VERSION,
         "dj30_h_cm": _r(dj30_h_m * 100.0 if dj30_h_m else None, 1),
         "dj30_ct_ms": _r(dj30_ct_s * 1000.0 if dj30_ct_s else None, 1),
         "dj30_ft_ms": _r(dj30_ft_s * 1000.0 if dj30_ft_s else None, 1),
@@ -914,11 +922,18 @@ def run_full_diagnosis(
     norm_key = norm["sport_position"] if norm["sport_position"] in NORM_LIBRARIES else "general"
     target_hist_ctx = {
         "cmj_protocol": norm["cmj_protocol"],
+        "cmj_protocol_explicit": norm.get("cmj_protocol_explicit", False),
         "cmj_height_method": norm["cmj_height_method"],
         "sj_height_method": norm.get("sj_height_method", "unspecified"),
         "sj_qc_status": norm.get("sj_qc_status", "valid"),
         "cmj_asym_caliber": norm.get("cmj_asym_caliber", "gross_impulse"),
         "imtp_is_proxy": derived["imtp_is_proxy"],
+        "external_load_kg": norm.get("external_load_kg"),
+        "mass_basis": norm.get("mass_basis"),
+        "force_caliber": norm.get("force_caliber"),
+        "box_height_cm": norm.get("box_height_cm"),
+        "device_model": norm.get("device_model"),
+        "algorithm_version": norm.get("algorithm_version") or (waveform_data or {}).get("algorithm_version") or "",
     }
     z_profile = _compute_modified_z_scores(derived, history, target_hist_ctx)
     gate_a = _compute_mahalanobis_and_safety_gate(derived, team_healthy_matrix, operating_mode=op_mode)
@@ -1027,9 +1042,17 @@ def run_full_diagnosis(
             "status": "eligible" if norm["sex"] in ("male", "female") else "ungraded_missing_sex",
             "reason": None if norm["sex"] in ("male", "female") else "MISSING_SEX",
         },
+        "cmj_stiffness_contracts": {
+            "contract_version": metric_contracts.METRIC_CONTRACT_VERSION,
+            "project_ecc_range_n_m": derived.get("cmj_ecc_range_stiffness_n_m"),
+            "vald_v2_concentric_pf_over_depth_n_m": derived.get("cmj_vald_stiffness_n_m"),
+            "vendor_reported_n_m": derived.get("cmj_stiffness_vendor_reported"),
+        },
     }
     return {
         "tier": tier_info,
+        "metric_contract_version": metric_contracts.METRIC_CONTRACT_VERSION,
+        "comparability_key": history_filter.build_comparability_key(target_hist_ctx),
         "standards": framework,
         "ratios": measured_ratios,
         "overview": athlete_overview.build_overview(raw_input, norm, derived, framework, waveform_data),

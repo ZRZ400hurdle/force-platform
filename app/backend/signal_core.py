@@ -50,19 +50,33 @@ def runs_bool(mask: np.ndarray, min_len: int) -> list[tuple[int, int]]:
 def compute_bilateral_asymmetry(
     left_val: float | None,
     right_val: float | None,
-) -> dict[str, float | None]:
+    *,
+    min_denominator: float = 1e-6,
+    plate_side_left: str = "L",
+    plate_side_right: str = "R",
+    action_limb_left: str = "L",
+    action_limb_right: str = "R",
+) -> dict[str, Any]:
     """
-    Unified max-normalized bilateral asymmetry & Limb Symmetry Index (LSI):
+    Unified max-normalized bilateral asymmetry & Limb Symmetry Index (LSI) (V05/V06):
       asym_pct        = |L - R| / max(L, R) * 100%
       signed_asym_pct = (L - R) / max(L, R) * 100%  (+ means Left > Right / Right weaker)
       lsi_pct         = min(L, R) / max(L, R) * 100%
       left_pct        = L / (L + R) * 100%
       right_pct       = R / (L + R) * 100%
 
-    Strictly preserves `lsi_pct + asym_pct == 100.0` so coach cards, radar charts, and
-    lab tables never contradict each other.
+    Guards zero, both-zero, negative, non-finite, and low-denominator inputs with explicit
+    `status` and `reason` codes, and tracks physical plate vs anatomical action-limb semantics.
+    Strictly preserves `lsi_pct + asym_pct == 100.0`.
     """
-    empty: dict[str, float | None] = {
+    plate_semantics = {
+        "left_plate_side": plate_side_left,
+        "right_plate_side": plate_side_right,
+        "left_action_limb": action_limb_left,
+        "right_action_limb": action_limb_right,
+        "plate_swapped": (plate_side_left != action_limb_left) or (plate_side_right != action_limb_right),
+    }
+    empty: dict[str, Any] = {
         "left": None,
         "right": None,
         "left_pct": None,
@@ -70,20 +84,44 @@ def compute_bilateral_asymmetry(
         "asym_pct": None,
         "signed_asym_pct": None,
         "lsi_pct": None,
+        "dominant_side": None,
+        "direction_label": None,
+        "status": "missing",
+        "reason": "MISSING_SIDE",
+        "plate_semantics": plate_semantics,
     }
     if left_val is None or right_val is None:
         return empty
     l_f = float(left_val)
     r_f = float(right_val)
     if not (math.isfinite(l_f) and math.isfinite(r_f)):
-        return empty
-    hi = max(l_f, r_f)
-    lo = min(l_f, r_f)
-    if hi <= 1e-9 or l_f < 0.0 or r_f < 0.0:
+        return {**empty, "status": "invalid", "reason": "NON_FINITE"}
+    if l_f < 0.0 or r_f < 0.0:
         return {
             **empty,
-            "left": round(l_f, 4) if math.isfinite(l_f) else None,
-            "right": round(r_f, 4) if math.isfinite(r_f) else None,
+            "left": round(l_f, 4),
+            "right": round(r_f, 4),
+            "status": "invalid",
+            "reason": "NEGATIVE_VALUE",
+        }
+    hi = max(l_f, r_f)
+    lo = min(l_f, r_f)
+    if hi <= 1e-12:
+        return {
+            **empty,
+            "left": round(l_f, 4),
+            "right": round(r_f, 4),
+            "status": "invalid",
+            "reason": "BOTH_ZERO",
+        }
+    floor = max(1e-12, float(min_denominator))
+    if hi < floor:
+        return {
+            **empty,
+            "left": round(l_f, 4),
+            "right": round(r_f, 4),
+            "status": "invalid",
+            "reason": "LOW_DENOMINATOR",
         }
     # Normalize by max before summing so large magnitudes (e.g. 1e308) never overflow l_f + r_f
     l_norm = l_f / hi
@@ -94,6 +132,12 @@ def compute_bilateral_asymmetry(
     signed_pct = (l_norm - r_norm) * 100.0
     asym_pct = abs(signed_pct)
     lsi_pct = (lo / hi) * 100.0
+    if math.isclose(l_f, r_f, rel_tol=1e-9, abs_tol=1e-9):
+        dom, dir_lbl = "equal", "双侧均衡"
+    elif l_f > r_f:
+        dom, dir_lbl = "L", "左 > 右"
+    else:
+        dom, dir_lbl = "R", "右 > 左"
     return {
         "left": l_f,
         "right": r_f,
@@ -102,6 +146,79 @@ def compute_bilateral_asymmetry(
         "asym_pct": asym_pct,
         "signed_asym_pct": signed_pct,
         "lsi_pct": lsi_pct,
+        "dominant_side": dom,
+        "direction_label": dir_lbl,
+        "status": "valid",
+        "reason": None,
+        "plate_semantics": plate_semantics,
+    }
+
+
+def check_imtp_pretension(
+    fz_tot: np.ndarray,
+    fs: float,
+    bw_n: float,
+    *,
+    quiet_window_s: float = 1.0,
+    max_pretension_n: float = 50.0,
+    max_pretension_pct_bw: float = 10.0,
+    max_pre_dip_n: float = 50.0,
+) -> dict[str, Any]:
+    """
+    V06 IMTP Pre-Tension / Countermovement Quality Gate.
+    Checks that the pre-pull quiet baseline (~1.0 s) is stable around body weight
+    without pre-pulling (> +50 N or +10% BW above quiet BW) or countermovement unloading.
+    """
+    arr = np.asarray(fz_tot, dtype=np.float64).ravel()
+    if arr.size < max(20, int(round(0.3 * fs))) or not (math.isfinite(bw_n) and bw_n > 0) or not (math.isfinite(fs) and fs > 0):
+        return {"valid": False, "reason": "IMTP_SIGNAL_TOO_SHORT", "pretension_n": None, "pre_dip_n": None}
+    onset_thresh = bw_n + max(max_pretension_n, 5.0 * 10.0)
+    pull_hits = np.flatnonzero(arr > bw_n + max(150.0, 0.25 * bw_n))
+    if pull_hits.size == 0:
+        return {"valid": False, "reason": "IMTP_NO_PULL_DETECTED", "pretension_n": None, "pre_dip_n": None}
+    idx_pull = int(pull_hits[0])
+    q_len = max(20, int(round(quiet_window_s * fs)))
+    if idx_pull < max(15, int(round(0.5 * fs))):
+        return {"valid": False, "reason": "IMTP_INSUFFICIENT_QUIET_BASELINE", "pretension_n": None, "pre_dip_n": None}
+    pre_start = max(0, idx_pull - q_len)
+    pre_seg = arr[pre_start:idx_pull]
+    # Check the first half (standing) vs late pre-pull window (last 300ms before threshold crossing)
+    early_seg = pre_seg[: max(10, pre_seg.size // 2)]
+    early_med = float(np.median(early_seg))
+    late_n = min(pre_seg.size, max(10, int(round(0.3 * fs))))
+    late_seg = pre_seg[-late_n:]
+    pretension_n = float(np.median(late_seg) - bw_n)
+    pretension_pct = (pretension_n / bw_n) * 100.0
+    pre_dip_n = float(early_med - np.min(pre_seg))
+    baseline_drift = abs(early_med - bw_n)
+    max_allow = max(max_pretension_n, bw_n * (max_pretension_pct_bw / 100.0))
+    if baseline_drift > max_allow or pretension_n > max_allow:
+        return {
+            "valid": False,
+            "reason": "IMTP_PRETENSION_EXCESSIVE",
+            "pretension_n": round(pretension_n, 2),
+            "pretension_pct_bw": round(pretension_pct, 2),
+            "pre_dip_n": round(pre_dip_n, 2),
+            "early_median_n": round(early_med, 2),
+        }
+    if pre_dip_n > max_pre_dip_n:
+        return {
+            "valid": False,
+            "reason": "IMTP_COUNTERMOVEMENT_DIP",
+            "pretension_n": round(pretension_n, 2),
+            "pretension_pct_bw": round(pretension_pct, 2),
+            "pre_dip_n": round(pre_dip_n, 2),
+            "early_median_n": round(early_med, 2),
+        }
+    return {
+        "valid": True,
+        "reason": None,
+        "pretension_n": round(pretension_n, 2),
+        "pretension_pct_bw": round(pretension_pct, 2),
+        "pre_dip_n": round(pre_dip_n, 2),
+        "early_median_n": round(early_med, 2),
+        "pull_onset_idx": idx_pull,
+        "onset_threshold_n": round(onset_thresh, 2),
     }
 
 

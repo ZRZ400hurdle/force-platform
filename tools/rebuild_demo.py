@@ -10,9 +10,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from app.backend.release_guard import FORBIDDEN_RELEASE_TOKENS, verify_offline_html  # noqa: E402
 from app.backend.server import WorkbenchService  # noqa: E402
 
-FORBIDDEN_TOKENS = ("熊教练", "ATH_XIONG", "西南大学附中")
+FORBIDDEN_TOKENS = FORBIDDEN_RELEASE_TOKENS
 
 
 def build_sanitized_snapshot(tmp_dir: Path) -> dict:
@@ -70,6 +71,10 @@ build(api, null, readAsset).then(async (html) => {{
             ["node", str(node_script), str(ROOT / "app/frontend/js/offline.js"), str(ROOT), str(data_file)],
             check=True,
         )
+        out_html = ROOT / "力台教练详解-演示版.html"
+        guard = verify_offline_html(out_html.read_text(encoding="utf-8"), context=out_html.name)
+        if not guard["passed"]:
+            raise RuntimeError(f"Offline demo HTML failed release guard: {guard['violations']}")
 
 
 if __name__ == "__main__":

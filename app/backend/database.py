@@ -21,10 +21,11 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Iterator
 
+from . import pilot_eval
 from .demo_seeds import seed_demo_profiles
 from .standards import normalize_sex
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 VALID_DATA_ORIGINS = {"production", "demo", "unverified_legacy"}
 
 
@@ -103,7 +104,12 @@ class WorkbenchDB:
     def _init_and_migrate_schema(self) -> None:
         cur_ver, existing_tables = self._detect_current_version_readonly()
         had_legacy_tables = ("athletes" in existing_tables) or ("test_sessions" in existing_tables)
-        if had_legacy_tables and cur_ver < SCHEMA_VERSION:
+        needs_migration_backup = had_legacy_tables and (
+            cur_ver < SCHEMA_VERSION
+            or "pilot_review_records" not in existing_tables
+            or "pilot_enrollments" not in existing_tables
+        )
+        if needs_migration_backup:
             self.create_consistent_backup(tag=f"v{cur_ver}")
 
         now = datetime.now().isoformat(timespec="seconds")
@@ -231,6 +237,7 @@ class WorkbenchDB:
                     session_id INTEGER NOT NULL,
                     arm TEXT NOT NULL,
                     reviewer_role TEXT NOT NULL,
+                    reviewer_id TEXT NOT NULL DEFAULT '',
                     sample_frame TEXT NOT NULL,
                     review_started_at TEXT DEFAULT NULL,
                     review_ended_at TEXT DEFAULT NULL,
@@ -240,7 +247,28 @@ class WorkbenchDB:
                     retest_performed INTEGER NOT NULL DEFAULT 0,
                     retest_linked_trial_index INTEGER DEFAULT NULL,
                     rule_version TEXT NOT NULL DEFAULT '',
+                    idempotency_key TEXT DEFAULT NULL,
+                    review_version INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
+                    FOREIGN KEY (athlete_id) REFERENCES athletes(id) ON DELETE CASCADE,
+                    FOREIGN KEY (session_id) REFERENCES test_sessions(id) ON DELETE CASCADE
+                )
+                """
+            )
+            # v4 (V13): explicit pre-frozen pilot cohort enrollment table so unreviewed sessions
+            # remain in pilot denominators and attrition/mixed-arm checks are auditable.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pilot_enrollments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    pilot_id TEXT NOT NULL,
+                    athlete_id TEXT NOT NULL,
+                    session_id INTEGER NOT NULL,
+                    arm TEXT NOT NULL,
+                    pilot_round INTEGER NOT NULL DEFAULT 1,
+                    status TEXT NOT NULL DEFAULT 'enrolled',
+                    enrolled_at TEXT NOT NULL,
+                    UNIQUE (pilot_id, session_id),
                     FOREIGN KEY (athlete_id) REFERENCES athletes(id) ON DELETE CASCADE,
                     FOREIGN KEY (session_id) REFERENCES test_sessions(id) ON DELETE CASCADE
                 )
@@ -306,6 +334,15 @@ class WorkbenchDB:
             if "actor" not in fb_cols:
                 conn.execute("ALTER TABLE override_feedback ADD COLUMN actor TEXT DEFAULT '本机教练操作'")
 
+            # Incremental pilot_review_records columns (v4)
+            pr_cols = {r["name"] for r in conn.execute("PRAGMA table_info(pilot_review_records)").fetchall()}
+            if "reviewer_id" not in pr_cols:
+                conn.execute("ALTER TABLE pilot_review_records ADD COLUMN reviewer_id TEXT NOT NULL DEFAULT ''")
+            if "idempotency_key" not in pr_cols:
+                conn.execute("ALTER TABLE pilot_review_records ADD COLUMN idempotency_key TEXT DEFAULT NULL")
+            if "review_version" not in pr_cols:
+                conn.execute("ALTER TABLE pilot_review_records ADD COLUMN review_version INTEGER NOT NULL DEFAULT 1")
+
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_sessions_athlete_date ON test_sessions(athlete_id, test_date, session_time, id)"
             )
@@ -317,6 +354,9 @@ class WorkbenchDB:
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_pilot_review_pilot ON pilot_review_records(pilot_id, session_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_pilot_enroll_pilot ON pilot_enrollments(pilot_id, session_id)"
             )
 
             existing_v = conn.execute(
@@ -345,7 +385,10 @@ class WorkbenchDB:
             fk_errs = [dict(r) for r in conn.execute("PRAGMA foreign_key_check").fetchall()]
             counts = {
                 tbl: int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
-                for tbl in ("athletes", "test_sessions", "override_feedback", "plan_sync_log", "review_resolutions", "pilot_review_records")
+                for tbl in (
+                    "athletes", "test_sessions", "override_feedback", "plan_sync_log",
+                    "review_resolutions", "pilot_review_records", "pilot_enrollments",
+                )
             }
             ver = int(conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0])
         ok = (integ == ["ok"]) and (len(fk_errs) == 0) and (ver >= SCHEMA_VERSION)
@@ -960,11 +1003,83 @@ class WorkbenchDB:
         return out
 
     # -----------------------------------------------------------------------
-    # P2-13 optional local pilot-evaluation review log
+    # P2-13 / V03 / V13 optional local pilot-evaluation cohort & review log
     # -----------------------------------------------------------------------
     PILOT_ARMS = ("baseline_workflow", "assisted_workflow")
     PILOT_ROLES = ("coach_a", "coach_b", "adjudicator")
     PILOT_SAMPLE_FRAMES = ("alerted", "full_sample", "spot_check_unalerted")
+    PILOT_ENROLL_STATUSES = ("enrolled", "withdrawn", "lost_to_followup")
+
+    def enroll_pilot_session(
+        self,
+        *,
+        pilot_id: str,
+        athlete_id: str,
+        session_id: Any,
+        arm: str,
+        pilot_round: int = 1,
+        status: str = "enrolled",
+    ) -> dict[str, Any]:
+        pid = str(pilot_id or "").strip()
+        aid = str(athlete_id or "").strip()
+        if not pid or not aid:
+            raise ValueError("请提供试点编号 pilot_id 与运动员编号 athlete_id。")
+        if len(pid) > 64 or len(aid) > 128:
+            raise ValueError("pilot_id 或 athlete_id 超出最大长度限制。")
+        arm_c = str(arm or "").strip()
+        if arm_c not in self.PILOT_ARMS:
+            raise ValueError(f"arm 须为 {' / '.join(self.PILOT_ARMS)}。")
+        st_c = str(status or "enrolled").strip().lower()
+        if st_c not in self.PILOT_ENROLL_STATUSES:
+            raise ValueError(f"status 须为 {' / '.join(self.PILOT_ENROLL_STATUSES)}。")
+        if isinstance(pilot_round, bool) or not isinstance(pilot_round, int) or pilot_round < 1 or pilot_round > 20:
+            raise ValueError("pilot_round 须为 1–20 的正整数。")
+        sid_int = self._validate_positive_session_id(session_id)
+        now = datetime.now().isoformat(timespec="seconds")
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute("SELECT id FROM athletes WHERE id=?", (aid,)).fetchone():
+                raise KeyError(f"未找到运动员 ID: {aid}")
+            sess_row = conn.execute("SELECT athlete_id FROM test_sessions WHERE id=?", (sid_int,)).fetchone()
+            if not sess_row:
+                raise KeyError(f"未找到场次 ID: {sid_int}")
+            if sess_row["athlete_id"] != aid:
+                raise ValueError(f"场次 {sid_int} 不属于运动员 {aid}。")
+            existing = conn.execute(
+                "SELECT * FROM pilot_enrollments WHERE pilot_id=? AND session_id=?",
+                (pid, sid_int),
+            ).fetchone()
+            if existing is not None:
+                if existing["arm"] != arm_c:
+                    raise ValueError(f"场次 {sid_int} 已登记在 {existing['arm']}，不可静默改为 {arm_c}。")
+                conn.execute(
+                    "UPDATE pilot_enrollments SET status=?, pilot_round=? WHERE id=?",
+                    (st_c, pilot_round, int(existing["id"])),
+                )
+                return {
+                    "id": int(existing["id"]), "pilot_id": pid, "athlete_id": aid, "session_id": sid_int,
+                    "arm": arm_c, "pilot_round": pilot_round, "status": st_c,
+                    "enrolled_at": existing["enrolled_at"], "idempotent": True,
+                }
+            cur = conn.execute(
+                "INSERT INTO pilot_enrollments (pilot_id, athlete_id, session_id, arm, pilot_round, status, enrolled_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (pid, aid, sid_int, arm_c, pilot_round, st_c, now),
+            )
+            eid = int(cur.lastrowid)
+        return {
+            "id": eid, "pilot_id": pid, "athlete_id": aid, "session_id": sid_int,
+            "arm": arm_c, "pilot_round": pilot_round, "status": st_c,
+            "enrolled_at": now, "idempotent": False,
+        }
+
+    def list_pilot_enrollments(self, pilot_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM pilot_enrollments WHERE pilot_id=? ORDER BY id ASC",
+                (str(pilot_id),),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def save_pilot_review_record(
         self,
@@ -980,14 +1095,25 @@ class WorkbenchDB:
         needs_review: bool | None = None,
         conclusion_code: str = "",
         reason_codes: list[str] | tuple[str, ...] | str = (),
-        retest_performed: bool = False,
-        retest_linked_trial_index: int | None = None,
+        retest_performed: Any = False,
+        retest_linked_trial_index: Any = None,
         rule_version: str = "",
+        reviewer_id: str = "",
+        idempotency_key: str | None = None,
+        require_tz: bool = False,
     ) -> dict[str, Any]:
         pid = str(pilot_id or "").strip()
         aid = str(athlete_id or "").strip()
         if not pid or not aid:
             raise ValueError("请提供试点编号 pilot_id 与运动员编号。")
+        if len(pid) > 64 or len(aid) > 128:
+            raise ValueError("pilot_id 或 athlete_id 超出最大长度限制（分别限 64 / 128 字符）。")
+        rev_id = str(reviewer_id or "").strip()
+        if len(rev_id) > 64:
+            raise ValueError("reviewer_id 长度不能超过 64 个字符。")
+        idem = str(idempotency_key).strip() if idempotency_key not in (None, "") else None
+        if idem is not None and len(idem) > 128:
+            raise ValueError("idempotency_key 长度不能超过 128 个字符。")
         arm_c = str(arm or "").strip()
         role_c = str(reviewer_role or "").strip()
         frame_c = str(sample_frame or "").strip()
@@ -997,25 +1123,50 @@ class WorkbenchDB:
             raise ValueError(f"reviewer_role 须为 {' / '.join(self.PILOT_ROLES)}。")
         if frame_c not in self.PILOT_SAMPLE_FRAMES:
             raise ValueError(f"sample_frame 须为 {' / '.join(self.PILOT_SAMPLE_FRAMES)}。")
-        if needs_review is not None and not isinstance(needs_review, bool):
-            raise ValueError("needs_review 须为 true / false 或留空（未判断）。")
 
-        def _ts(v: Any, label: str) -> str | None:
+        needs_val = pilot_eval.parse_strict_bool(needs_review, "needs_review", allow_none=True, default_if_missing=None)
+        retest_val = bool(pilot_eval.parse_strict_bool(retest_performed, "retest_performed", allow_none=False, default_if_missing=False))
+        conc_clean = pilot_eval.validate_conclusion_code(conclusion_code)
+        codes_list = pilot_eval.validate_reason_codes(reason_codes)
+        codes_clean = ",".join(codes_list)
+
+        def _parse_ts(v: Any, label: str) -> tuple[datetime | None, str | None]:
             if v in (None, ""):
-                return None
+                return None, None
+            raw_s = str(v).strip()
+            if len(raw_s) > 64:
+                raise ValueError(f"{label} 长度异常。")
+            norm_s = raw_s[:-1] + "+00:00" if raw_s.endswith(("Z", "z")) else raw_s
             try:
-                return datetime.fromisoformat(str(v).strip().replace("Z", "+00:00")).isoformat(timespec="seconds")
+                dt = datetime.fromisoformat(norm_s)
             except ValueError as exc:
-                raise ValueError(f"{label} 需为 ISO 8601 时间。") from exc
+                raise ValueError(f"{label} 需为合法 ISO 8601 时间（建议含时区偏移如 +08:00 或 Z）。") from exc
+            if require_tz and dt.tzinfo is None:
+                raise ValueError(f"{label} 须包含明确时区偏移（如 +08:00 或 Z）。")
+            return dt, dt.isoformat(timespec="seconds")
 
-        st = _ts(review_started_at, "review_started_at")
-        en = _ts(review_ended_at, "review_ended_at")
-        if st and en and datetime.fromisoformat(en) < datetime.fromisoformat(st):
-            raise ValueError("复核结束时间不能早于开始时间。")
+        dt_st, st = _parse_ts(review_started_at, "review_started_at")
+        dt_en, en = _parse_ts(review_ended_at, "review_ended_at")
+        if dt_st is not None and dt_en is not None:
+            if (dt_st.tzinfo is None) != (dt_en.tzinfo is None):
+                raise ValueError("review_started_at 与 review_ended_at 不可混用有/无时区时间，请统一提供带时区的 ISO 8601 时间。")
+            if dt_en < dt_st:
+                raise ValueError("复核结束时间不能早于开始时间。")
+            if (dt_en - dt_st).total_seconds() > 86400:
+                raise ValueError("单次复核时长超过 24 小时，请核对起止时间。")
+
         sid_int = self._validate_positive_session_id(session_id)
-        codes = reason_codes.split(",") if isinstance(reason_codes, str) else list(reason_codes or [])
-        codes_clean = ",".join(sorted({str(c).strip().upper() for c in codes if str(c).strip()}))
-        linked = int(retest_linked_trial_index) if retest_linked_trial_index not in (None, "") else None
+        linked = None
+        if retest_linked_trial_index not in (None, ""):
+            if isinstance(retest_linked_trial_index, bool):
+                raise ValueError("retest_linked_trial_index 须为正整数。")
+            try:
+                linked = int(retest_linked_trial_index)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("retest_linked_trial_index 须为正整数。") from exc
+            if linked < 1 or linked > 999:
+                raise ValueError("retest_linked_trial_index 须在 1–999 之间。")
+
         now = datetime.now().isoformat(timespec="seconds")
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -1026,21 +1177,85 @@ class WorkbenchDB:
                 raise KeyError(f"未找到场次 ID: {sid_int}")
             if sess_row["athlete_id"] != aid:
                 raise ValueError(f"场次 {sid_int} 不属于运动员 {aid}。")
+
+            # Role isolation: the same explicit reviewer_id cannot fill two distinct roles on one session.
+            if rev_id:
+                other_role = conn.execute(
+                    "SELECT reviewer_role FROM pilot_review_records "
+                    "WHERE pilot_id=? AND session_id=? AND reviewer_id=? AND reviewer_role<>? LIMIT 1",
+                    (pid, sid_int, rev_id, role_c),
+                ).fetchone()
+                if other_role is not None:
+                    raise ValueError(
+                        f"同一复核人 {rev_id} 已在场次 {sid_int} 担任 {other_role['reviewer_role']}，"
+                        f"盲法角色隔离禁止兼任 {role_c}。"
+                    )
+
+            # Explicit idempotency key deduplication
+            if idem is not None:
+                dup_idem = conn.execute(
+                    "SELECT * FROM pilot_review_records WHERE pilot_id=? AND idempotency_key=? LIMIT 1",
+                    (pid, idem),
+                ).fetchone()
+                if dup_idem is not None:
+                    d = dict(dup_idem)
+                    d["needs_review"] = None if d["needs_review"] is None else bool(d["needs_review"])
+                    d["retest_performed"] = bool(d["retest_performed"])
+                    d["reason_codes"] = [c for c in str(d.get("reason_codes") or "").split(",") if c]
+                    d["idempotent"] = True
+                    return d
+
+            # Exact-duplicate submission idempotency (prevents accidental double-submit of identical payload)
+            prev_rows = conn.execute(
+                "SELECT * FROM pilot_review_records WHERE pilot_id=? AND session_id=? AND reviewer_role=? ORDER BY id DESC",
+                (pid, sid_int, role_c),
+            ).fetchall()
+            if prev_rows:
+                latest = prev_rows[0]
+                same_payload = (
+                    latest["arm"] == arm_c
+                    and latest["sample_frame"] == frame_c
+                    and (latest["review_started_at"] or None) == st
+                    and (latest["review_ended_at"] or None) == en
+                    and (None if latest["needs_review"] is None else bool(latest["needs_review"])) == needs_val
+                    and (latest["conclusion_code"] or "") == conc_clean
+                    and (latest["reason_codes"] or "") == codes_clean
+                    and bool(latest["retest_performed"]) == retest_val
+                    and latest["retest_linked_trial_index"] == linked
+                    and (latest["reviewer_id"] or "") == rev_id
+                )
+                if same_payload:
+                    d = dict(latest)
+                    d["needs_review"] = None if d["needs_review"] is None else bool(d["needs_review"])
+                    d["retest_performed"] = bool(d["retest_performed"])
+                    d["reason_codes"] = [c for c in str(d.get("reason_codes") or "").split(",") if c]
+                    d["idempotent"] = True
+                    return d
+                next_ver = int(latest["review_version"] or len(prev_rows)) + 1
+            else:
+                next_ver = 1
+
             cur = conn.execute(
-                "INSERT INTO pilot_review_records (pilot_id, athlete_id, session_id, arm, reviewer_role, sample_frame, "
-                "review_started_at, review_ended_at, needs_review, conclusion_code, reason_codes, retest_performed, "
-                "retest_linked_trial_index, rule_version, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (pid, aid, sid_int, arm_c, role_c, frame_c, st, en,
-                 None if needs_review is None else (1 if needs_review else 0),
-                 str(conclusion_code or "").strip().upper(), codes_clean, 1 if retest_performed else 0,
-                 linked, str(rule_version or ""), now),
+                "INSERT INTO pilot_review_records (pilot_id, athlete_id, session_id, arm, reviewer_role, reviewer_id, "
+                "sample_frame, review_started_at, review_ended_at, needs_review, conclusion_code, reason_codes, "
+                "retest_performed, retest_linked_trial_index, rule_version, idempotency_key, review_version, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    pid, aid, sid_int, arm_c, role_c, rev_id, frame_c, st, en,
+                    None if needs_val is None else (1 if needs_val else 0),
+                    conc_clean, codes_clean, 1 if retest_val else 0,
+                    linked, str(rule_version or ""), idem, next_ver, now,
+                ),
             )
             rid = int(cur.lastrowid)
-        return {"id": rid, "pilot_id": pid, "athlete_id": aid, "session_id": sid_int, "arm": arm_c,
-                "reviewer_role": role_c, "sample_frame": frame_c, "review_started_at": st, "review_ended_at": en,
-                "needs_review": needs_review, "conclusion_code": str(conclusion_code or "").strip().upper(),
-                "reason_codes": codes_clean.split(",") if codes_clean else [], "retest_performed": bool(retest_performed),
-                "retest_linked_trial_index": linked, "rule_version": str(rule_version or ""), "created_at": now}
+        return {
+            "id": rid, "pilot_id": pid, "athlete_id": aid, "session_id": sid_int, "arm": arm_c,
+            "reviewer_role": role_c, "reviewer_id": rev_id, "sample_frame": frame_c,
+            "review_started_at": st, "review_ended_at": en, "needs_review": needs_val,
+            "conclusion_code": conc_clean, "reason_codes": codes_list, "retest_performed": retest_val,
+            "retest_linked_trial_index": linked, "rule_version": str(rule_version or ""),
+            "idempotency_key": idem, "review_version": next_ver, "created_at": now, "idempotent": False,
+        }
 
     def list_pilot_review_records(self, pilot_id: str | None = None) -> list[dict[str, Any]]:
         with self._conn() as conn:
@@ -1070,18 +1285,27 @@ class WorkbenchDB:
             conn.execute("DELETE FROM plan_sync_log WHERE athlete_id = ? AND session_id = ?", (athlete_id, sid_int))
             conn.execute("DELETE FROM review_resolutions WHERE athlete_id = ? AND session_id = ?", (athlete_id, sid_int))
             conn.execute("DELETE FROM pilot_review_records WHERE athlete_id = ? AND session_id = ?", (athlete_id, sid_int))
+            conn.execute("DELETE FROM pilot_enrollments WHERE athlete_id = ? AND session_id = ?", (athlete_id, sid_int))
             rem = conn.execute("SELECT COUNT(*) FROM test_sessions WHERE athlete_id = ?", (athlete_id,)).fetchone()[0]
             if rem == 0:
                 conn.execute("DELETE FROM override_feedback WHERE athlete_id = ?", (athlete_id,))
                 conn.execute("DELETE FROM plan_sync_log WHERE athlete_id = ?", (athlete_id,))
                 conn.execute("DELETE FROM review_resolutions WHERE athlete_id = ?", (athlete_id,))
                 conn.execute("DELETE FROM pilot_review_records WHERE athlete_id = ?", (athlete_id,))
+                conn.execute("DELETE FROM pilot_enrollments WHERE athlete_id = ?", (athlete_id,))
                 conn.execute("DELETE FROM athletes WHERE id = ?", (athlete_id,))
             return True
+
+    def update_session_snapshot(self, session_id: int, snapshot: dict[str, Any]) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE test_sessions SET analysis_snapshot_json = ? WHERE id = ?",
+                (json.dumps(snapshot, ensure_ascii=False), int(session_id)),
+            )
 
     def attach_waveform_to_session(self, session_id: int, tier: str, payload: dict[str, Any], waveform: dict[str, Any]) -> None:
         with self._conn() as conn:
             conn.execute(
-                "UPDATE test_sessions SET tier = ?, payload_json = ?, waveform_json = ? WHERE id = ?",
+                "UPDATE test_sessions SET channel = 'B', tier = ?, payload_json = ?, waveform_json = ? WHERE id = ?",
                 (tier, json.dumps(payload, ensure_ascii=False), json.dumps(waveform, ensure_ascii=False), int(session_id)),
             )
