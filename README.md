@@ -35,7 +35,7 @@ license: other
 
 在装好依赖的 Windows x64 构建机上运行 `python -m pip install pyinstaller` 和 `python tools/build_partner.py C:\workspace\fp-release`。生成的 ZIP 中包含运行环境、前端、可执行文件、使用说明和六位模拟队员。可在解压目录执行 `.\力台数据解读工作台.exe --self-test`，自检在临时库运行，结果写入当前目录的 self-test.txt。
 
-合作方完整解压并双击 EXE 即可打开，保留启动窗口。服务只监听本机回环地址，实际记录保存在当前 Windows 用户的 `%LOCALAPPDATA%\ForcePlatformPartner`。分发时只发送构建生成的 ZIP，不添加自己的 data 目录。该包供离线功能评估，计算逻辑随程序交付，可被逆向分析。商业授权与云端额度限制仍使用独立网关版本。
+合作方完整解压并双击 EXE 即可打开，保留启动窗口。服务只监听本机回环地址，实际记录保存在当前 Windows 用户的 `%LOCALAPPDATA%\ForcePlatformPartner`。分发时只发送构建生成的 ZIP，不添加自己的 data 目录。该包供离线功能评估，计算逻辑随程序交付，不承诺防逆向能力。若后续需要商业授权管理、外部厂商生产 API 对接或受控多租户访问，须在独立服务端另行配置授权与权限策略（当前公开演示与独立网关模式默认无本地配额锁）。
 
 ## 3.4 新队员录入与复测
 

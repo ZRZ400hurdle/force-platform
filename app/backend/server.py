@@ -81,6 +81,27 @@ class WorkbenchService:
             enrich_ath_d_overview=enrich_ath_d_overview,
         )
         self.operating_mode = "research_legacy" if operating_mode == "research_legacy" else "production"
+        self._squad_cache: tuple[tuple[Any, ...], dict[str, Any]] | None = None
+
+    def _db_cache_token(self) -> tuple[Any, ...]:
+        """Lightweight DB-state token for safe read-caching (auto-invalidates on any write)."""
+        with self.db._conn() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM athletes),
+                    (SELECT COALESCE(GROUP_CONCAT(id || '|' || COALESCE(name,'') || '|' || COALESCE(sex,'') || '|' || COALESCE(team,'') || '|' || COALESCE(sport_position,'') || '|' || COALESCE(source_org,'')), '') FROM athletes),
+                    (SELECT COUNT(*) FROM test_sessions),
+                    (SELECT COALESCE(MAX(id), 0) FROM test_sessions),
+                    (SELECT COALESCE(SUM(LENGTH(payload_json)), 0) FROM test_sessions),
+                    (SELECT COALESCE(SUM(CASE WHEN waveform_json IS NOT NULL THEN 1 ELSE 0 END), 0) FROM test_sessions),
+                    (SELECT COUNT(*) FROM review_resolutions),
+                    (SELECT COALESCE(MAX(id), 0) FROM review_resolutions),
+                    (SELECT COUNT(*) FROM override_feedback),
+                    (SELECT COALESCE(MAX(id), 0) FROM override_feedback)
+                """
+            ).fetchone()
+        return (*tuple(row), self.operating_mode)
 
     def _usable_sessions(self, athlete_id, *, with_waveforms=False):
         # Keep malformed legacy rows out of cohort calculations without deleting them.
@@ -527,7 +548,8 @@ class WorkbenchService:
         prior = []
         for session in all_sessions[:-1]:
             wf = session.get("waveform")
-            if not wf or not wf.get("series"):
+            has_wf_candidate = bool(wf and wf.get("series")) or (wf is None and session.get("channel") == "B")
+            if not has_wf_candidate:
                 continue
             old, _ = normalize_vendor_payload(session["payload"])
             if (old["cmj_protocol"], old["cmj_height_method"]) != (n["cmj_protocol"], n["cmj_height_method"]):
@@ -535,16 +557,24 @@ class WorkbenchService:
             if old["cmj_h_m"] is not None:
                 prior.append((old["cmj_h_m"], session))
         if prior:
-            best = max(prior, key=lambda pair: pair[0])[1]
-            pb = best["waveform"]
-            result.update(pb_baseline=pb, pb_date=best["test_date"])
-            for label, key in (("braking_impulse_delta_ns", "braking_impulse_ns"), ("ttt_delta_ms", "cmj_ttt_ms")):
-                new, old = (wf["extracted_metrics"].get(key) for wf in (current, pb))
-                if new is not None and old is not None:
-                    result[label] = round(new - old, 1)
+            for _, cand in sorted(prior, key=lambda pair: pair[0], reverse=True):
+                pb = cand.get("waveform")
+                if pb is None and cand.get("channel") == "B":
+                    pb = self.db.get_session_waveform(cand["id"])
+                if not pb or not pb.get("series"):
+                    continue
+                result.update(pb_baseline=pb, pb_date=cand["test_date"])
+                for label, key in (("braking_impulse_delta_ns", "braking_impulse_ns"), ("ttt_delta_ms", "cmj_ttt_ms")):
+                    new, old = (wf["extracted_metrics"].get(key) for wf in (current, pb))
+                    if new is not None and old is not None:
+                        result[label] = round(new - old, 1)
+                break
         return result
 
     def get_squad_overview(self) -> dict[str, Any]:
+        cache_tok = self._db_cache_token()
+        if self._squad_cache is not None and self._squad_cache[0] == cache_tok:
+            return copy.deepcopy(self._squad_cache[1])
         athletes = self.db.list_athletes()
         sessions_by_id = {ath["id"]: self._usable_sessions(ath["id"]) for ath in athletes}
         resolutions_all = self.db.get_review_resolutions()
@@ -674,13 +704,15 @@ class WorkbenchService:
             "amber": sum(1 for r in roster if r["readiness"]["light"] == "AMBER"),
             "green": sum(1 for r in roster if r["readiness"]["light"] == "GREEN"),
         }
-        return {
+        result = {
             "counts": counts,
             "roster": roster,
             "squad_dsi_points": dsi_points,
             "squad_confidence_ellipse": ellipse,
             "review_checklist": review_checklist.summarize_squad_review_checklist(all_review_items),
         }
+        self._squad_cache = (cache_tok, copy.deepcopy(result))
+        return result
 
     def get_athlete_analysis(
         self,
@@ -694,7 +726,8 @@ class WorkbenchService:
         ath = self.db.get_athlete(athlete_id)
         if not ath:
             raise KeyError(f"未找到运动员 ID: {athlete_id}")
-        sessions, skipped = self._usable_sessions(athlete_id, with_waveforms=True)
+        # V17: Lazy waveform loading — avoid deserializing all historical raw waveforms on every switch.
+        sessions, skipped = self._usable_sessions(athlete_id, with_waveforms=False)
         if not sessions:
             raise KeyError(f"运动员 {athlete_id} 尚无测试记录")
 
@@ -720,6 +753,8 @@ class WorkbenchService:
             sel_idx = found_idx
 
         latest = sessions[sel_idx]
+        if latest.get("channel") == "B" and latest.get("waveform") is None:
+            latest["waveform"] = self.db.get_session_waveform(latest["id"])
         prior_sessions = sessions[:sel_idx]
         op_eff = operating_mode or self.operating_mode
         ref_info = self._select_team_reference(
@@ -785,8 +820,10 @@ class WorkbenchService:
                 if isinstance(prior.get("radar_qc"), dict) and prior["radar_qc"].get("mass_drift"):
                     continue
                 prior_diag = run_full_diagnosis(prior, operating_mode=op_eff)
-                past = build_radar(prior_diag, prior, [], previous["test_date"], previous["channel"],
-                                   previous.get("waveform"))
+                prev_wf = previous.get("waveform")
+                if prev_wf is None and previous.get("channel") == "B":
+                    prev_wf = self.db.get_session_waveform(previous["id"])
+                past = build_radar(prior_diag, prior, [], previous["test_date"], previous["channel"], prev_wf)
                 tested = [m for m in past["measures"] if m["track"] in mechanics]
                 if tested or past["rebound"]:
                     radar["prior_mechanics"] = {"date": previous["test_date"], "measures": tested,
