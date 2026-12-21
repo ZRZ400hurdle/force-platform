@@ -7,7 +7,7 @@
     ["strength", "下肢绝对力量"],
     ["elasticity", "借力与快速反弹"],
   ];
-  const labels = { red: "红灯", amber: "黄灯", green: "绿灯", observed: "实测", unknown: "核对数据" };
+  const labels = { red: "■ 红灯", amber: "▲ 黄灯", green: "● 绿灯", observed: "◆ 实测", unknown: "○ 核对数据" };
   const colors = { red: "#b0352a", amber: "#a85c14", green: "#1f6f54", observed: "#234e70", unknown: "#6f6a60" };
   const levers = {
     red: "暂停下肢高负荷，改做技术练习、上肢训练或主动恢复。",
@@ -221,7 +221,7 @@
       </div>
       ${rows.map(row => row.lsi != null || row.baseline != null ? `<div class="insight-rtp-row"><b>${escape(row.label)}</b>
       ${bar("患侧 / 健侧", row.lsi)}${bar("患侧 / 伤前", row.baseline, row.gap)}</div>` : "").join("")}
-      <small>只显示有效的同项对照。进度供队医结合症状、功能与专项表现判断复出。</small>
+      <small class="rtp-boundary-note">只显示有效的同项对照。本进度仅作训练恢复辅助参考，不构成复出医学许可（RTP Clearance），最终复出决策须由队医/临床康复团队结合症状、临床体征与专项功能评估确定。</small>
     </section>`;
   }
 
@@ -460,6 +460,13 @@
       const origStatus = tgt.original_status || item.raw_adoption_status || "汇总记录";
       const prioCls = item.review_priority === "high" ? "is-high" : "is-medium";
       const prioTxt = item.review_priority_label || (item.review_priority === "high" ? "优先现场核对" : "常规动作/方法核对");
+      const actionCat = item.action_category || (item.review_priority === "high" ? "confirm_data" : "observe_change");
+      const actionCatLabel = item.action_category_label || ({
+        confirm_data: "确认数据",
+        retest_trial: "复测试次",
+        observe_change: "观察变化",
+      }[actionCat] || "观察变化");
+      const statusLabel = item.review_required_status || "需要复核";
       const tierTxt = typeof item.ability_tier === "object" && item.ability_tier !== null
         ? (item.ability_tier[tier] || item.ability_tier.regular || "待评估")
         : (item.ability_tier_label || "待评估");
@@ -472,12 +479,22 @@
         const tTag = r.trial_index != null ? `（试次 #${Number(r.trial_index)}）` : "";
         return `<li>${escape(txt)}${escape(tTag)}</li>`;
       }).join("");
+      const sepExp = item.separated_explanations || null;
+      const sepHtml = sepExp
+        ? `<div class="review-causes-split">
+             ${sepExp.hardware_or_qc ? `<small><b>硬件/质控原因：</b>${escape(sepExp.hardware_or_qc)}</small>` : ""}
+             ${sepExp.possible_training ? `<small><b>可能训练原因：</b>${escape(sepExp.possible_training)}</small>` : ""}
+           </div>`
+        : "";
 
       const ev = item.evidence || {};
       const unitSuffix = ev.unit ? ` ${ev.unit}` : "";
       const rawLine = ev.original_score != null ? `原始成绩：${ev.original_score}${unitSuffix}` : "";
       const recLine = ev.recomputed_value != null ? `本地复算：${ev.recomputed_value}${unitSuffix}` : "";
-      const metaLine = [ev.unit ? `单位 ${ev.unit}` : "", ev.method ? `方法 ${ev.method}` : "", ev.source ? `来源 ${ev.source}` : ""].filter(Boolean).join(" · ");
+      const wfWin = Array.isArray(ev.waveform_window_ms) && ev.waveform_window_ms.length === 2
+        ? `波形窗 ${ev.waveform_window_ms[0]}–${ev.waveform_window_ms[1]} ms`
+        : "";
+      const metaLine = [ev.unit ? `单位 ${ev.unit}` : "", ev.method ? `方法 ${ev.method}` : "", ev.source ? `来源 ${ev.source}` : "", wfWin].filter(Boolean).join(" · ");
       const hasWave = Boolean(ev.has_waveform_curve || ev.waveform_jump_available);
       const waveJumpBtn = hasWave
         ? `<button type="button" class="btn btn-sm" data-review-wave="${escape(aid)}" data-review-session="${sid}">跳转双板曲线</button>`
@@ -520,13 +537,15 @@
           <button type="button" data-team-athlete="${escape(aid)}" data-team-session="${sid}">${escape(aname)}</button>
           <small>${escape(tdate)}${sid ? ` · 场次 #${sid}` : ""}</small>
           <div class="review-tags">
+            <span class="review-chip is-action-cat" data-action-category="${escape(actionCat)}">${escape(actionCatLabel)}</span>
+            <span class="review-chip">${escape(statusLabel)}</span>
             <span class="review-chip">${escape(mvLabel)} · ${escape(sideLabel)}</span>
             <span class="review-chip">${escape(trialsTxt)} · ${escape(origStatus)}</span>
             <span class="review-chip ${prioCls}">${escape(prioTxt)}</span>
             <span class="review-chip is-tier">能力档：${escape(tierTxt)}</span>
           </div>
         </th>
-        <td class="review-col-why"><ul class="review-list">${reasonsHtml}</ul></td>
+        <td class="review-col-why"><ul class="review-list">${reasonsHtml}</ul>${sepHtml}</td>
         <td class="review-col-evidence">
           ${rawLine ? `<p>${escape(rawLine)}</p>` : ""}
           ${recLine ? `<p>${escape(recLine)}</p>` : ""}

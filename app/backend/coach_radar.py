@@ -228,6 +228,11 @@ def build_radar(diag, payload, history, date, channel, waveform=None):
         "safety": {"veto": is_red, "gate_a_veto": gate["veto"], "warning": is_warn,
                    "light": rd.get("light"), "reason": _reason(d, gate, rd, sex=norm.get("sex"))},
         "rtp": rtp,
+        "rtp_boundary": {
+            "observations_and_targets_only": True,
+            "clinical_clearance_by_team": True,
+            "notice": "复出跟踪仅呈现同协议多次观测与设定目标，临床复出决定由负责医疗与教练团队承担。",
+        },
         "measures": collect_measures(diag, rtp, landing),
         "monitor": diag["standards"]["monitoring"].get("flag"),
         "protocol": protocol,

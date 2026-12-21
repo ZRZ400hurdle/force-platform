@@ -32,7 +32,7 @@
         <button type="button" class="role-btn" id="btn-role-overview" role="tab" aria-selected="true" aria-controls="view-overview">运动员整体分析</button>
         <button type="button" class="role-btn" id="btn-role-progress" role="tab" aria-selected="false" aria-controls="view-progress">成长变化</button>
         <button type="button" class="role-btn" id="btn-role-visual" role="tab" aria-selected="false" aria-controls="view-visual">数据可视化</button>
-        <button type="button" class="role-btn" id="btn-role-radar" role="tab" aria-selected="false" aria-controls="view-radar">疲劳与力学风险雷达</button>
+        <button type="button" class="role-btn" id="btn-role-radar" role="tab" aria-selected="false" aria-controls="view-radar">状态波动与动作复核雷达</button>
         <button type="button" class="role-btn" id="btn-role-advisor" role="tab" aria-selected="false" aria-controls="view-advisor">负荷与短板决策参谋</button>
         <button type="button" class="role-btn" id="btn-role-lab" role="tab" aria-selected="false" aria-controls="view-lab">专业分析</button>
     </div>
@@ -577,8 +577,8 @@
           <article data-chart-panel hidden class="panel">
             <div class="panel-head">
               <div>
-                <h3 class="panel-title">13. 贝叶斯真疲劳共轭后验分布图 (Gate B · 剥离测量噪声 TE)</h3>
-                <span class="panel-subtitle">先验 N(μ₀,σ₀²) + 当日观测 TE → 精确后验尾概率 P(θ &lt; μ₀−SWC)，仅 &gt;85% 触发砍量</span>
+                <h3 class="panel-title">13. 贝叶斯状态波动探索后验图 (Gate B · 研究参考，非医学真疲劳诊断)</h3>
+                <span class="panel-subtitle">研究探索：先验 N(μ₀,σ₀²) + 当日观测估算后验尾概率（生产模式仅提示复核，不自动强制减量）</span>
               </div>
               <button type="button" class="btn btn-sm" data-export-canvas="chart-bayesian">导出 PNG</button>
             </div>
@@ -688,8 +688,8 @@
         <article data-chart-panel hidden class="panel">
           <div class="panel-head">
             <div>
-              <h3 class="panel-title">17. 力台 CMJ-RSImod × VBT 速度漂移 · Banister 双室 ODE 疲劳-恢复动力学预测</h3>
-              <span class="panel-subtitle">SciPy 最小二乘实时拟合个体体能常数 τ₁ 与疲劳衰减常数 τ₂，精准定位赛前最佳减量（Tapering）窗口</span>
+              <h3 class="panel-title">17. 力台 CMJ-RSImod × VBT 速度漂移 · Banister 双室 ODE 训练-恢复探索拟合（研究参考）</h3>
+              <span class="panel-subtitle">仅在连续实测日负荷下作探索参考，不提供负荷保证、自动减量或赛前状态承诺</span>
             </div>
             <button type="button" class="btn btn-sm" data-export-canvas="chart-ode">导出 PNG</button>
           </div>

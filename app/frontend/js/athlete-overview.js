@@ -318,10 +318,12 @@
         : raw.key === "dsi" && present && grade === "below"
           ? (high ? " 力侧" : " 速侧")
           : "";
-    const label = present ? fmt(v) + unit(raw.unit) + suffixTag : "0 · 未测";
+    const label = present ? fmt(v) + unit(raw.unit) + suffixTag : "未测";
     return {
       ...raw, short, title, label, status, present, grade, radius, gap, high, limits, edited, provisional,
       source: edited ? "本机队内自定线" : raw.source,
+      reference_layer: edited ? "coach_target" : (raw.reference_layer || (provisional ? "demo_only" : "published_adapted_norm")),
+      reference_layer_label: edited ? "教练目标线" : (raw.reference_layer_label || (provisional ? "演示/待校准线" : "公开文献适配线（待本队校准）")),
     };
   }
 
@@ -359,11 +361,49 @@
     const coords = fraction => rows.map((row, i) => point(i, 116 * (fraction ?? row.radius)).join(",")).join(" ");
     const polygon = (style, r) => `<polygon class="ov-${style}" points="${coords(r)}"/>`;
 
+    // V10: Build broken-axis contiguous segments so missing/ungraded axes NEVER connect through 0.
+    function brokenSeriesSvg(plottedFlags, pointForIndex, baseClass, segmentClass) {
+      const count = plottedFlags.filter(Boolean).length;
+      if (count === 0) {
+        return `<g class="${baseClass} ${baseClass}-empty" data-broken-axis="true" data-measured-count="0"></g>`;
+      }
+      if (count === n) {
+        const pts = plottedFlags.map((_, i) => pointForIndex(i).join(",")).join(" ");
+        return `<polygon class="${baseClass}" data-broken-axis="false" points="${pts}"/>`;
+      }
+      const firstGap = plottedFlags.indexOf(false);
+      const runs = [];
+      let current = [];
+      for (let step = 1; step <= n; step++) {
+        const idx = (firstGap + step) % n;
+        if (plottedFlags[idx]) {
+          current.push(idx);
+        } else if (current.length) {
+          runs.push(current);
+          current = [];
+        }
+      }
+      if (current.length) runs.push(current);
+      const segs = runs
+        .filter(run => run.length >= 2)
+        .map(run => `<polyline class="${segmentClass}" fill="none" points="${run.map(i => pointForIndex(i).join(",")).join(" ")}"/>`)
+        .join("");
+      return `<g class="${baseClass}" data-broken-axis="true" data-measured-count="${count}">${segs}</g>`;
+    }
+
+    const rowPlottable = rows.map(row => Boolean(row.present && row.grade !== "ungraded"));
+    const athleteSvg = brokenSeriesSvg(
+      rowPlottable,
+      i => point(i, 116 * rows[i].radius),
+      "ov-athlete",
+      "ov-athlete-segment"
+    );
+
     // Optional overlay comparison polygon (historical session or teammate) mapped on the EXACT same proportional scale!
     let overlaySvg = "";
     const overlayByRow = [];
     if (overlay && overlay.byKey) {
-      const ovCoords = [];
+      const ovFlags = [];
       for (let i = 0; i < n; i++) {
         const row = rows[i];
         const ovRow = overlay.byKey.get(row.key);
@@ -374,37 +414,51 @@
         const ovPresent = rawPresent && protoOk && hasValidLims;
         const ovRadius = ovPresent ? proportionalRadius(row.key, ovVal, row.limits, row.unit) : 0;
         const [ox, oy] = point(i, 116 * ovRadius);
-        ovCoords.push(`${ox},${oy}`);
+        ovFlags.push(ovPresent);
         const ovLabel = ovPresent
           ? fmt(ovVal) + unit(row.unit)
           : (rawPresent && !protoOk ? "协议/时窗不同未叠加" : (rawPresent && !hasValidLims ? "待补资料" : "未测"));
         overlayByRow.push({ present: ovPresent, value: ovVal, label: ovLabel, x: ox, y: oy });
       }
-      const dots = overlayByRow.map(o =>
-        `<circle class="ov-compare-point" cx="${o.x}" cy="${o.y}" r="${o.present ? 3.8 : 2.6}"/>`
+      const ovShape = brokenSeriesSvg(
+        ovFlags,
+        i => [overlayByRow[i].x, overlayByRow[i].y],
+        "ov-compare",
+        "ov-compare-segment"
+      );
+      const dots = overlayByRow.filter(o => o.present).map(o =>
+        `<circle class="ov-compare-point" cx="${o.x}" cy="${o.y}" r="3.8"/>`
       ).join("");
-      overlaySvg = `<polygon class="ov-compare" points="${ovCoords.join(" ")}"/><g class="ov-compare-dots">${dots}</g>`;
+      overlaySvg = `${ovShape}<g class="ov-compare-dots">${dots}</g>`;
     }
 
-    return `<svg class="ov-chart" viewBox="0 0 440 352" role="img" aria-label="${escape(heading)} · ${n} 项">
-      <title>${escape(heading)} · 各轴按实测数值同比例向外绘制，缺测项在中心</title>
+    return `<svg class="ov-chart" viewBox="0 0 440 352" role="img" aria-label="${escape(heading)} · ${n} 项，已测 ${rowPlottable.filter(Boolean).length} 项">
+      <title>${escape(heading)} · 各轴按实测数值同比例向外绘制，缺测项以断轴与独立标记呈现，不按 0 绘图</title>
       <g class="ov-grid">${[1, .8, .6, .4, .2].map(r => polygon("ring", r)).join("")}
-        ${rows.map((row, i) => { const [x, y] = point(i, 116); return `<line x1="220" y1="176" x2="${x}" y2="${y}"/>`; }).join("")}
+        ${rows.map((row, i) => {
+          const [x, y] = point(i, 116);
+          const missingCls = rowPlottable[i] ? "ov-spoke" : "ov-spoke ov-spoke-missing";
+          return `<line class="${missingCls}" x1="220" y1="176" x2="${x}" y2="${y}"/>`;
+        }).join("")}
       </g>
-      ${polygon("regular", .60)}${polygon("elite", .80)}${overlaySvg}${polygon("athlete", null)}
+      ${polygon("regular", .60)}${polygon("elite", .80)}${overlaySvg}${athleteSvg}
       ${rows.map((row, i) => {
         const angle = 2 * Math.PI * i / n;
         const cos = Math.cos(angle);
         const labelR = Math.abs(cos) > 0.88 ? 144 : (n >= 9 ? 156 : 152);
-        const [x, y] = point(i, row.radius * 116);
+        const isPlotted = rowPlottable[i];
+        const [x, y] = point(i, isPlotted ? row.radius * 116 : 116);
         const [tx, ty] = point(i, labelR);
         const ovInfo = overlayByRow[i];
         const tip = row.title + " · " + row.label +
           (ovInfo ? ` ｜ 对比(${overlay.label}): ${ovInfo.label}` : "") +
-          (row.present ? " · " + row.basis : "");
-        return `<g class="ov-axis" data-key="${row.key}" data-grade="${row.grade}" data-high="${row.high ? "true" : "false"}">
+          (row.present ? " · " + row.basis : " · 断轴未计 0");
+        const pointMarkup = isPlotted
+          ? `<circle class="ov-point" cx="${x}" cy="${y}" r="4.4"/>`
+          : `<circle class="ov-point-missing" cx="${x}" cy="${y}" r="3.2" data-missing-axis="true"/>`;
+        return `<g class="ov-axis" data-key="${row.key}" data-grade="${row.grade}" data-high="${row.high ? "true" : "false"}" data-missing="${isPlotted ? "false" : "true"}">
           <title>${escape(tip)}</title>
-          <circle class="ov-point" cx="${x}" cy="${y}" r="${row.present ? 4.4 : 3.4}"/>
+          ${pointMarkup}
           <text x="${tx}" y="${ty - 3}">${escape(row.short)}</text>
           <text class="ov-reading" x="${tx}" y="${ty + 14}">${escape(row.label)}${row.present && row.provisional ? "*" : ""}</text>
         </g>`;
@@ -457,9 +511,16 @@
 
   function card(kind, rows, allRows, title, description, overlay, isCustomized) {
     const count = rows.filter(r => r.present).length;
+    const missingRows = rows.filter(r => !r.present);
     const open = Boolean(uiState.openPicker[kind]);
     const shapeBadge = `${polygonName(rows.length)}${isCustomized ? " · 自选" : ""}`;
     const panelId = `ov-picker-${kind}`;
+    const missingHtml = missingRows.length
+      ? `<div class="ov-missing-tags" role="note" aria-label="未测项列表">
+          <span class="ov-missing-label">未测项（断轴未计 0）：</span>
+          ${missingRows.map(r => `<span class="ov-missing-chip">${escape(r.short)} · 未测</span>`).join("")}
+        </div>`
+      : "";
     return `<section class="ov-card" data-ov-card="${kind}">
       <header>
         <div class="ov-card-title">
@@ -472,7 +533,11 @@
         </div>
       </header>
       ${pickerPanel(kind, allRows, rows.map(r => r.key), open)}
-      ${radar(rows, title, overlay)}
+      <figure class="ov-figure">
+        ${radar(rows, title, overlay)}
+        <figcaption class="visually-hidden">${escape(title)}：已测 ${count} / ${rows.length} 项；未测项采用断轴表示且不按 0 绘图，完整数值见下方指标明细表。</figcaption>
+      </figure>
+      ${missingHtml}
       <p>${escape(description)}</p>
     </section>`;
   }
@@ -674,19 +739,20 @@
     const hasOv = Boolean(overlay && overlay.byKey);
     return `<details id="ov-settings" class="ov-card ov-settings"><summary>当前图指标明细与参考线${offline ? "" : "设置"}（${rows.length} 项）</summary>
       <p>绿色虚线与蓝色实线分别对应普通线、精英线（DSI 绿线 0.60 / 蓝线 0.80 标识均衡窗口）。带 * 的示意项不计入优缺点。${offline ? "" : "本机修改按性别和测法保存，切换自选多边形后依然生效。"}</p>
-      <form id="ov-targets"><div class="ov-scroll"><table>
-        <thead><tr><th>项目 / 单位</th><th>本场</th>${hasOv ? `<th>对比（${escape(overlay.label)}）</th>` : ""}<th>普通线</th><th>精英线</th><th>测法与依据</th></tr></thead>
+      <form id="ov-targets"><div class="ov-scroll" tabindex="0" role="region" aria-label="当前图指标明细与参考线表"><table>
+        <thead><tr><th scope="col">项目 / 单位</th><th scope="col">本场</th>${hasOv ? `<th scope="col">对比（${escape(overlay.label)}）</th>` : ""}<th scope="col">普通线</th><th scope="col">精英线</th><th scope="col">测法与分层依据</th></tr></thead>
         <tbody>${rows.map(r => {
           const ovRow = hasOv ? overlay.byKey.get(r.key) : null;
           const ovPresent = ovRow ? (r.key === "sdi10" ? (finite(ovRow.value) && ovRow.value >= 0) : (finite(ovRow.value) && ovRow.value > 0)) : false;
           const diffStr = (r.present && ovPresent)
             ? `${r.value - ovRow.value >= 0 ? "+" : ""}${fmt(r.value - ovRow.value)}${unit(r.unit)}`
             : "";
-          return `<tr><th>${escape(r.title)}<small>${escape(r.unit)}</small></th>
-            <td>${escape(r.present ? fmt(r.value) : "未测")}<small>${escape(r.present ? r.status : "图上取 0")}</small></td>
+          const layerTag = r.reference_layer_label ? `【${r.reference_layer_label}】` : "";
+          return `<tr><th scope="row">${escape(r.title)}<small>${escape(r.unit)}</small></th>
+            <td>${escape(r.present ? fmt(r.value) : "未测")}<small>${escape(r.present ? r.status : "断轴未计 0")}</small></td>
             ${hasOv ? `<td>${escape(ovPresent ? fmt(ovRow.value) : "未测")}<small>${escape(diffStr || "—")}</small></td>` : ""}
             <td>${cell(r, r.limits?.[0], 0)}</td><td>${cell(r, r.limits?.[1], 1)}</td>
-            <td>${escape(r.present ? r.basis : "")}<small>${escape(r.source)}</small></td></tr>`;
+            <td>${escape(r.present ? r.basis : "")}<small>${escape(layerTag)}${escape(r.source)}</small></td></tr>`;
         }).join("")}</tbody>
       </table></div>
       ${offline ? "" : `<div class="ov-buttons"><button type="submit" class="btn btn-primary">保存本机参考线</button>
@@ -858,7 +924,7 @@
     const { good, weak, neutral } = findings(rows, state.coachTier, record.diagnosis);
     const headline = [good[0] && good[0].title + "达标", weak[0] && "关注" + weak[0].title].filter(Boolean).join("，");
     const gate = record.risk_radar?.safety;
-    const signals = gate?.veto ? "本场触发负荷限制，暂缓高冲击训练。先按风险雷达的提示处理。" :
+    const signals = gate?.veto ? "本场触发负荷限制，暂缓高冲击训练。先按状态波动与动作复核雷达的提示处理。" :
       record.risk_radar?.qc?.mass_drift ? "同日体重信号波动，请先核对归零与实测体重。" : "";
     const previous = !offline && !rows.some(r => r.present) && record.sessions_list?.findIndex(s => s.id === record.session_id) > 0;
 

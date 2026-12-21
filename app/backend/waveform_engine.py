@@ -18,6 +18,7 @@ import numpy as np
 from scipy.integrate import trapezoid
 
 from .constants import G_ACCEL
+from .reliability_stats import build_model_governance
 from .signal_core import (
     SIGNAL_ALGORITHM_VERSION,
     auto_segment_jump,
@@ -877,4 +878,17 @@ def compute_bilateral_mfdxa(
         "risk_level": risk_level if clock_sync_verified else "UNVERIFIED_SYNC",
         "exploratory_risk_level": risk_level,
         "summary": summary_txt,
+        "model_governance": build_model_governance(
+            model_id="rb_ymfdxa_bilateral_multifractal",
+            model_name_zh="双侧多重分形去趋势互相关 (RB-YMFDXA / MBDI)",
+            assumptions=[
+                "需双板独立硬件时钟严格同步；未验证时钟同步时观测时差可能含采集链路偏差",
+                "MBDI 权重 (0.45/0.30/0.25) 与 24/42 分界为科研探索配置，尚未开展前瞻性伤病效度验证",
+            ],
+            parameter_source="单次双板主动发力段垂直力波形 (1000 Hz 标称)",
+            sample_n=1,
+            validation_status="unvalidated_exploratory",
+            intended_use="research_and_onsite_review_only",
+            coach_notice="仅用于双板信号科研分析与同步排查，不用于伤病预测、负荷保证或复出许可。",
+        ),
     }

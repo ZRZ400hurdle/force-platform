@@ -679,6 +679,9 @@ def parse_waveform_file(name: str, text: str, *, include_arrays: bool = False) -
 # ---------------------------------------------------------------------------
 # main parser
 # ---------------------------------------------------------------------------
+VALID_TRIAL_SELECTION_MODES = ("explicit_selection", "selected_rep", "valid_mean", "best_rep")
+
+
 def parse_export(
     files: Iterable[dict[str, str]],
     *,
@@ -686,16 +689,24 @@ def parse_export(
     athlete_id_map: dict[str, str] | None = None,
     include_waveform_arrays: bool = False,
     strict_waveform_binding: bool = False,
+    trial_selection_mode: str = "explicit_selection",
+    selected_trials: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Parses one or more export files (summary/trial long CSV + optional waveform files)."""
     files = list(files or [])
     if not files:
         raise ValueError("请提供至少一个导出文件（files: [{name, text}]）。")
+    sel_mode = str(trial_selection_mode or "explicit_selection").strip().lower()
+    if sel_mode not in VALID_TRIAL_SELECTION_MODES:
+        raise ValueError(f"trial_selection_mode 须为 {' / '.join(VALID_TRIAL_SELECTION_MODES)}。")
+    sel_map = {str(k).strip(): str(v).strip() for k, v in (selected_trials or {}).items() if str(k).strip() and str(v).strip()}
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     waveforms: list[dict[str, Any]] = []
     raw_records: list[dict[str, Any]] = []
     unknown_metrics: dict[str, int] = {}
+    file_headers: dict[str, list[str]] = {}
+    row_audit_log: list[dict[str, Any]] = []
 
     # Deterministic processing regardless of file order.
     for f in sorted(files, key=lambda x: (str(x.get("name", "")), hashlib.sha1(str(x.get("text", "")).encode("utf-8")).hexdigest())):
@@ -705,15 +716,18 @@ def parse_export(
             waveforms.append(parse_waveform_file(name, text.lstrip("\ufeff"), include_arrays=include_waveform_arrays))
             continue
         headers, rows = _read_rows(text.lstrip("\ufeff"))
+        file_headers[name] = list(headers)
         missing_cols = [c for c in REQUIRED_COLUMNS if c not in headers]
         if missing_cols:
             errors.append({"file": name, "line": 1, "code": "MISSING_COLUMNS", "message": f"缺少必需列：{', '.join(missing_cols)}"})
+            row_audit_log.append({"file": name, "line": 1, "action": "error", "code": "MISSING_COLUMNS"})
             continue
         for idx, row in enumerate(rows, start=2):
             try:
                 raw_records.append(_parse_row(row, name, idx, default_tz, warnings))
             except AdapterRowError as exc:
                 errors.append({"file": name, "line": idx, "code": "ROW_INVALID", "message": str(exc)})
+                row_audit_log.append({"file": name, "line": idx, "action": "error", "code": "ROW_INVALID", "detail": str(exc)})
 
     # Exact duplicate rows → skipped; same key with changed content → revision handling.
     by_key: dict[tuple, list[dict[str, Any]]] = {}
@@ -726,11 +740,15 @@ def parse_export(
         group = by_key[key]
         uniq: dict[str, dict[str, Any]] = {}
         for rec in group:
-            uniq.setdefault(rec["content_hash"], rec)
+            if rec["content_hash"] in uniq:
+                row_audit_log.append({"row_ref": rec["row_ref"], "action": "skipped_duplicate", "row_key": list(key)})
+            else:
+                uniq[rec["content_hash"]] = rec
         duplicate_rows += len(group) - len(uniq)
         variants = sorted(uniq.values(), key=lambda r: (r["modified_utc"] or "", r["content_hash"]))
         if len(variants) == 1:
             records.append(variants[0])
+            row_audit_log.append({"row_ref": variants[0]["row_ref"], "action": "accepted", "row_key": list(key)})
             continue
         stamps = [v["modified_utc"] for v in variants]
         if stamps[-1] and stamps[-1] != stamps[-2]:
@@ -741,6 +759,7 @@ def parse_export(
             ]
             records.append(current)
             revisions.append({"row_key": list(key), "kept_modified_utc": stamps[-1], "superseded": len(variants) - 1})
+            row_audit_log.append({"row_ref": current["row_ref"], "action": "accepted_revision", "superseded": len(variants) - 1, "row_key": list(key)})
             warnings.append({"code": "ROW_REVISED_WITHIN_IMPORT", "row_ref": current["row_ref"],
                              "message": f"同一结果键存在 {len(variants)} 个版本，按更新时间保留最新版本，旧版本保留在 superseded_versions。"})
         else:
@@ -748,6 +767,7 @@ def parse_export(
                 errors.append({"file": v["row_ref"].split(":")[0], "line": int(v["row_ref"].split(":")[-1]),
                                "code": "ROW_CONFLICT_SAME_VERSION",
                                "message": f"结果键 {list(key)} 有内容不同但更新标识相同的多行，未采用任何一行。"})
+                row_audit_log.append({"row_ref": v["row_ref"], "action": "conflict_rejected", "code": "ROW_CONFLICT_SAME_VERSION", "row_key": list(key)})
 
     for rec in records:
         if rec["metric_id"] not in METRIC_MAP:
@@ -762,6 +782,8 @@ def parse_export(
         athlete_id_map or {},
         warnings,
         strict_waveform_binding=strict_waveform_binding,
+        trial_selection_mode=sel_mode,
+        selected_trials=sel_map,
     )
     public_waveforms = [{k: v for k, v in w.items() if k != "_raw_arrays"} for w in waveforms]
     return {
@@ -770,6 +792,10 @@ def parse_export(
         "validation_status": VALIDATION_STATUS,
         "validation_status_label": VALIDATION_STATUS_LABEL,
         "production_api_status": PRODUCTION_API_STATUS,
+        "trial_selection_mode": sel_mode,
+        "selected_trials": sel_map,
+        "file_headers": file_headers,
+        "row_audit_log": row_audit_log,
         "records": records,
         "sessions": sessions,
         "waveforms": public_waveforms,
@@ -895,17 +921,82 @@ def _parse_row(row: dict[str, str], fname: str, line: int, default_tz: str | Non
     return rec
 
 
-def _select_value(recs: list[dict[str, Any]], warnings: list, ctx: str) -> dict[str, Any] | None:
-    """Summary layer wins; a single trial is used directly; several trials require explicit selection."""
+def _select_value(
+    recs: list[dict[str, Any]],
+    warnings: list,
+    ctx: str,
+    *,
+    trial_selection_mode: str = "explicit_selection",
+    selected_trials: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """
+    V12 multi-rep trial selection contract:
+      - Summary layer wins when present.
+      - Single trial is used directly.
+      - Multiple trials:
+          * 'explicit_selection' (default): warns TRIAL_SELECTION_REQUIRED with available_trials (never silent mean/best!)
+          * 'selected_rep': picks the exact coach-specified trial_id from selected_trials[test_id]
+          * 'valid_mean': computes explicit mean over valid numeric trials and tags selection_policy='valid_mean'
+          * 'best_rep': picks highest valid numeric trial and tags selection_policy='best_rep'
+    """
     summary = [r for r in recs if r["layer"] == "summary"]
     pool = summary if summary else [r for r in recs if r["layer"] == "trial"]
     if not pool:
         return None
-    if len(pool) > 1:
-        warnings.append({"code": "TRIAL_SELECTION_REQUIRED", "context": ctx,
-                         "message": f"{ctx} 存在 {len(pool)} 个试次结果且无测试级汇总，未自动取均值或最佳值；原始试次全部保留。"})
+    if len(pool) == 1:
+        out = dict(pool[0])
+        out["selection_policy"] = "summary_layer" if summary else "single_trial"
+        return out
+    if summary:
+        warnings.append({
+            "code": "TRIAL_SELECTION_REQUIRED",
+            "context": ctx,
+            "available_trials": [r.get("test_id") for r in pool],
+            "message": f"{ctx} 存在 {len(pool)} 条测试级汇总结果，未自动选择。",
+        })
         return None
-    return pool[0]
+
+    sel_map = selected_trials or {}
+    # Check explicit per-test trial selection first (applies under selected_rep OR explicit_selection if caller supplied selected_trials)
+    chosen = [r for r in pool if sel_map.get(r["test_id"]) and r["trial_id"] == sel_map[r["test_id"]]]
+    if len(chosen) == 1:
+        out = dict(chosen[0])
+        out["selection_policy"] = "selected_rep"
+        out["available_trial_ids"] = [r["trial_id"] for r in pool]
+        return out
+
+    if trial_selection_mode == "valid_mean":
+        valid_pool = [r for r in pool if r.get("canonical_value") is not None and r.get("value_state") == "measured"]
+        if not valid_pool:
+            return None
+        avg_val = sum(float(r["canonical_value"]) for r in valid_pool) / len(valid_pool)
+        out = dict(valid_pool[0])
+        out["canonical_value"] = avg_val
+        out["selection_policy"] = "valid_mean"
+        out["aggregated_trial_ids"] = [r["trial_id"] for r in valid_pool]
+        out["trial_count"] = len(valid_pool)
+        return out
+
+    if trial_selection_mode == "best_rep":
+        valid_pool = [r for r in pool if r.get("canonical_value") is not None and r.get("value_state") == "measured"]
+        if not valid_pool:
+            return None
+        best = max(valid_pool, key=lambda r: float(r["canonical_value"]))
+        out = dict(best)
+        out["selection_policy"] = "best_rep"
+        out["available_trial_ids"] = [r["trial_id"] for r in valid_pool]
+        return out
+
+    warnings.append({
+        "code": "TRIAL_SELECTION_REQUIRED",
+        "context": ctx,
+        "available_trials": [
+            {"test_id": r["test_id"], "trial_id": r["trial_id"], "repetition": r["repetition"], "value": r["canonical_value"], "unit": r["canonical_unit"]}
+            for r in pool
+        ],
+        "message": f"{ctx} 存在 {len(pool)} 个试次结果且无测试级汇总，未自动取均值或最佳值；请指定 selected_trials 或显式 trial_selection_mode（原始试次全部保留）。",
+    })
+    return None
 
 
 def _bind_waveforms_to_sessions(
@@ -1146,6 +1237,8 @@ def _build_sessions(
     warnings: list,
     *,
     strict_waveform_binding: bool = False,
+    trial_selection_mode: str = "explicit_selection",
+    selected_trials: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
     # Group tests → (source, tenant, profile)
     tests: dict[tuple, dict[str, Any]] = {}
@@ -1218,7 +1311,11 @@ def _build_sessions(
                                   "message": "缺少可解析的时区，日期按 UTC 计算，跨日归属需复核。"})
             elif "assumed_default" in tz_states:
                 sess_warn.append({"code": "TIMEZONE_ASSUMED", "message": "导出未带时区，按调用方指定的默认时区换算日期。"})
-            payload, meta, map_warn = _canonical_payload(gitems)
+            payload, meta, map_warn = _canonical_payload(
+                gitems,
+                trial_selection_mode=trial_selection_mode,
+                selected_trials=selected_trials,
+            )
             sess_warn.extend(map_warn)
             sess_records = [r for _, t in gitems for r in t["records"]]
             any_rec = sess_records[0]
@@ -1277,13 +1374,19 @@ def _build_sessions(
     return sessions, quarantined_wf, dup_wf
 
 
-def _canonical_payload(gitems: list[tuple[tuple, dict[str, Any]]]) -> tuple[dict[str, Any], dict[str, Any], list]:
+def _canonical_payload(
+    gitems: list[tuple[tuple, dict[str, Any]]],
+    *,
+    trial_selection_mode: str = "explicit_selection",
+    selected_trials: dict[str, str] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], list]:
     warn: list[dict[str, Any]] = []
     payload: dict[str, Any] = {
         "score_origin": "vendor_export",
         "vendor_adapter": ADAPTER_ID,
         "vendor_adapter_version": ADAPTER_VERSION,
         "vendor_validation_status": VALIDATION_STATUS,
+        "trial_selection_mode": trial_selection_mode,
         "imtp_is_net_force": False,  # force values handed over are already total force
     }
     meta: dict[str, Any] = {}
@@ -1301,6 +1404,8 @@ def _canonical_payload(gitems: list[tuple[tuple, dict[str, Any]]]) -> tuple[dict
             "trial_id": rec["trial_id"] or None,
             "repetition": rec["repetition"],
             "layer": rec["layer"],
+            "selection_policy": rec.get("selection_policy"),
+            "aggregated_trial_ids": rec.get("aggregated_trial_ids"),
             "result_limb": rec["result_limb"] or None,
             "action_limb": rec["action_limb"] or None,
             "plate_side": rec["plate_side"] or None,
@@ -1337,7 +1442,13 @@ def _canonical_payload(gitems: list[tuple[tuple, dict[str, Any]]]) -> tuple[dict
             if r["metric_id"] == metric_id and r["result_limb"] == limb
             and (action_limb is None or r["action_limb"] == action_limb)
         ]
-        return _select_value(recs, warn, f"{test_type}/{metric_id}{('/' + (action_limb or limb)) if (action_limb or limb) else ''}")
+        return _select_value(
+            recs,
+            warn,
+            f"{test_type}/{metric_id}{('/' + (action_limb or limb)) if (action_limb or limb) else ''}",
+            trial_selection_mode=trial_selection_mode,
+            selected_trials=selected_trials,
+        )
 
     # Body weight: any test in the session (summary preferred), but different values must agree.
     bw_recs = [r for recs in by_type.values() for r in recs if r["metric_id"] == "BODY_WEIGHT" and r["result_limb"] == ""]
@@ -1358,20 +1469,25 @@ def _canonical_payload(gitems: list[tuple[tuple, dict[str, Any]]]) -> tuple[dict
             meta_for(rec0, "bw_kg", bw_kg, unit="kg", n_records=len(vs))
 
     # CMJ heights (both methods kept), contraction time, vendor mRSI
-    cmj_imp = usable(pick("CMJ", "JUMP_HEIGHT_IMP_MOM"), "CMJ/JUMP_HEIGHT_IMP_MOM")
-    cmj_ft = usable(pick("CMJ", "JUMP_HEIGHT_FLIGHT_TIME"), "CMJ/JUMP_HEIGHT_FLIGHT_TIME")
+    cmj_imp_rec = pick("CMJ", "JUMP_HEIGHT_IMP_MOM")
+    cmj_ft_rec = pick("CMJ", "JUMP_HEIGHT_FLIGHT_TIME")
+    cmj_imp = usable(cmj_imp_rec, "CMJ/JUMP_HEIGHT_IMP_MOM")
+    cmj_ft = usable(cmj_ft_rec, "CMJ/JUMP_HEIGHT_FLIGHT_TIME")
     cmj_method = None
-    if cmj_imp is not None:
+    cmj_h_trial_id = None
+    if cmj_imp is not None and cmj_imp_rec is not None:
         payload["cmj_h_imp_cm"] = cmj_imp
         payload["cmj_h_cm"] = cmj_imp
         cmj_method = "impulse"
-        meta_for(pick("CMJ", "JUMP_HEIGHT_IMP_MOM"), "cmj_h_imp_cm", cmj_imp, unit="cm", method="impulse")
-    if cmj_ft is not None:
+        cmj_h_trial_id = cmj_imp_rec.get("trial_id") or None
+        meta_for(cmj_imp_rec, "cmj_h_imp_cm", cmj_imp, unit="cm", method="impulse")
+    if cmj_ft is not None and cmj_ft_rec is not None:
         payload["cmj_h_ft_cm"] = cmj_ft
-        meta_for(pick("CMJ", "JUMP_HEIGHT_FLIGHT_TIME"), "cmj_h_ft_cm", cmj_ft, unit="cm", method="ft")
+        meta_for(cmj_ft_rec, "cmj_h_ft_cm", cmj_ft, unit="cm", method="ft")
         if cmj_method is None:
             payload["cmj_h_cm"] = cmj_ft
             cmj_method = "ft"
+            cmj_h_trial_id = cmj_ft_rec.get("trial_id") or None
     if cmj_method:
         payload["cmj_height_method"] = cmj_method
         cmj_protos = {r["cmj_protocol"] for r in by_type.get("CMJ", []) if r.get("cmj_protocol")}
@@ -1397,10 +1513,19 @@ def _canonical_payload(gitems: list[tuple[tuple, dict[str, Any]]]) -> tuple[dict
     dev_models = {r["device_model"] for recs in by_type.values() for r in recs if r.get("device_model")}
     if len(dev_models) == 1:
         payload["device_model"] = next(iter(dev_models))
-    ttt = usable(pick("CMJ", "CONTRACTION_TIME"), "CMJ/CONTRACTION_TIME")
-    if ttt is not None:
-        payload["cmj_ttt_ms"] = ttt
-        meta_for(pick("CMJ", "CONTRACTION_TIME"), "cmj_ttt_ms", ttt, unit="ms")
+    ttt_rec = pick("CMJ", "CONTRACTION_TIME")
+    ttt = usable(ttt_rec, "CMJ/CONTRACTION_TIME")
+    if ttt is not None and ttt_rec is not None:
+        ttt_tid = ttt_rec.get("trial_id") or None
+        if cmj_h_trial_id and ttt_tid and cmj_h_trial_id != ttt_tid:
+            warn.append({
+                "code": "CROSS_TRIAL_RATIO_MISMATCH",
+                "context": "CMJ/mRSI",
+                "message": f"CMJ 跳高来自试次 {cmj_h_trial_id}，而起跳耗时来自试次 {ttt_tid}；禁止跨试次拼接计算 mRSI，已挂起 cmj_ttt_ms。",
+            })
+        else:
+            payload["cmj_ttt_ms"] = ttt
+            meta_for(ttt_rec, "cmj_ttt_ms", ttt, unit="ms")
     rsi = usable(pick("CMJ", "RSI_MODIFIED"), "CMJ/RSI_MODIFIED")
     if rsi is not None:
         payload["reported_rsi_mod"] = rsi

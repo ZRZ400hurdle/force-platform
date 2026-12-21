@@ -274,6 +274,41 @@ class WorkbenchDB:
                 )
                 """
             )
+            # V11: Separate actual completed training load event ledger (distinct from machine prescriptions)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS completed_training_loads (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    athlete_id TEXT NOT NULL,
+                    session_id INTEGER DEFAULT NULL,
+                    load_date TEXT NOT NULL,
+                    modality TEXT NOT NULL DEFAULT 'general_strength',
+                    sets_completed INTEGER DEFAULT NULL,
+                    rpe REAL DEFAULT NULL,
+                    duration_min REAL DEFAULT NULL,
+                    volume_load_au REAL DEFAULT NULL,
+                    recorded_by TEXT NOT NULL DEFAULT '本机教练操作',
+                    notes TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (athlete_id) REFERENCES athletes(id) ON DELETE CASCADE,
+                    FOREIGN KEY (session_id) REFERENCES test_sessions(id) ON DELETE SET NULL
+                )
+                """
+            )
+            # V14: Minimal non-PII security/access audit log (records role, tenant, action, resource, status only)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS security_audit_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_at TEXT NOT NULL,
+                    actor_role TEXT NOT NULL,
+                    tenant_scope TEXT NOT NULL DEFAULT '',
+                    action TEXT NOT NULL,
+                    resource_type TEXT NOT NULL,
+                    status_code INTEGER NOT NULL
+                )
+                """
+            )
 
             # Incremental athlete columns
             ath_cols = {r["name"] for r in conn.execute("PRAGMA table_info(athletes)").fetchall()}
@@ -797,8 +832,8 @@ class WorkbenchDB:
             raise ValueError("请提供有效的运动员编号与规则节点。")
         if st == "modified":
             raise ValueError("结构化改课 (modified) 当前版本暂未开放，请使用采纳 (accepted) 或驳回 (rejected)。")
-        if st not in ("pending", "accepted", "rejected"):
-            raise ValueError("确认状态须为 pending / accepted / rejected。")
+        if st not in ("pending", "accepted", "rejected", "revoked"):
+            raise ValueError("确认状态须为 pending / accepted / rejected / revoked。")
         sid_int = self._validate_positive_session_id(session_id)
         if valid_rule_ids is not None and rid not in set(valid_rule_ids):
             raise ValueError(f"规则节点 {rid} 不属于该场次当前有效的建议列表。")
@@ -1286,6 +1321,7 @@ class WorkbenchDB:
             conn.execute("DELETE FROM review_resolutions WHERE athlete_id = ? AND session_id = ?", (athlete_id, sid_int))
             conn.execute("DELETE FROM pilot_review_records WHERE athlete_id = ? AND session_id = ?", (athlete_id, sid_int))
             conn.execute("DELETE FROM pilot_enrollments WHERE athlete_id = ? AND session_id = ?", (athlete_id, sid_int))
+            conn.execute("DELETE FROM completed_training_loads WHERE athlete_id = ? AND session_id = ?", (athlete_id, sid_int))
             rem = conn.execute("SELECT COUNT(*) FROM test_sessions WHERE athlete_id = ?", (athlete_id,)).fetchone()[0]
             if rem == 0:
                 conn.execute("DELETE FROM override_feedback WHERE athlete_id = ?", (athlete_id,))
@@ -1293,8 +1329,169 @@ class WorkbenchDB:
                 conn.execute("DELETE FROM review_resolutions WHERE athlete_id = ?", (athlete_id,))
                 conn.execute("DELETE FROM pilot_review_records WHERE athlete_id = ?", (athlete_id,))
                 conn.execute("DELETE FROM pilot_enrollments WHERE athlete_id = ?", (athlete_id,))
+                conn.execute("DELETE FROM completed_training_loads WHERE athlete_id = ?", (athlete_id,))
                 conn.execute("DELETE FROM athletes WHERE id = ?", (athlete_id,))
             return True
+
+    def record_completed_training_load(
+        self,
+        *,
+        athlete_id: str,
+        load_date: str,
+        modality: str = "general_strength",
+        session_id: Any = None,
+        sets_completed: int | None = None,
+        rpe: float | None = None,
+        duration_min: float | None = None,
+        volume_load_au: float | None = None,
+        recorded_by: str = "本机教练操作",
+        notes: str = "",
+    ) -> dict[str, Any]:
+        """V11: Records actual completed training load as an independent event separate from planned prescriptions."""
+        aid = str(athlete_id or "").strip()
+        ldate = str(load_date or "").strip()
+        if not aid or not ldate:
+            raise ValueError("请提供运动员编号 athlete_id 与实际训练日期 load_date。")
+        sid_int = self._validate_positive_session_id(session_id) if session_id not in (None, "") else None
+        if rpe is not None and (float(rpe) < 0.0 or float(rpe) > 10.0):
+            raise ValueError("rpe 须在 0–10 之间。")
+        if duration_min is not None and float(duration_min) < 0.0:
+            raise ValueError("duration_min 不能为负数。")
+        if sets_completed is not None and (isinstance(sets_completed, bool) or int(sets_completed) < 0):
+            raise ValueError("sets_completed 须为非负整数。")
+        eff_au = volume_load_au
+        if eff_au is None and rpe is not None and duration_min is not None:
+            eff_au = round(float(rpe) * float(duration_min), 2)
+        now = datetime.now().isoformat(timespec="seconds")
+        actor = str(recorded_by or "").strip() or "本机教练操作"
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute("SELECT id FROM athletes WHERE id=?", (aid,)).fetchone():
+                raise KeyError(f"未找到运动员 ID: {aid}")
+            if sid_int is not None:
+                sr = conn.execute("SELECT athlete_id FROM test_sessions WHERE id=?", (sid_int,)).fetchone()
+                if not sr:
+                    raise KeyError(f"未找到场次 ID: {sid_int}")
+                if sr["athlete_id"] != aid:
+                    raise ValueError(f"场次 {sid_int} 不属于运动员 {aid}。")
+            cur = conn.execute(
+                "INSERT INTO completed_training_loads (athlete_id, session_id, load_date, modality, sets_completed, "
+                "rpe, duration_min, volume_load_au, recorded_by, notes, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (aid, sid_int, ldate, str(modality or "general_strength").strip(), sets_completed,
+                 float(rpe) if rpe is not None else None, float(duration_min) if duration_min is not None else None,
+                 float(eff_au) if eff_au is not None else None, actor, str(notes or ""), now),
+            )
+            lid = int(cur.lastrowid)
+        return {
+            "id": lid, "athlete_id": aid, "session_id": sid_int, "load_date": ldate,
+            "modality": str(modality or "general_strength").strip(),
+            "sets_completed": sets_completed, "rpe": rpe, "duration_min": duration_min,
+            "volume_load_au": eff_au, "recorded_by": actor, "notes": str(notes or ""), "created_at": now,
+            "event_type": "actual_completed_training_load",
+        }
+
+    def list_completed_training_loads(self, athlete_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            if athlete_id:
+                rows = conn.execute(
+                    "SELECT * FROM completed_training_loads WHERE athlete_id=? ORDER BY load_date DESC, id DESC LIMIT ?",
+                    (str(athlete_id), int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM completed_training_loads ORDER BY load_date DESC, id DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def log_security_event(
+        self,
+        *,
+        actor_role: str,
+        action: str,
+        resource_type: str,
+        status_code: int,
+        tenant_scope: str = "",
+    ) -> None:
+        """V14: Minimal non-PII audit trail (no names, athlete IDs, notes, or raw payloads)."""
+        now = datetime.now().isoformat(timespec="seconds")
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO security_audit_log (occurred_at, actor_role, tenant_scope, action, resource_type, status_code) "
+                "VALUES (?,?,?,?,?,?)",
+                (now, str(actor_role or "unknown")[:32], str(tenant_scope or "")[:64],
+                 str(action or "")[:64], str(resource_type or "")[:64], int(status_code)),
+            )
+
+    def list_security_audit_log(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM security_audit_log ORDER BY id DESC LIMIT ?", (int(limit),)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def purge_sessions_before(self, cutoff_date: str, *, include_demo: bool = False) -> dict[str, Any]:
+        """V14: Retention & purge helper removing sessions strictly earlier than `cutoff_date` (YYYY-MM-DD)."""
+        cut = str(cutoff_date or "").strip()[:10]
+        if len(cut) != 10:
+            raise ValueError("cutoff_date 须为 YYYY-MM-DD 格式。")
+        removed_sessions = 0
+        removed_athletes = 0
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if include_demo:
+                targets = conn.execute("SELECT id, athlete_id FROM test_sessions WHERE test_date < ?", (cut,)).fetchall()
+            else:
+                targets = conn.execute(
+                    "SELECT id, athlete_id FROM test_sessions WHERE test_date < ? AND data_origin <> 'demo'", (cut,)
+                ).fetchall()
+            t_sids = [int(r["id"]) for r in targets]
+            t_aids = {str(r["athlete_id"]) for r in targets}
+            for sid in t_sids:
+                conn.execute("DELETE FROM test_sessions WHERE id = ?", (sid,))
+                conn.execute("DELETE FROM override_feedback WHERE session_id = ?", (sid,))
+                conn.execute("DELETE FROM plan_sync_log WHERE session_id = ?", (sid,))
+                conn.execute("DELETE FROM review_resolutions WHERE session_id = ?", (sid,))
+                conn.execute("DELETE FROM pilot_review_records WHERE session_id = ?", (sid,))
+                conn.execute("DELETE FROM pilot_enrollments WHERE session_id = ?", (sid,))
+                conn.execute("DELETE FROM completed_training_loads WHERE session_id = ?", (sid,))
+                removed_sessions += 1
+            for aid in t_aids:
+                rem = conn.execute("SELECT COUNT(*) FROM test_sessions WHERE athlete_id = ?", (aid,)).fetchone()[0]
+                if rem == 0:
+                    conn.execute("DELETE FROM athletes WHERE id = ?", (aid,))
+                    removed_athletes += 1
+        return {
+            "cutoff_date": cut,
+            "removed_sessions": removed_sessions,
+            "removed_athletes": removed_athletes,
+            "integrity": self.verify_integrity(),
+        }
+
+    def verify_backup_and_restore_roundtrip(self, backup_path: Path, restore_target: Path) -> dict[str, Any]:
+        """V14: Performs an offline restore verification into a separate path and compares integrity & row counts."""
+        bp = Path(backup_path)
+        rt = Path(restore_target)
+        if not bp.is_file():
+            raise FileNotFoundError(f"备份文件不存在: {bp}")
+        src = sqlite3.connect(str(bp), timeout=15)
+        dst = sqlite3.connect(str(rt), timeout=15)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        restored_db = WorkbenchDB(rt)
+        orig_integ = self.verify_integrity()
+        rest_integ = restored_db.verify_integrity()
+        return {
+            "ok": bool(rest_integ["ok"] and orig_integ["counts"] == rest_integ["counts"]),
+            "backup_path": str(bp),
+            "restore_path": str(rt),
+            "original_counts": orig_integ["counts"],
+            "restored_counts": rest_integ["counts"],
+            "restored_schema_version": rest_integ["schema_version"],
+        }
 
     def update_session_snapshot(self, session_id: int, snapshot: dict[str, Any]) -> None:
         with self._conn() as conn:

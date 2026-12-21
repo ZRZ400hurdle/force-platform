@@ -1867,7 +1867,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     const wasLab = state.role === "lab";
     state.role = role;
     document.documentElement.dataset.view = role;
-    const names = { overview: "运动员整体分析", progress: "成长变化", visual: "数据可视化", radar: "疲劳与力学风险雷达", advisor: "负荷与短板决策参谋", lab: "专业分析" };
+    const names = { overview: "运动员整体分析", progress: "成长变化", visual: "数据可视化", radar: "状态波动与动作复核雷达", advisor: "负荷与短板决策参谋", lab: "专业分析" };
     document.title = (API.offline ? "离线副本 · 跃力维度 · " : "跃力维度 · 力台数据工作台 · ") + names[role];
     for (const key of Object.keys(names)) {
       $("btn-role-" + key).setAttribute("aria-selected", String(key === role));

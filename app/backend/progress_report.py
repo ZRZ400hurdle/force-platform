@@ -16,6 +16,7 @@ import math
 from typing import Any, Callable
 
 from .history_filter import describe_sampling_strategies, is_metric_history_comparable
+from .reliability_stats import evaluate_personal_change_with_uncertainty
 from .standards import get_tier_pair, get_tier_spec, normalize_sex
 
 _EUR_IDEAL_LO, _EUR_IDEAL_HI = get_tier_spec("eur")["elite"]
@@ -1164,6 +1165,18 @@ def build_progress_report(
         trend_label = _compute_trend_label(pts, spec)
         clean_vals = [p["value"] for p in pts if not p["qc_flag"]] or [p["value"] for p in pts]
         mean_val = sum(clean_vals) / len(clean_vals)
+        metric_span = _span_days(pts[0]["test_date"], pts[-1]["test_date"]) if len(pts) >= 2 else 0
+        pos_metric = spec["key"] not in ("cmj_asym_ecc_abs", "cmj_asym_con_abs", "ila_rsi_pct", "sl_cmj_asym_pct", "tts_asym_abs", "sdi_10_pct")
+        uncertainty = evaluate_personal_change_with_uncertainty(
+            current_value=latest_pt["value"],
+            reference_value=(ref_pool[-1]["value"] if ref_pool else None),
+            comparable_values=clean_vals,
+            date_span_days=metric_span,
+            baseline_caliber=f"{proto_label} · 同协议历史 (n={len(clean_vals)})",
+            positive_metric=pos_metric,
+            known_retest_sem=None,
+            sem_source="unknown_pending_retest_study",
+        )
 
         series_list.append({
             "key": spec["key"],
@@ -1194,6 +1207,7 @@ def build_progress_report(
             "mean_value": round(mean_val, max(digits + 1, 3)),
             "pb": pb,
             "trend_label": trend_label,
+            "uncertainty": uncertainty,
             "vs_first": vs_first,
             "vs_prev": vs_prev,
             "points": pts,

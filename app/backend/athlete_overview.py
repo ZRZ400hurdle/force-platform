@@ -132,11 +132,16 @@ def build_overview(raw, n, d, framework, wave=None):
     ref_sex = sex if sex_known else "male"
     rows = []
 
-    def add(key, value, unit, lims, basis, source, *, provisional=False, protocol="", ungraded_reason=None):
+    def add(key, value, unit, lims, basis, source, *, provisional=False, protocol="", ungraded_reason=None, reference_layer=None, reference_layer_label=None):
         eff_reason = ungraded_reason or ("未分级，需补充性别资料" if lims is None and not sex_known else None)
+        eff_layer = reference_layer or ("demo_only" if provisional else "published_adapted_norm")
+        eff_layer_label = reference_layer_label or (
+            "演示/待校准线（仅观察，不驱动强制调量）" if provisional else "公开文献适配线（待本队校准）"
+        )
         rows.append(dict(key=key, value=round(value, 5) if _positive(value) else None,
                          unit=unit, limits=lims, basis=basis, source=source,
                          provisional=provisional, protocol=protocol,
+                         reference_layer=eff_layer, reference_layer_label=eff_layer_label,
                          **({"ungraded_reason": eff_reason} if eff_reason else {})))
 
     def limits(key):
@@ -266,9 +271,13 @@ def build_overview(raw, n, d, framework, wave=None):
     extra_ability = []
     extra_warning = []
 
-    def add_pool(target_list, key, value, unit, lims, basis, source, *, provisional=False, protocol="", group="other", allow_zero=False, ungraded_reason=None):
+    def add_pool(target_list, key, value, unit, lims, basis, source, *, provisional=False, protocol="", group="other", allow_zero=False, ungraded_reason=None, reference_layer=None, reference_layer_label=None):
         ok_v = (isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) and (value >= 0 if allow_zero else value > 0))
         eff_reason = ungraded_reason or ("未分级，需补充性别资料" if lims is None and not sex_known else None)
+        eff_layer = reference_layer or ("demo_only" if provisional else "published_adapted_norm")
+        eff_layer_label = reference_layer_label or (
+            "演示/待校准线（仅观察，不驱动强制调量）" if provisional else "公开文献适配线（待本队校准）"
+        )
         target_list.append(dict(
             key=key,
             value=round(value, 5) if ok_v else None,
@@ -279,6 +288,8 @@ def build_overview(raw, n, d, framework, wave=None):
             provisional=provisional,
             protocol=protocol,
             group=group,
+            reference_layer=eff_layer,
+            reference_layer_label=eff_layer_label,
             **({"ungraded_reason": eff_reason} if eff_reason else {}),
         ))
 

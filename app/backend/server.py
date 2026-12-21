@@ -2114,9 +2114,9 @@ class WorkbenchService:
         if not aid or not rule_id:
             raise ValueError("请提供有效的运动员编号与规则节点。")
         if st_val == "modified":
-            raise ValueError("结构化改课 (modified) 当前版本暂未开放，请使用采纳 (accepted) 或驳回 (rejected)。")
-        if st_val not in ("accepted", "rejected", "pending"):
-            raise ValueError("请提供有效的确认状态 (pending / accepted / rejected)。")
+            raise ValueError("结构化改课 (modified) 当前版本暂未开放，请使用采纳 (accepted)、驳回 (rejected) 或撤销 (revoked)。")
+        if st_val not in ("accepted", "rejected", "pending", "revoked"):
+            raise ValueError("请提供有效的确认状态 (pending / accepted / rejected / revoked)。")
         sid_int = self.db._validate_positive_session_id(body.get("session_id"))
         if not self.db.get_athlete(aid):
             raise KeyError(f"未找到运动员 ID: {aid}")
@@ -2149,6 +2149,40 @@ class WorkbenchService:
             actor=str(body.get("actor") or "本机教练操作"),
             valid_rule_ids=set(card_map.keys()),
         )
+
+    def revoke_prescription_decision(self, body: dict[str, Any]) -> dict[str, Any]:
+        """V11: Non-destructively revokes a prior coach decision while preserving full version/actor/date audit trail."""
+        actor = str(body.get("actor") or "").strip()
+        if not actor:
+            raise ValueError("撤销处方确认须提供具名操作人 actor。")
+        reason = str(body.get("reason") or "").strip()
+        if not reason:
+            raise ValueError("撤销处方确认须填写撤销理由 reason。")
+        return self.record_prescription_decision({
+            **body,
+            "status": "revoked",
+            "actor": actor,
+            "reason": reason,
+        })
+
+    def record_completed_training_load(self, body: dict[str, Any]) -> dict[str, Any]:
+        """V11: Logs actual completed training load as a separate event distinct from machine prescriptions."""
+        rec = self.db.record_completed_training_load(
+            athlete_id=str(body.get("athlete_id") or ""),
+            session_id=body.get("session_id"),
+            load_date=str(body.get("load_date") or ""),
+            modality=str(body.get("modality") or "general_strength"),
+            sets_completed=body.get("sets_completed"),
+            rpe=body.get("rpe"),
+            duration_min=body.get("duration_min"),
+            volume_load_au=body.get("volume_load_au"),
+            recorded_by=str(body.get("recorded_by") or body.get("actor") or "本机教练操作"),
+            notes=str(body.get("notes") or ""),
+        )
+        return {"ok": True, "completed_load": rec}
+
+    def list_completed_training_loads(self, athlete_id: str | None = None, limit: int = 100) -> dict[str, Any]:
+        return {"items": self.db.list_completed_training_loads(athlete_id=athlete_id, limit=limit)}
 
     def sync_prescription_plan(self, body: dict[str, Any]) -> dict[str, Any]:
         aid = str(body.get("athlete_id") or "").strip()
@@ -2404,6 +2438,8 @@ class WorkbenchService:
         default_tz: str | None = None,
         athlete_id_map: dict[str, str] | None = None,
         strict_waveform_binding: bool = False,
+        trial_selection_mode: str = "explicit_selection",
+        selected_trials: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         if not isinstance(files, list) or not files:
             raise ValueError("请提供 files 数组（每项含 name 与 text）。")
@@ -2413,6 +2449,8 @@ class WorkbenchService:
             athlete_id_map=athlete_id_map,
             include_waveform_arrays=True,
             strict_waveform_binding=strict_waveform_binding,
+            trial_selection_mode=trial_selection_mode,
+            selected_trials=selected_trials,
         )
         counts = {
             "imported": 0, "duplicates": 0, "revision_conflicts": 0,
@@ -2545,6 +2583,10 @@ class WorkbenchService:
             "validation_status": parsed["validation_status"],
             "validation_status_label": parsed["validation_status_label"],
             "production_api_status": parsed["production_api_status"],
+            "trial_selection_mode": parsed["trial_selection_mode"],
+            "selected_trials": parsed["selected_trials"],
+            "file_headers": parsed["file_headers"],
+            "row_audit_log": parsed["row_audit_log"],
             "saved_to_db": bool(save_to_db),
             "counts": counts,
             "sessions": out_sessions,
@@ -2720,6 +2762,7 @@ def make_handler(
     gateway=None,
     mode: str | None = None,
     access_token: str | None = None,
+    role_tokens: dict[str, dict[str, Any]] | None = None,
 ):
     gateway = gateway or Gateway()
     if mode is not None:
@@ -2732,25 +2775,76 @@ def make_handler(
     commercial = eff_mode in ("gateway", "public_demo") or service is None
     readonly_mode = eff_mode == "production_readonly"
     required_token = str(access_token if access_token is not None else os.getenv("FP_ACCESS_TOKEN", "")).strip()
+    eff_role_tokens: dict[str, dict[str, Any]] = {}
+    if isinstance(role_tokens, dict):
+        eff_role_tokens = {str(k).strip(): dict(v) for k, v in role_tokens.items() if str(k).strip() and isinstance(v, dict)}
+    elif os.getenv("FP_ROLE_TOKENS_JSON"):
+        try:
+            parsed_rt = json.loads(os.getenv("FP_ROLE_TOKENS_JSON", "{}"))
+            if isinstance(parsed_rt, dict):
+                eff_role_tokens = {str(k).strip(): dict(v) for k, v in parsed_rt.items() if str(k).strip() and isinstance(v, dict)}
+        except json.JSONDecodeError:
+            eff_role_tokens = {}
 
     class WorkbenchHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             pass
 
+        def _audit(self, action: str, resource_type: str, status_code: int) -> None:
+            if service is None or commercial:
+                return
+            principal = getattr(self, "_principal", None) or {}
+            try:
+                service.db.log_security_event(
+                    actor_role=str(principal.get("role") or ("readonly" if readonly_mode else "local_operator")),
+                    tenant_scope=str(principal.get("tenant_scope") or ""),
+                    action=action,
+                    resource_type=resource_type,
+                    status_code=status_code,
+                )
+            except Exception:
+                pass
+
         def _check_access_token(self) -> None:
-            if not required_token:
+            self._principal = {"role": "readonly" if readonly_mode else "local_admin", "tenant_scope": ""}
+            if not required_token and not eff_role_tokens:
                 return
             auth_hdr = str(self.headers.get("Authorization") or "").strip()
             x_tok = str(self.headers.get("X-FP-Access-Token") or "").strip()
             presented = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else x_tok
-            if not presented or presented != required_token:
-                raise GateError(401, "Unauthorized", "缺少有效的服务端访问凭据。")
+            if presented and presented in eff_role_tokens:
+                meta = eff_role_tokens[presented]
+                role = str(meta.get("role") or "readonly").strip().lower()
+                if role not in ("admin", "coach", "readonly"):
+                    role = "readonly"
+                self._principal = {"role": role, "tenant_scope": str(meta.get("tenant_scope") or "").strip()}
+                return
+            if required_token and presented == required_token:
+                self._principal = {"role": "readonly" if readonly_mode else "admin", "tenant_scope": ""}
+                return
+            self._audit("auth_denied", "http_request", 401)
+            raise GateError(401, "Unauthorized", "缺少有效的服务端访问凭据。")
+
+        def _check_tenant_scope_for_athlete(self, athlete_id: str) -> None:
+            if service is None or commercial:
+                return
+            t_scope = str((getattr(self, "_principal", None) or {}).get("tenant_scope") or "").strip()
+            if not t_scope:
+                return
+            ath = service.db.get_athlete(athlete_id)
+            if ath is not None:
+                org = str(ath.get("source_org") or "").strip()
+                if org != t_scope and not org.endswith(f":{t_scope}"):
+                    self._audit("tenant_scope_denied", "athlete", 403)
+                    raise GateError(403, "Forbidden", "当前凭据无权访问其他租户档案。")
 
         def _require_writable_archive(self) -> None:
             if commercial or service is None:
                 raise GateError(404, "Not Found", "当前公开演示/网关模式未开放团队数据库接口。")
-            if readonly_mode:
-                raise GateError(403, "Forbidden", "当前为受控只读服务模式 (production_readonly)，禁止写入、删除或修改数据库记录。")
+            role = str((getattr(self, "_principal", None) or {}).get("role") or "")
+            if readonly_mode or role == "readonly":
+                self._audit("write_denied_readonly", "archive", 403)
+                raise GateError(403, "Forbidden", "当前为只读模式或只读角色，禁止写入、删除或修改数据库记录。")
 
         def _send_json(self, obj: Any, status: int = 200) -> None:
             data = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -2864,16 +2958,32 @@ def make_handler(
                 if path.startswith("/api/v1/athletes/") and path.endswith("/analysis"):
                     parts = path.strip("/").split("/")
                     athlete_id = unquote(parts[3])
+                    self._check_tenant_scope_for_athlete(athlete_id)
                     norm_ov = qs.get("norm", [None])[0]
                     sid_ov = qs.get("session_id", [None])[0]
                     vmode = qs.get("view_mode", ["recalculate"])[0]
+                    self._audit("read_analysis", "athlete_session", 200)
                     return self._send_json(service.get_athlete_analysis(athlete_id, norm_override=norm_ov, session_id=sid_ov, view_mode=vmode))
 
                 if path.startswith("/api/v1/athletes/") and path.endswith("/progress"):
                     parts = path.strip("/").split("/")
                     athlete_id = unquote(parts[3])
+                    self._check_tenant_scope_for_athlete(athlete_id)
                     sid_ov = qs.get("session_id", [None])[0]
                     return self._send_json(service.get_athlete_progress(athlete_id, session_id=sid_ov))
+
+                if path == "/api/v1/training/completed_load":
+                    aid = qs.get("athlete_id", [""])[0] or None
+                    if aid:
+                        self._check_tenant_scope_for_athlete(aid)
+                    return self._send_json(service.list_completed_training_loads(athlete_id=aid))
+
+                if path == "/api/v1/audit/security":
+                    role = str((getattr(self, "_principal", None) or {}).get("role") or "")
+                    if eff_role_tokens and role not in ("admin", "local_admin"):
+                        self._audit("audit_log_denied", "security_audit", 403)
+                        raise GateError(403, "Forbidden", "仅管理员凭据可查看安全审计日志。")
+                    return self._send_json({"items": service.db.list_security_audit_log(100)})
 
                 if path == "/api/v1/audit/overrides":
                     return self._send_json({"items": service.db.list_override_audit(40)})
@@ -2882,6 +2992,7 @@ def make_handler(
                     aid = qs.get("athlete_id", [""])[0]
                     if not aid:
                         raise ValueError("导出前请指定运动员编号。")
+                    self._check_tenant_scope_for_athlete(aid)
                     norm_ov = qs.get("norm", [None])[0]
                     sid_ov = qs.get("session_id", [None])[0]
                     res = service.get_athlete_analysis(aid, norm_override=norm_ov, session_id=sid_ov)
@@ -2902,6 +3013,7 @@ def make_handler(
                     aid = qs.get("athlete_id", [""])[0]
                     if not aid:
                         raise ValueError("导出前请指定运动员编号。")
+                    self._check_tenant_scope_for_athlete(aid)
                     norm_ov = qs.get("norm", [None])[0]
                     sid_ov = qs.get("session_id", [None])[0]
                     res = service.get_athlete_analysis(aid, norm_override=norm_ov, session_id=sid_ov)
@@ -3039,7 +3151,18 @@ def make_handler(
 
                 if path == "/api/v1/prescription/decision":
                     self._require_writable_archive()
+                    self._audit("write_decision", "prescription", 200)
                     return self._send_json(service.record_prescription_decision(body))
+
+                if path == "/api/v1/prescription/revoke":
+                    self._require_writable_archive()
+                    self._audit("revoke_decision", "prescription", 200)
+                    return self._send_json(service.revoke_prescription_decision(body))
+
+                if path == "/api/v1/training/completed_load":
+                    self._require_writable_archive()
+                    self._audit("write_completed_load", "training_load", 200)
+                    return self._send_json(service.record_completed_training_load(body))
 
                 if path == "/api/v1/prescription/sync":
                     self._require_writable_archive()
@@ -3056,11 +3179,15 @@ def make_handler(
                     elif commercial or service is None:
                         raise GateError(404, "Not Found", "未开放此接口。")
                     amap = body.get("athlete_id_map")
+                    sel_tr = body.get("selected_trials")
                     return self._send_json(service.ingest_vendor_export(
                         body.get("files"),
                         save_to_db=save_db,
                         default_tz=str(body.get("default_tz") or "") or None,
                         athlete_id_map=amap if isinstance(amap, dict) else None,
+                        strict_waveform_binding=bool(body.get("strict_waveform_binding", False)),
+                        trial_selection_mode=str(body.get("trial_selection_mode") or "explicit_selection"),
+                        selected_trials=sel_tr if isinstance(sel_tr, dict) else None,
                     ))
 
                 if path == "/api/v1/pilot/enroll":

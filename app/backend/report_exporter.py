@@ -104,6 +104,7 @@ def _decision_label_cn(card: dict[str, Any]) -> str:
         "accepted": "已采纳 (ACCEPTED)",
         "modified": "修改后采用 (MODIFIED)",
         "rejected": "已驳回 (REJECTED)",
+        "revoked": "已撤回待重审 (REVOKED)",
     }.get(st, "待确认 (PENDING)")
 
 
@@ -263,8 +264,11 @@ $\\text{{ILA}}_{{\\text{{RSI}}}}$ & {_fmt_metric_tex(d['ila_rsi_pct'], r'\\%')} 
 {plan_text or "当前信息不足，先补测，再确定训练负荷。"}
 {mf_section}
 
-\\section*{{六、力台 × VBT 跨周期减量窗口预测 / Banister ODE Tapering Forecast}}
-\\noindent {_tex_escape(ode['summary'])} (拟合 RMSE = {ode['fit_rmse']})。
+\\section*{{六、Banister 双室 ODE 训练-恢复探索拟合（研究参考） / Banister ODE Exploratory Fit}}
+\\noindent {_tex_escape(ode['summary'])} (拟合 RMSE = {ode['fit_rmse']})。本项仅为探索性参考，不构成负荷保证或赛前减量承诺。
+
+\\section*{{七、临床与复出边界声明 / Clinical \\& Return-to-Play Boundary}}
+\\noindent 本报告仅用于体能训练复核与辅助沟通，不构成医学诊断、伤病概率预测或复出医学许可（RTP Clearance）。复出与临床康复决策须由队医/临床康复团队结合症状、体格检查与专项功能评估确定。
 
 \\end{{document}}
 """
@@ -398,8 +402,11 @@ def generate_printable_html_report(
 </table>
 {mf_html}
 
-<h2>6. 跨周期 ODE 疲劳-恢复与赛前减量窗口 (Banister ODE Tapering)</h2>
+<h2>6. 跨周期 ODE 训练-恢复探索拟合（研究参考，非赛前减量承诺）</h2>
 <p>{esc(ode['summary'])} (拟合 RMSE=<code>{ode['fit_rmse']}</code>)</p>
+<div style="margin-top:14px;padding:10px 12px;border:1px solid #f59e0b;background:#fffbeb;border-radius:4px;font-size:12px;">
+  <b>临床与复出边界声明：</b>本报告仅供体能教练与科研人员复核训练数据，不构成医学诊断、伤病概率预测或复出医学许可（RTP Clearance）。伤后复出与医疗康复决策须由队医/临床团队结合症状、体征与专项功能评估确定。规则版本：<code>{esc(diagnosis.get('standards', {}).get('version', ''))}</code>。
+</div>
 </body>
 </html>
 """

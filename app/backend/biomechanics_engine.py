@@ -13,7 +13,7 @@ import math
 import re
 from typing import Any
 from datetime import date
-from . import athlete_overview, history_filter, measurement_ratios, metric_contracts, rule_registry, standards
+from . import athlete_overview, history_filter, measurement_ratios, metric_contracts, reliability_stats, rule_registry, standards
 
 _FLEX_DATE_RE = re.compile(
     r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$"
@@ -1413,6 +1413,19 @@ def _compute_mahalanobis_and_safety_gate(
         ],
         "healthy_mu": [round(float(v), 1) for v in mu],
         "reasons": reasons,
+        "model_governance": reliability_stats.build_model_governance(
+            model_id="mahalanobis_4d_joint_deviation",
+            model_name_zh="四维马氏距离联合偏离探索分",
+            assumptions=[
+                "单侧截断 max(0, x-μ) 改变了标准 4 自由度卡方分布",
+                "参考均值/协方差采用项目预设矩阵与同队样本加权混合（需队伍 n >= 5 且未跨协议/跨设备验证）",
+            ],
+            parameter_source="MAHALANOBIS_HEALTHY_MU/COV + 同队时间截断正式样本加权",
+            sample_n=n_team,
+            validation_status="unvalidated_exploratory",
+            intended_use="research_and_onsite_review_only",
+            coach_notice="生产模式下马氏探索分仅提示现场复核，不构成伤病预测、停训保证或复出许可。",
+        ),
     }
 
 
@@ -1539,6 +1552,19 @@ def _compute_bayesian_fatigue_gate(
             "intensity_coeff": 1.00,
             "exploratory_volume_coeff": None,
             "exploratory_intensity_coeff": None,
+            "model_governance": reliability_stats.build_model_governance(
+                model_id="bayesian_conjugate_drop_score",
+                model_name_zh="贝叶斯共轭波动探索后验",
+                assumptions=[
+                    "需要至少 3 场同协议历史记录才计算探索分，当前样本不足已挂起",
+                    "先验测量误差 TE（mRSI=0.022, DJ30=0.090）为项目预设参数，非本队实测重测 SEM",
+                ],
+                parameter_source="近 3–6 场同协议历史 + 项目预设 TE/SWC",
+                sample_n=max(b_rsimod.get("history_n") or 0, b_dj30.get("history_n") or 0),
+                validation_status="unvalidated_exploratory",
+                intended_use="research_and_onsite_review_only",
+                coach_notice="可比历史场次不足 3 场，暂不计算探索分；不构成医学真疲劳诊断或负荷保证。",
+            ),
         }
 
     if len(probs) == 2:
@@ -1592,6 +1618,19 @@ def _compute_bayesian_fatigue_gate(
         "intensity_coeff": int_coeff,
         "exploratory_volume_coeff": exp_vol,
         "exploratory_intensity_coeff": exp_int,
+        "model_governance": reliability_stats.build_model_governance(
+            model_id="bayesian_conjugate_drop_score",
+            model_name_zh="贝叶斯共轭波动探索后验",
+            assumptions=[
+                "假设历史观测独立正态，未分离跨日真实趋势与系统误差",
+                "先验测量误差 TE（mRSI=0.022, DJ30=0.090）为项目预设参数，非本队实测重测 SEM",
+            ],
+            parameter_source="近 3–6 场同协议历史 + 项目预设 TE/SWC",
+            sample_n=max(b_rsimod.get("history_n") or 0, b_dj30.get("history_n") or 0),
+            validation_status="unvalidated_exploratory",
+            intended_use="research_and_onsite_review_only",
+            coach_notice="生产模式下仅提示“状态波动待复核”，不自动强制减量或加量，不代表医学真疲劳诊断。",
+        ),
     }
 
 
@@ -2345,6 +2384,19 @@ def _fit_banister_ode_tapering(
             ],
         },
         "summary": summary_txt,
+        "model_governance": reliability_stats.build_model_governance(
+            model_id="banister_two_compartment_ode",
+            model_name_zh="Banister 双室体能-疲劳探索拟合 (VBT/力台)",
+            assumptions=[
+                "假设体能与疲劳呈双指数线性叠加，未纳入睡眠、伤病、赛程压力等混杂因素",
+                "缺少连续实测日负荷时采用预设周四练假设，拟合外推不具因果保证",
+            ],
+            parameter_source="实测日负荷（若有）或预设周四练模式 + 同协议 mRSI 历史",
+            sample_n=n_obs + (1 if has_valid_cur else 0),
+            validation_status="unvalidated_exploratory",
+            intended_use="research_and_onsite_review_only",
+            coach_notice="仅供科研探索与趋势可视化参考，不提供负荷效果保证、最佳赛日承诺或复出许可。",
+        ),
     }
 
 

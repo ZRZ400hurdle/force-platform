@@ -436,17 +436,45 @@ def build_pilot_export(
     }
 
 
-def _kappa(pairs: list[tuple[bool, bool]]) -> float | None:
+def _wilson_ci_pct(num: int, den: int, z: float = 1.96) -> list[float] | None:
+    if den <= 0:
+        return None
+    p = num / den
+    z2 = z * z
+    denom = 1.0 + z2 / den
+    center = (p + z2 / (2.0 * den)) / denom
+    half = (z / denom) * math.sqrt((p * (1.0 - p) + z2 / (4.0 * den)) / den)
+    return [round(max(0.0, (center - half) * 100.0), 2), round(min(100.0, (center + half) * 100.0), 2)]
+
+
+def _rate_with_ci(num: int, den: int) -> dict[str, Any]:
+    base = _rate(num, den)
+    base["ci_95_pct"] = _wilson_ci_pct(int(num), int(den))
+    return base
+
+
+def _kappa_with_ci(pairs: list[tuple[bool, bool]]) -> tuple[float | None, list[float] | None]:
     n = len(pairs)
     if n == 0:
-        return None
+        return None, None
     po = sum(1 for a, b in pairs if a == b) / n
     pa = sum(1 for a, _ in pairs if a) / n
     pb = sum(1 for _, b in pairs if b) / n
     pe = pa * pb + (1 - pa) * (1 - pb)
     if math.isclose(pe, 1.0):
-        return None
-    return round((po - pe) / (1 - pe), 4)
+        return None, None
+    k = (po - pe) / (1.0 - pe)
+    if n < 2:
+        return round(k, 4), None
+    se = math.sqrt(max(0.0, po * (1.0 - po)) / (n * ((1.0 - pe) ** 2)))
+    lo = max(-1.0, k - 1.96 * se)
+    hi = min(1.0, k + 1.96 * se)
+    return round(k, 4), [round(lo, 4), round(hi, 4)]
+
+
+def _kappa(pairs: list[tuple[bool, bool]]) -> float | None:
+    k, _ = _kappa_with_ci(pairs)
+    return k
 
 
 def _arm_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -457,6 +485,7 @@ def _arm_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     alerted = [r for r in rows if r["system_alert"]]
     unalerted = [r for r in rows if not r["system_alert"]]
     with_ref = [r for r in rows if r["reference_needs_review"] is not None]
+    reviewed_any = [r for r in rows if r.get("reviewed_by_any")]
     tp = sum(1 for r in with_ref if r["system_alert"] and r["reference_needs_review"])
     fp = sum(1 for r in with_ref if r["system_alert"] and not r["reference_needs_review"])
     unalerted_reviewed = [
@@ -480,15 +509,49 @@ def _arm_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         b = [x for x in r["independent_reviews"] if x["reviewer_role"] == "coach_b" and x["needs_review"] is not None]
         if a and b:
             pairs.append((a[-1]["needs_review"], b[-1]["needs_review"]))
+    kappa_val, kappa_ci = _kappa_with_ci(pairs)
     n_ath = len(athletes)
+    # Per-round review time standardization (V13)
+    by_round: dict[str, dict[str, Any]] = {}
+    rounds_seen = sorted({r["pilot_round"] for r in rows if r.get("pilot_round") is not None})
+    for rnd in rounds_seen:
+        r_rows = [r for r in rows if r.get("pilot_round") == rnd]
+        r_timed = [r for r in r_rows if r["mean_coach_review_minutes"] is not None]
+        r_ath = {r["pseudo_athlete"] for r in r_timed}
+        r_min = sum(r["mean_coach_review_minutes"] for r in r_timed)
+        by_round[f"round_{rnd}"] = {
+            "sessions": len(r_rows),
+            "sessions_with_timing": len(r_timed),
+            "denominator_athletes": len(r_ath),
+            "total_minutes": round(r_min, 3),
+            "minutes_per_session": round(r_min / len(r_timed), 3) if r_timed else None,
+            "minutes_per_athlete": round(r_min / len(r_ath), 3) if r_ath else None,
+        }
+    mixed_arm_rows = [r["pseudo_session"] for r in rows if r.get("arm_conflict_detected") or r.get("arm") == "mixed"]
     return {
         "athletes": n_ath,
         "sessions": len(rows),
+        "coverage": {
+            "reviewed_sessions": len(reviewed_any),
+            "unreviewed_sessions": len(rows) - len(reviewed_any),
+            "review_coverage_rate": _rate_with_ci(len(reviewed_any), len(rows)),
+            "reference_coverage_rate": _rate_with_ci(len(with_ref), len(rows)),
+        },
+        "mixed_arm_warnings": (
+            [f"检测到 {len(mixed_arm_rows)} 个场次存在混组/分组冲突，请核查分组归属后再做臂间比较。"]
+            if mixed_arm_rows
+            else []
+        ),
+        "mixed_arm_session_count": len(mixed_arm_rows),
         "review_time": {
             "sessions_with_timing": len(timed),
             "total_minutes": round(total_min, 3),
+            "minutes_per_session": round(total_min / len(timed), 3) if timed else None,
+            "minutes_per_athlete": round(total_min / len(timed_athletes), 3) if timed_athletes else None,
             "minutes_per_20_athletes": round(total_min / len(timed_athletes) * 20, 3) if timed_athletes else None,
+            "denominator_sessions": len(timed),
             "denominator_athletes": len(timed_athletes),
+            "by_round": by_round,
         },
         "alerts": {
             "alerted_sessions": len(alerted),
@@ -504,24 +567,31 @@ def _arm_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "unalerted_sessions": len(unalerted),
             "unalerted_reviewed": len(unalerted_reviewed),
             "sessions_with_reference": len(with_ref),
+            "spot_check_conditional_miss_rate": (
+                _rate_with_ci(fn_obs, len(unalerted_reviewed))
+                if missed_status == "spot_check_sample_only"
+                else None
+            ),
         },
-        "correctness_ppv": _rate(tp, tp + fp),
+        "correctness_ppv": _rate_with_ci(tp, tp + fp),
         "judgment_accuracy": {
-            **_rate(tp + sum(1 for r in with_ref if not r["system_alert"] and not r["reference_needs_review"]), len(with_ref)),
+            **_rate_with_ci(tp + sum(1 for r in with_ref if not r["system_alert"] and not r["reference_needs_review"]), len(with_ref)),
             "note": "（真阳性 + 真阴性）/ 有独立参考结论的场次；未复核未报警样本时分母只含报警场次，需结合 missed_status 解读。",
         },
-        "sensitivity": _rate(tp, tp + missed) if missed_status in ("complete", "complete_no_unalerted_sessions") else
-        {"value_pct": None, "numerator": None, "denominator": None, "display": "不可估计（未完整复核未报警样本）"},
+        "sensitivity": _rate_with_ci(tp, tp + missed) if missed_status in ("complete", "complete_no_unalerted_sessions") else
+        {"value_pct": None, "numerator": None, "denominator": None, "ci_95_pct": None,
+         "display": "不可估计（未完整复核未报警样本；部分抽查仅见 spot_check_conditional_miss_rate）"},
         "adoption": {
             "counts": dec,
-            "adoption_rate": _rate(dec["accepted"], dec["actionable"]),
-            "handled_rate": _rate(dec["accepted"] + dec["rejected"] + dec["modified"], dec["actionable"]),
+            "adoption_rate": _rate_with_ci(dec["accepted"], dec["actionable"]),
+            "handled_rate": _rate_with_ci(dec["accepted"] + dec["rejected"] + dec["modified"], dec["actionable"]),
             "note": "采纳率反映教练行为，与系统判断正确率分开统计。",
         },
         "inter_rater": {
             "paired_sessions": len(pairs),
-            "raw_agreement": _rate(sum(1 for a, b in pairs if a == b), len(pairs)),
-            "cohen_kappa": _kappa(pairs),
+            "raw_agreement": _rate_with_ci(sum(1 for a, b in pairs if a == b), len(pairs)),
+            "cohen_kappa": kappa_val,
+            "cohen_kappa_ci_95": kappa_ci,
         },
         "missing": {
             "sessions_missing_timing": len(rows) - len(timed),

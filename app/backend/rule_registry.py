@@ -20,11 +20,35 @@ from copy import deepcopy
 import math
 from typing import Any
 
-RULE_REGISTRY_VERSION = "fp-rules-2026.12.20"
+RULE_REGISTRY_VERSION = "fp-rules-2026.12.21-v08"
 
 VALID_PURPOSES = {"tier_reference", "review_trigger", "safety_hold", "load_adjustment"}
 VALID_SOURCE_CATEGORIES = {"device_definition", "external_sample", "team_target", "project_assumption"}
 VALID_EVIDENCE_STATUS = {"verified_definition", "published_sample_context", "pending_calibration"}
+
+# V08: Explicit 5-layer reference provenance taxonomy distinguishing personal baselines,
+# team percentiles, published adapted norms, coach targets, and demo/illustrative lines.
+VALID_REFERENCE_LAYERS = {
+    "personal_baseline": "个人基线",
+    "team_percentile": "队内分位",
+    "published_adapted_norm": "公开适配常模",
+    "coach_target": "教练目标",
+    "demo_only": "演示/示意",
+}
+
+
+def _infer_reference_layer(raw: dict[str, Any]) -> str:
+    explicit = raw.get("reference_layer")
+    if explicit in VALID_REFERENCE_LAYERS:
+        return str(explicit)
+    if raw.get("purpose") == "load_adjustment" and "personal" in str(raw.get("metric_id", "")):
+        return "personal_baseline"
+    cat = raw.get("source_category")
+    if cat == "external_sample":
+        return "published_adapted_norm"
+    if cat == "team_target":
+        return "coach_target"
+    return "coach_target"
 
 
 def _status_label(source_category: str, evidence_status: str) -> str:
@@ -375,6 +399,28 @@ def _enrich_rule(raw: dict[str, Any]) -> dict[str, Any]:
     item = deepcopy(raw)
     item["version"] = RULE_REGISTRY_VERSION
     item["evidence_status_label"] = _status_label(item["source_category"], item["evidence_status"])
+    ref_layer = _infer_reference_layer(raw)
+    is_calibrated = item["evidence_status"] == "verified_definition"
+    item["reference_layer"] = ref_layer
+    item["reference_layer_label"] = VALID_REFERENCE_LAYERS[ref_layer]
+    item["provenance"] = {
+        "quantitative_source": item["citation_or_locator"],
+        "sample_n": item.get("sample_n"),
+        "age_scope": item.get("age_scope", "未限定特定年龄段（按本队/专项复核）"),
+        "sex_scope": item.get("sex_scope", "男/女分别登记；缺失性别不判档" if any("male" in str(k) for k in item.get("bounds", {})) else "不分性别"),
+        "sport_level": item.get("sport_level", item.get("population", "通用竞技训练")),
+        "protocol": item["protocol"],
+        "device_scope": item.get("device_scope", "双板垂直测力台（跨设备对比需先行一致性验证）"),
+        "estimated_date": item.get("estimated_date", "2026-12-21"),
+        "direction": item["direction"],
+        "version": RULE_REGISTRY_VERSION,
+        "applicable_scope": item.get("applicable_scope", "训练观察与现场复核参考；非医学诊断标准"),
+        "approver": item.get("approver", "pending_team_lead_calibration"),
+        "calibrated": is_calibrated,
+    }
+    # V08: Uncalibrated reference lines MUST NOT unilaterally drive forced load cuts or health labels!
+    item["drives_mandatory_load_change"] = False if not is_calibrated else (item["purpose"] == "safety_hold")
+    item["drives_health_label"] = False
     return item
 
 
@@ -475,6 +521,7 @@ def build_rule_snapshot(*, sex: str | None = None, operating_mode: str = "produc
             "safety_hold": "已配置的高冲击训练保护线（如不对称 >15.0%、30cm落地TTS >1300ms）",
             "load_adjustment": "同协议个人基线纵向波动调整参考",
         },
+        "reference_layers": dict(VALID_REFERENCE_LAYERS),
         "rules": [
             {
                 "metric_id": r["metric_id"],
@@ -486,6 +533,11 @@ def build_rule_snapshot(*, sex: str | None = None, operating_mode: str = "produc
                 "bounds_inclusive": r["bounds_inclusive"],
                 "purpose": r["purpose"],
                 "source_category": r["source_category"],
+                "reference_layer": r["reference_layer"],
+                "reference_layer_label": r["reference_layer_label"],
+                "provenance": r["provenance"],
+                "drives_mandatory_load_change": r["drives_mandatory_load_change"],
+                "drives_health_label": r["drives_health_label"],
                 "evidence_status": r["evidence_status"],
                 "evidence_status_label": r["evidence_status_label"],
             }

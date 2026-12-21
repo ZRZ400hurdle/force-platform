@@ -445,8 +445,36 @@
 .ov-chart .ov-regular { stroke:var(--ov-green); stroke-width:2; fill:none; stroke-dasharray:6 4; }
 .ov-chart .ov-elite { stroke:var(--ov-blue); stroke-width:2; fill:var(--ov-blue); fill-opacity:.035; }
 .ov-chart .ov-compare { stroke:var(--ov-compare); stroke-width:2.2; stroke-dasharray:5 3; fill:var(--ov-compare); fill-opacity:.08; }
+.ov-chart .ov-compare-segment { stroke:var(--ov-compare); stroke-width:2.2; stroke-dasharray:5 3; fill:none; stroke-linecap:round; stroke-linejoin:round; }
 .ov-chart .ov-compare-point { fill:var(--ov-compare); stroke:var(--bg-panel); stroke-width:1.4; }
 .ov-chart .ov-athlete { stroke:var(--ov-red); stroke-width:2.8; fill:var(--ov-red); fill-opacity:.1; }
+.ov-chart .ov-athlete-segment { stroke:var(--ov-red); stroke-width:2.8; fill:none; stroke-linecap:round; stroke-linejoin:round; }
+.ov-grid .ov-spoke-missing { stroke:var(--ink-muted); stroke-dasharray:3 4; opacity:.65; }
+.ov-point-missing { fill:var(--bg-panel); stroke:var(--ink-muted); stroke-width:1.6; stroke-dasharray:2 2; }
+.ov-figure { margin:0; }
+.ov-missing-tags {
+  display:flex; flex-wrap:wrap; align-items:center; gap:5px;
+  padding:6px 15px 4px; font-size:11.5px; color:var(--ink-secondary);
+}
+.ov-missing-label { font-weight:650; color:var(--ink-muted); }
+.ov-missing-chip {
+  display:inline-flex; align-items:center; padding:1px 7px; border-radius:3px;
+  background:var(--bg-subtle); border:1px dashed var(--border-strong); color:var(--ink-secondary);
+  font-size:11px;
+}
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position:absolute !important; clip-path:inset(50%) !important; overflow:hidden !important;
+  width:1px !important; height:1px !important; margin:-1px !important; padding:0 !important;
+  border:0 !important; white-space:nowrap !important;
+}
+.review-chip.is-action-cat { background:var(--teal-soft); border-color:var(--teal-border); color:var(--teal); font-weight:700; }
+.review-causes-split { margin-top:6px; padding-top:5px; border-top:1px dashed var(--border-hairline); display:flex; flex-direction:column; gap:3px; }
+.review-causes-split small { font-size:11.5px; color:var(--ink-secondary); line-height:1.45; }
+.rtp-boundary-note { display:block; margin-top:8px; padding:6px 9px; border-radius:4px; background:var(--amber-soft); color:var(--ink-primary); border:1px solid var(--amber-border); }
+[tabindex="0"]:focus-visible { outline:2px solid var(--cobalt); outline-offset:2px; }
+@media (pointer: coarse) {
+  .coach-filters button, .role-btn, .ov-picker-toggle, .btn { min-block-size:36px; min-inline-size:36px; }
+}
 .ov-axis text { fill:var(--ink-primary); font:650 13.5px "Microsoft YaHei",sans-serif; text-anchor:middle; }
 .ov-axis .ov-reading { fill:var(--ink-secondary); font-size:12.5px; font-family:var(--font-mono); }
 .ov-axis[data-grade="below"] .ov-reading { fill:var(--ov-red); font-weight:700; }

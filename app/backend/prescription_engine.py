@@ -26,7 +26,8 @@ from . import standards
 from .constants import BASELINE_TEMPLATE
 
 PRESCRIPTION_RULE_VERSION = "fp-rx-v2"
-ALLOWED_DECISION_STATUSES = ("pending", "accepted", "rejected")
+ALLOWED_DECISION_STATUSES = ("pending", "accepted", "rejected", "revoked")
+RTP_CLINICAL_BOUNDARY_NOTICE = "复出跟踪仅展示多次实测观测与既定阶段目标；临床复出许可须由负责医疗与教练团队共同决定。"
 
 
 def _scale_weekly_sets(slots, coeff):
@@ -125,6 +126,16 @@ def _resolve_decision(
     raw_status = str(raw.get("status") or "pending").strip().lower()
     if raw_status not in ALLOWED_DECISION_STATUSES:
         raw_status = "pending"
+    if raw_status == "revoked":
+        return {
+            "status": "pending",
+            "revoked": True,
+            "reason": raw.get("reason", ""),
+            "updated_at": raw.get("updated_at"),
+            "actor": raw.get("actor"),
+            "stale": False,
+            "prior_status": "revoked",
+        }
     if not overridable and raw_status == "rejected":
         # Mandatory safety/QC holds cannot be bypassed by a rejection record.
         return {
@@ -236,6 +247,7 @@ def generate_prescription_diff(
             "decision_actor": dec["actor"],
             "stale_prior_decision": dec["stale"],
             "prior_decision_status": dec["prior_status"],
+            "was_revoked": bool(dec.get("revoked")),
         })
         return dec["status"]
 
@@ -846,5 +858,12 @@ def _finalize_prescription(
         "readiness_multipliers": {
             "volume_coeff": gate_b["volume_coeff"],
             "intensity_coeff": gate_b["intensity_coeff"],
+        },
+        "governance": {
+            "named_confirmation_required": True,
+            "revocation_supported": True,
+            "actual_load_tracked_separately": True,
+            "rtp_boundary_notice": RTP_CLINICAL_BOUNDARY_NOTICE,
+            "uncalibrated_threshold_notice": "未校准项目参考线仅作为现场复核与教练确认依据，不替代人工决策或医疗判断。",
         },
     }

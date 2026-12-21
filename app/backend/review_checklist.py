@@ -330,10 +330,38 @@ def build_athlete_review_items(
             if (has_wf and b["waveform_window_ms"])
             else ("已附双板力曲线供回看" if has_wf else "无原始力曲线，仅可核对汇总成绩与试次索引")
         )
+        # V10/V11: Classify each review item into one of the 3 prioritized coach actions
+        # ("确认数据 / 复测试次 / 观察变化") and separate hardware/QC causes from possible training explanations.
+        reason_codes_set = {str(r.get("code") or "") for r in b["reasons"]}
+        has_qc_issue = any(
+            any(tok in c for tok in ("QC", "PRE_DIP", "ZERO", "METHOD", "MASS_DRIFT", "TOUCH", "CALIBER", "WAVEFORM", "MISSING"))
+            for c in reason_codes_set
+        )
+        if any(tok in c for c in reason_codes_set for tok in ("PRE_DIP", "TOUCH", "RETEST", "TTS", "WAVEFORM")):
+            action_cat, action_cat_label = "retest_trial", "复测试次"
+        elif has_qc_issue:
+            action_cat, action_cat_label = "confirm_data", "确认数据"
+        else:
+            action_cat, action_cat_label = "observe_change", "观察变化"
+
+        hw_qc_causes = [r["text"] for r in b["reasons"] if any(tok in str(r.get("code") or "") for tok in ("QC", "PRE_DIP", "METHOD", "MASS", "TOUCH", "MISSING", "WAVEFORM", "CALIBER"))]
+        training_causes = [r["text"] for r in b["reasons"] if r["text"] not in hw_qc_causes]
+        if not hw_qc_causes and b["priority"] in ("high", "medium"):
+            hw_qc_causes = ["请先核对双板归零、站位对称、起跳协议及试次选取一致性"]
+        if not training_causes and b["priority"] in ("high", "medium"):
+            training_causes = ["排除采集/协议问题后，再结合近期负荷、恢复状态与专项动作观察"]
+
         items.append({
             "item_key": ikey,
             "review_priority": b["priority"],
             "review_priority_label": PRIORITY_LABELS[b["priority"]],
+            "action_category": action_cat,
+            "action_category_label": action_cat_label,
+            "review_required_status": "需要复核" if (has_qc_issue or b["priority"] in ("high", "medium")) else "资料观察",
+            "separated_explanations": {
+                "hardware_or_qc": hw_qc_causes,
+                "possible_training": training_causes,
+            },
             "ability_tier": {
                 "regular": reg_tag,
                 "elite": eli_tag,

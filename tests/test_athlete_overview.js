@@ -8,12 +8,15 @@ function row(key, value, limits, unit = "") {
   return {key, value, limits, unit, basis:"实测", source:"队内"};
 }
 
-test("empty readings stay null in data, appear at origin, never become weaknesses", () => {
+test("empty readings stay null in data, render broken-axis markers without zero pull-in, and never become weaknesses", () => {
   const ability = ["imtp","rsi","eur","hip","sj","single","ankle","press"].map(k=>row(k,null,[1,2]));
   const data = model({ability, warning:[]});
   const svg = radar(data.ability,"运动能力");
-  assert.equal((svg.match(/cx="220" cy="176"/g)||[]).length,8);
-  for (const cl of ["regular","elite","athlete"]) assert.ok(svg.includes('class="ov-'+cl+'"'));
+  assert.equal((svg.match(/data-missing-axis="true"/g)||[]).length,8);
+  assert.equal((svg.match(/cx="220" cy="176"/g)||[]).length,0);
+  assert.match(svg, /data-broken-axis="true"/);
+  assert.doesNotMatch(svg, /0 · 未测/);
+  for (const cl of ["regular","elite","athlete"]) assert.ok(svg.includes('class="ov-'+cl));
   assert.doesNotMatch(svg,/undefined|NaN|Infinity|DSI/);
   assert.deepEqual(findings(data.ability,"regular",{}),{good:[],weak:[],neutral:[]});
   assert.ok(ability.every(item=>item.value===null));

@@ -1080,6 +1080,16 @@ def evaluate_tier_benchmarks(d: dict[str, Any], sex: str = "male") -> list[dict[
         if is_estimated_mcp and val is not None:
             label += "（力-速估算）"
 
+        # V08: Explicit reference-layer provenance & limitation labeling on every tier benchmark item.
+        limitation_notes: list[str] = []
+        if missing_sex_block:
+            limitation_notes.append("性别未知：仅保留实测读数，不按男女参考线分档")
+        if is_estimated_mcp:
+            limitation_notes.append("由力-速公式估算：不计入正式分档")
+        if is_unverified_eur:
+            limitation_notes.append("测高方法未注明或波形质控冲突：暂停正式比值判级")
+        ref_layer = "published_adapted_norm" if spec["key"] == "dsi_measured" else "coach_target"
+        ref_layer_label = "公开适配常模" if ref_layer == "published_adapted_norm" else "教练目标（项目参考线，待校准）"
         out.append({
             "key": spec["key"],
             "domain": spec["domain"],
@@ -1102,13 +1112,37 @@ def evaluate_tier_benchmarks(d: dict[str, Any], sex: str = "male") -> list[dict[
             "grade": grade,
             "grade_label": grade_label,
             "source": spec["source"],
+            "reference_layer": ref_layer,
+            "reference_layer_label": ref_layer_label,
+            "calibrated": False,
+            "drives_mandatory_load_change": False,
+            "drives_health_label": False,
+            "limitations": limitation_notes,
         })
     return out
 
 
-def _row(key, name, unit, value, ref, label, source):
-    return dict(key=key, label=name, unit=unit, value=value, reference=ref,
-                result=label if value is not None else "未测", source=source)
+def _row(key, name, unit, value, ref, label, source, *, reference_layer="coach_target"):
+    layer_labels = {
+        "personal_baseline": "个人基线",
+        "team_percentile": "队内分位",
+        "published_adapted_norm": "公开适配常模",
+        "coach_target": "教练目标",
+        "demo_only": "演示/示意",
+    }
+    if "个人" in str(source):
+        reference_layer = "personal_baseline"
+    elif "Sports 2021" in str(source) or "图 3–6" in str(source) or "VALD 官方" in str(source):
+        reference_layer = "published_adapted_norm"
+    elif "图 1" in str(source) or "图 2" in str(source) or "图 6" in str(source):
+        reference_layer = "demo_only"
+    return dict(
+        key=key, label=name, unit=unit, value=value, reference=ref,
+        result=label if value is not None else "未测", source=source,
+        reference_layer=reference_layer,
+        reference_layer_label=layer_labels.get(reference_layer, "教练目标"),
+        drives_mandatory_load_change=False,
+    )
 
 
 def _bounds(x, lo, hi):
