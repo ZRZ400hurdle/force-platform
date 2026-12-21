@@ -180,6 +180,13 @@
               </div>
               <div id="advisor-team"></div>
             </section>
+            <section class="insight-panel" aria-labelledby="review-checklist-heading">
+              <div class="insight-header">
+                <h3 id="review-checklist-heading">现场复核清单</h3>
+                <span class="insight-badge" id="review-checklist-badge">按实测质控与方法汇总</span>
+              </div>
+              <div id="advisor-review-checklist"></div>
+            </section>
             <details class="insight-panel" id="advisor-settings">
               <summary>队内参考线设置</summary>
               <form id="advisor-settings-form">
@@ -560,8 +567,8 @@
                 <span class="panel-subtitle">所有组次、强度、VBT 速度与箱高参数 100% 由确定性状态机生成，零 LLM 编造</span>
               </div>
               <div style="display:flex; gap:8px;">
-                <button type="button" class="btn btn-teal btn-sm" id="btn-accept-all-diff">一键全部采纳</button>
-                <button type="button" class="btn btn-primary btn-sm" id="btn-sync-from-lab">保存本周安排</button>
+                <button type="button" class="btn btn-teal btn-sm" id="btn-accept-all-diff">一键采纳待确认项</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-sync-from-lab">本机保存已确认安排</button>
               </div>
             </div>
             <div class="ratio-compare" id="ratio-compare-grid" style="grid-template-columns:1fr;"></div>
@@ -784,7 +791,7 @@
         </div>
 
           <div class="field"><label>体重（公斤，20–180）</label><input name="bw_kg" type="number" min="20" max="180" step="any" placeholder="79.0" required></div>
-          <div class="field"><label>性别常模</label><select name="sex"><option value="">自动沿用档案（新队员默认男子）</option><option value="male">男子常模</option><option value="female">女子常模</option></select></div>
+          <div class="field"><label>性别常模</label><select name="sex"><option value="">自动沿用档案（新队员暂不设性别）</option><option value="unknown">未注明 / 待补充资料</option><option value="male">男子常模</option><option value="female">女子常模</option></select></div>
         </div>
         <h3>下蹲后起跳（CMJ）</h3>
         <div id="quick-fields" class="form-grid"></div>

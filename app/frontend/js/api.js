@@ -6,10 +6,12 @@ window.WorkbenchAPI = (function () {
 
   async function request(method, path, body = null) {
     const t0 = performance.now();
-    const opts = {
-      method,
-      headers: { "Content-Type": "application/json" },
-    };
+    const headers = { "Content-Type": "application/json" };
+    try {
+      const tok = sessionStorage.getItem("fp_access_token");
+      if (tok) headers["Authorization"] = `Bearer ${tok}`;
+    } catch {}
+    const opts = { method, headers };
     if (body !== null) {
       opts.body = JSON.stringify(body);
     }
@@ -58,6 +60,7 @@ window.WorkbenchAPI = (function () {
     ingestWaveform: (payload) => request("POST", "/api/v1/ingest/waveform", payload),
     deleteSession: (athleteId, sessionId) => request("POST", "/api/v1/sessions/delete", { athlete_id: athleteId, session_id: sessionId }),
     saveDecision: (payload) => request("POST", "/api/v1/prescription/decision", payload),
+    resolveReviewItem: (payload) => request("POST", "/api/v1/review/resolve", payload),
     syncPlan: (payload) => request("POST", "/api/v1/prescription/sync", payload),
     getOverrideAudit: () => request("GET", "/api/v1/audit/overrides"),
     getTelemetry: () => telemetry,

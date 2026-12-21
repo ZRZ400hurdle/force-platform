@@ -264,12 +264,18 @@ class TestLayer2And3BiomechanicsStandardsAndCoach(unittest.TestCase):
     def test_eur_balanced_zscore_a01_guard_and_stale_ratio_clearing(self):
         # Balanced EUR (~1.175) must score higher longitudinal Z than hyper-skewed EUR (1.40, dead-stop deficit)
         hist = [
-            {"eur": 1.14, "cmj_protocol": "akimbo", "cmj_height_method": "unspecified", "test_date": "2026-11-01"},
-            {"eur": 1.18, "cmj_protocol": "akimbo", "cmj_height_method": "unspecified", "test_date": "2026-11-08"},
-            {"eur": 1.23, "cmj_protocol": "akimbo", "cmj_height_method": "unspecified", "test_date": "2026-11-15"},
+            {"eur": 1.14, "cmj_protocol": "akimbo", "cmj_height_method": "impulse", "sj_height_method": "impulse", "test_date": "2026-11-01"},
+            {"eur": 1.18, "cmj_protocol": "akimbo", "cmj_height_method": "impulse", "sj_height_method": "impulse", "test_date": "2026-11-08"},
+            {"eur": 1.23, "cmj_protocol": "akimbo", "cmj_height_method": "impulse", "sj_height_method": "impulse", "test_date": "2026-11-15"},
         ]
-        d_bal_h = run_full_diagnosis({"bw_kg": 78, "cmj_h_cm": 47.0, "sj_h_cm": 40.0}, history_sessions=hist)
-        d_high_h = run_full_diagnosis({"bw_kg": 78, "cmj_h_cm": 56.0, "sj_h_cm": 40.0}, history_sessions=hist)
+        d_bal_h = run_full_diagnosis(
+            {"sex": "male", "bw_kg": 78, "cmj_h_cm": 47.0, "cmj_height_method": "impulse", "sj_h_cm": 40.0, "sj_height_method": "impulse"},
+            history_sessions=hist,
+        )
+        d_high_h = run_full_diagnosis(
+            {"sex": "male", "bw_kg": 78, "cmj_h_cm": 56.0, "cmj_height_method": "impulse", "sj_h_cm": 40.0, "sj_height_method": "impulse"},
+            history_sessions=hist,
+        )
         zb = next(x["z_score"] for x in d_bal_h["z_profile"]["items"] if x["key"] == "eur")
         zh = next(x["z_score"] for x in d_high_h["z_profile"]["items"] if x["key"] == "eur")
         self.assertIsNotNone(zb)
@@ -321,14 +327,22 @@ class TestLayer2And3BiomechanicsStandardsAndCoach(unittest.TestCase):
             "sldj_r_h_cm": 19.5,
             "sldj_r_ct_ms": 230.0,
         })
-        p_accept = generate_prescription_diff(diag_asym)
+        p_pending = generate_prescription_diff(diag_asym)
+        p_accept = generate_prescription_diff(
+            diag_asym,
+            coach_decisions={"P3_ASYM_WARN_COMP": {"status": "accepted"}},
+        )
         p_reject = generate_prescription_diff(
             diag_asym,
             coach_decisions={"P3_ASYM_WARN_COMP": {"status": "rejected"}},
         )
-        self.assertTrue(any(r["rule_id"] == "P3_ASYM_WARN_COMP" for r in p_accept["diff_cards"]))
+        self.assertTrue(any(r["rule_id"] == "P3_ASYM_WARN_COMP" for r in p_pending["diff_cards"]))
+        s2_pend_prop = next(s for s in p_pending["proposed_weekly_plan"] if s["id"] == "S2_UNILAT")
+        s2_pend_conf = next(s for s in p_pending["final_weekly_plan"] if s["id"] == "S2_UNILAT")
         s2_acc = next(s for s in p_accept["final_weekly_plan"] if s["id"] == "S2_UNILAT")
         s2_rej = next(s for s in p_reject["final_weekly_plan"] if s["id"] == "S2_UNILAT")
+        self.assertIn("+1组", s2_pend_prop.get("override_note", ""))
+        self.assertNotIn("+1组", s2_pend_conf.get("override_note", ""))
         self.assertIn("+1组", s2_acc.get("override_note", ""))
         self.assertNotIn("+1组", s2_rej.get("override_note", ""))
 
@@ -338,7 +352,9 @@ class TestLayer2And3BiomechanicsStandardsAndCoach(unittest.TestCase):
             "sex": "male",
             "bw_kg": 76.0,
             "cmj_h_cm": 48.5,
+            "cmj_height_method": "impulse",
             "sj_h_cm": 35.5,  # EUR = 1.37 > 1.30
+            "sj_height_method": "impulse",
         })
         brief = coach_brief(diag_high_eur)
         blob = json.dumps(brief, ensure_ascii=False)

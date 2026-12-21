@@ -102,3 +102,63 @@ class GroupCsvTest(unittest.TestCase):
         self.assertEqual([r["metrics"]["pf_n"] for r in records],[120,150])
         with self.assertRaises(ValueError):
             parse_files(group+[dict(name="copy.csv",text="\n".join(wave))])
+
+    def test_eur_method_combinations_persistence_reopen_and_reports_no_backfill(self):
+        from backend.report_exporter import generate_latex_report, generate_printable_html_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "eur_combo.sqlite"
+            svc = WorkbenchService(db_path)
+
+            # 1) Mixed method: CMJ impulse 45 / SJ flight-time 38 + uniform impulse 47/40
+            mixed_rows = [
+                "CMJ,1,,已采用,冲量法 (cm),45,47,,",
+                "SJ,1,,已采用,腾空法 (cm),38,40,,",
+                "CMJA,1,,已采用,冲量法 (cm),52,52,,",
+                "SJA,1,,已采用,冲量法 (cm),44,44,,",
+                "TTS,1,L,已采用,稳定 (ms),920,,75,",
+                "TTS,2,R,已采用,稳定 (ms),940,,75,",
+            ]
+            parsed_pre = parse_files(files(mixed_rows))["athlete_sessions"][0]
+            self.assertIsNone(parsed_pre["summary"]["eur"]["standard_impulse_eur"])
+            res = svc.ingest_group(files(mixed_rows))
+            self.assertEqual(res["imported"], 1)
+
+            # Reopen database from scratch to confirm zero side-channel backfill on reload
+            svc_reopened = WorkbenchService(db_path)
+            ana = svc_reopened.get_athlete_analysis("P")
+            diag = ana["diagnosis"]
+            ratios = {r["key"]: r["value"] for r in diag["ratios"]}
+            ov_ab = {r["key"]: r for r in diag["overview"]["ability"]}
+            self.assertIsNone(diag["derived"]["eur"])
+            self.assertEqual(diag["derived"]["eur_status"], "HEIGHT_METHOD_MISMATCH")
+            self.assertNotIn("eur", ratios)
+            self.assertAlmostEqual(ratios["uniform_eur"], 47.0 / 40.0, places=6)
+            self.assertIsNone(ov_ab["eur"]["value"])
+            # Coach brief & prescription must NOT backfill arm_eur (52/44) or uniform_eur into formal EUR shortcoming
+            for bundle in ana["coach_brief"]["tiers"].values():
+                el_dim = next(d for d in bundle["dimensions"] if d["key"] == "elasticity")
+                self.assertIsNone(el_dim["visual"]["jump_compare"])
+                self.assertFalse(el_dim["is_shortcoming"])
+            self.assertFalse(any(c["rule_id"] == "P2_MICRO_PARAMS" for c in ana["prescription"]["diff_cards"]))
+            html_doc = generate_printable_html_report(ana["athlete"], diag, ana["prescription"], brief=ana["coach_brief"])
+            tex_doc = generate_latex_report(ana["athlete"], diag, ana["prescription"], brief=ana["coach_brief"])
+            self.assertIn("45.0 cm / 38.0 cm (未测)", html_doc)
+            self.assertNotIn("1.1842", html_doc)
+            self.assertNotIn("1.1842", tex_doc)
+
+            # 2) Both flight-time (45 / 38): standard_impulse_eur is None, flight-time primary EUR = 45/38
+            ft_rows = "\ufeff" + HEADER + "\n" + "\n".join(
+                "P_FT,测试乙,2026-01-02," + r for r in [
+                    "CMJ,1,,已采用,腾空法 (cm),45,,,",
+                    "SJ,1,,已采用,腾空法 (cm),38,,,",
+                    "TTS,1,L,已采用,稳定 (ms),910,,75,",
+                ]
+            )
+            parsed_ft = parse_files([dict(name="04.csv", text=ft_rows)])["athlete_sessions"][0]
+            self.assertIsNone(parsed_ft["summary"]["eur"]["standard_impulse_eur"])
+            svc_reopened.ingest_group([dict(name="04.csv", text=ft_rows)])
+            ana_ft = WorkbenchService(db_path).get_athlete_analysis("P_FT")
+            self.assertAlmostEqual(ana_ft["diagnosis"]["derived"]["eur"], 45.0 / 38.0, places=6)
+            self.assertEqual(ana_ft["diagnosis"]["derived"]["eur_method"], "ft")
+            self.assertIsNone(ana_ft["diagnosis"]["derived"]["standard_impulse_eur"])

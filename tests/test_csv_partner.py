@@ -26,7 +26,7 @@ class PartnerCsvImportTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db_path = Path(self.tmp.name) / "partner_test.db"
-        self.service = WorkbenchService(self.db_path)
+        self.service = WorkbenchService(self.db_path, seed_demo=True)
         self.gateway = Gateway()
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.service, gateway=self.gateway))
         self.addCleanup(self.httpd.server_close)

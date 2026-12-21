@@ -25,7 +25,7 @@
     activeTab: "charts",
     meta: null,
     squad: null,
-    activeAthleteId: "ATH_XIONG",
+    activeAthleteId: "ATH_D",
     activeSessionId: null,
     normOverride: null,
     analysis: null,       // Full response from /api/v1/athletes/<id>/analysis
@@ -187,7 +187,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   // =========================================================================
   async function init() {
     bindEvents();
-    CoachTools?.bind(state, { showToast, loadAthlete, offline: API.offline });
+    CoachTools?.bind(state, { showToast, loadAthlete, refreshSquad, api: API, offline: API.offline });
     if (window.WorkbenchOffline) {
       window.WorkbenchOffline.bind(() => ({
         athlete: state.analysis?.athlete, teamSize: state.squad?.roster.length,
@@ -258,6 +258,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     const request = ++state.loading;
     ++state.simulation;
     clearTimeout(state.sandboxTimer);
+    state.pendingRejectTarget = null;
+    if ($("dlg-reject")?.open) $("dlg-reject").close();
     if (athleteId !== state.activeAthleteId) {
       state.normOverride = null;
       state.activeSessionId = null;
@@ -330,6 +332,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
 
   function triggerSandboxDiagnose() {
     if (!state.analysis) return;
+    state.pendingRejectTarget = null;
+    if ($("dlg-reject")?.open) $("dlg-reject").close();
     const simulation = ++state.simulation;
     clearTimeout(state.sandboxTimer);
     state.sandboxTimer = setTimeout(async () => {
@@ -518,7 +522,9 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       draw("bayesian", gb.rsimod_bayes?.available, Charts.drawBayesianFatigueChart);
       $("cap-bayesian").className = "decision-caption" + (gb.triggered ? " is-alert" : "");
       const rd = diagnosis.readiness;
-      $("cap-bayesian").textContent = `模型参考 P=${gb.posterior_prob_pct}% · 当日容量 ×${rd.volume_coeff.toFixed(2)} · 强度 ×${rd.intensity_coeff.toFixed(2)}。已设置个人基线时，优先使用个人监测规则。`;
+      $("cap-bayesian").textContent = (gb.available && gb.posterior_prob_pct != null)
+        ? `同协议近期波动探索分 ${gb.posterior_prob_pct}%（研究参考，不单独触发自动减量） · 当日容量 ×${rd.volume_coeff.toFixed(2)} · 强度 ×${rd.intensity_coeff.toFixed(2)}。已设个人基线时以实测监测为准。`
+        : `同协议历史不足 3 场，暂不计算近期波动探索分 · 当日容量 ×${rd.volume_coeff.toFixed(2)} · 强度 ×${rd.intensity_coeff.toFixed(2)}。`;
     } else if (state.activeTab === "labpro") {
       const wf = state.activeWf;
       const mf = wf?.multifractal;
@@ -802,7 +808,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     $("safety-lock-metrics").textContent = [
       gateA.complete ? "D² = " + gateA.d_m2 : "",
       ["GOLD", "PURPLE", "WHITE"].includes(diag.standards?.today) ? "CMJ " + diag.standards.today_label : "",
-      gateB.rsimod_bayes?.available ? "模型参考 " + gateB.posterior_prob_pct + "%" : "",
+      (gateB.available && gateB.posterior_prob_pct != null) ? "波动探索分 " + gateB.posterior_prob_pct + "%" : "",
     ].filter(Boolean).join(" | ");
 
     $("diag-arch-code").textContent = arch.code;
@@ -941,8 +947,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       { k: "2. 硬拉 1RM / APR", values: [["1RM", n.dl_1rm, " kg"], ["APR", d.apr]], f: ft.apr || "SQ / DL", warn: d.apr != null && (d.apr > 0.93 || d.apr < 0.74) },
       { k: "3. 悬挂高翻 / BCR", values: [["高翻", n.pc_1rm, " kg"], ["BCR", d.bcr]], f: ft.bcr || "PC / SQ", warn: d.bcr != null && d.bcr < 0.60 },
       { k: "4. IMTP 峰值力", values: [[d.imtp_is_proxy ? "IMTP（L2 回归代理）" : "IMTP", d.imtp_rel, " BW"], ["η250", d.eta_250, "%"]], f: ft.imtp_rel || "PF_IMTP / BW_N" },
-      { k: "5. CMJ / DSI", values: [["跳高", d.cmj_h_cm, " cm"], ["峰值力", d.cmj_pf_bw, " BW"], ["DSI", d.dsi]], f: ft.dsi || "PF_CMJ / PF_IMTP", warn: d.dsi != null && (d.dsi < 0.60 || d.dsi > 0.80) },
-      { k: "6. SJ / 离心利用 EUR", values: [["跳高", d.sj_h_cm, " cm"], ["EUR", d.eur]], f: ft.eur || "H_CMJ / H_SJ", warn: d.eur != null && (d.eur > eurHiL || d.eur < eurLoL) },
+      { k: "5. CMJ / DSI 组成", values: [["CMJ跳高", d.cmj_h_cm, " cm"], ["CMJ峰值力", d.cmj_pf_bw, " BW"], [d.imtp_is_proxy ? "DSI（代理估算）" : "DSI（实测比）", d.dsi]], f: ft.dsi || "PF_CMJ / PF_IMTP（中性画像，需结合绝对表现）", warn: !d.imtp_is_proxy && d.dsi != null && (d.dsi < 0.60 || d.dsi > 0.80) },
+      { k: "6. SJ / EUR 组成", values: [["CMJ", d.cmj_h_cm, " cm"], ["SJ", d.sj_h_cm, " cm"], ["EUR", d.eur]], f: ft.eur || "H_CMJ / H_SJ（中性区间，非越大越好）", warn: d.eur != null && (d.eur > eurHiL || d.eur < eurLoL) },
       { k: "CMJ-RSImod / TTT", values: [["mRSI", d.rsi_mod, " m/s"], ["TTT", d.cmj_ttt_ms, " ms"]], f: ft.rsi_mod || "H_CMJ / TTT", warn: diag.standards?.group === "WHITE" },
       { k: "7. 30cm 跌落跳", values: [["RSI", d.dj30_rsi_ft], ["CT", d.dj30_ct_ms, " ms"]], f: ft.dj30_rsi_ft || "FT / CT", warn: d.dj30_ct_ms != null && d.dj30_ct_ms > djCtRegL },
       { k: "8. 45cm 高箱 DJ / Γ", values: [["RSI", d.dj45_rsi_ft], ["Γ", d.gamma_dj]], f: ft.gamma_dj || "RSI_45 / RSI_30", warn: d.gamma_dj != null && d.gamma_dj < 0.88 },
@@ -1019,10 +1025,44 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
         </div>
       </div>`;
 
+    const sc = p.summary_counts || {};
+    const DECISION_META = {
+      pending: { label: "待确认", chip: "" },
+      accepted: { label: "已采纳", chip: "is-teal" },
+      modified: { label: "修改后采用", chip: "is-cobalt" },
+      rejected: { label: "已驳回", chip: "is-amber" },
+    };
+    const countsBanner = `<div class="decision-caption" style="margin-bottom:8px;">` +
+      `可确认建议 ${sc.actionable_rules ?? 0} 条 · 待确认 ${sc.pending ?? 0} · 已采纳 ${sc.accepted ?? 0} · 已驳回 ${sc.rejected ?? 0} · ` +
+      `已处理率 ${esc(sc.handled_rate_display || "暂无数据")} · 原样采纳率 ${esc(sc.acceptance_rate_display || "暂无数据")} ` +
+      `（下方课表仅写入已采纳项与强制安全保护）</div>`;
+
     // White-Box Attribution Trace Cards
-    $("diff-cards-container").innerHTML = p.diff_cards.map((c) => {
-      const rejected = c.coach_decision === "rejected";
+    $("diff-cards-container").innerHTML = countsBanner + p.diff_cards.map((c) => {
+      const decStatus = c.coach_decision || "pending";
+      const accepted = decStatus === "accepted";
+      const rejected = decStatus === "rejected";
+      const dMeta = DECISION_META[decStatus] || DECISION_META.pending;
       const patchCls = c.severity === "veto" ? "patch-veto" : "patch-add";
+      const kind = c.card_kind || (c.actionable === false ? "informational" : "actionable");
+      let statusChipHtml = "";
+      if (kind === "mandatory_hold") {
+        statusChipHtml = `<span class="code-chip is-crimson">强制保护 · 复测解除后恢复</span>`;
+      } else if (kind === "informational") {
+        statusChipHtml = `<span class="code-chip">状态告知 · 不计入采纳分母</span>`;
+      } else if (c.stale_prior_decision) {
+        statusChipHtml = `<span class="code-chip is-amber">输入已变更 · 旧决定过期需重新确认</span>`;
+      } else if (rejected) {
+        statusChipHtml = `<span class="code-chip is-amber">已驳回：${esc(c.coach_reason || "保留原计划")}</span>`;
+      } else {
+        statusChipHtml = `<span class="code-chip ${dMeta.chip}">${esc(dMeta.label)}</span>`;
+      }
+      const actionBtnsHtml = kind === "actionable"
+        ? `<div style="display:flex;gap:6px;">
+             <button type="button" class="btn btn-sm ${accepted ? "btn-teal" : ""}" data-diff-accept="${esc(c.rule_id)}">${accepted ? "已采纳" : "采纳"}</button>
+             <button type="button" class="btn btn-sm ${rejected ? "btn-danger" : ""}" data-diff-reject="${esc(c.rule_id)}" data-diff-title="${esc(c.title)}">${rejected ? "已驳回" : "驳回"}</button>
+           </div>`
+        : "";
       return `
         <div class="diff-card sev-${esc(c.severity)} ${rejected ? "is-rejected" : ""}">
           <div class="diff-head">
@@ -1030,12 +1070,9 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
               <span class="code-chip ${c.level === "P0" ? "is-crimson" : "is-cobalt"}">${esc(c.level)}</span>
               <strong>${esc(c.title)}</strong>
               <span class="code-chip mono">${esc(c.status_tag)}</span>
-              ${rejected ? `<span class="code-chip is-amber">教练已驳回：${esc(c.coach_reason || "保留原计划")}</span>` : ""}
+              ${statusChipHtml}
             </div>
-            <div style="display:flex;gap:6px;">
-              <button type="button" class="btn btn-sm ${!rejected ? "btn-teal" : ""}" data-diff-accept="${esc(c.rule_id)}">采纳</button>
-              <button type="button" class="btn btn-sm ${rejected ? "btn-danger" : ""}" data-diff-reject="${esc(c.rule_id)}" data-diff-title="${esc(c.title)}">驳回</button>
-            </div>
+            ${actionBtnsHtml}
           </div>
           <div class="diff-chain">
             <div class="chain-cell">
@@ -1050,7 +1087,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
           </div>
           <div class="diff-patch">
             <div class="patch-del">- 原计划：${esc(c.trace.original_action)}</div>
-            <div class="${patchCls}">+ 覆写后：${esc(c.trace.override_action)} 【${esc(c.trace.params_badge)}】</div>
+            <div class="${patchCls}">+ 推荐调整预览：${esc(c.trace.override_action)} 【${esc(c.trace.params_badge)}】</div>
           </div>
         </div>`;
     }).join("");
@@ -1069,12 +1106,14 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
           session_id: targetSid,
           rule_id: btn.dataset.diffAccept,
           status: "accepted",
-          reason: "教练采纳规则引擎建议",
+          reason: "教练确认采纳建议",
         });
         if (res.ok) {
-          showToast("已采纳该条覆写并刷新周课表");
-          await loadAthlete(targetAid, state.activeSessionId);
+          showToast("已确认采纳该条建议并更新已确认课表");
+          await loadAthlete(targetAid, targetSid);
           await refreshOverrideAudit();
+        } else {
+          showToast(res.data?.error || "保存采纳状态失败", true);
         }
       });
     });
@@ -1084,7 +1123,12 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
           showToast("沙盘推演或只读模式下不可修改实测处方，请先还原实测基线数据。", true);
           return;
         }
-        state.pendingRejectRule = btn.dataset.diffReject;
+        state.pendingRejectTarget = {
+          athlete_id: state.analysis.athlete.id,
+          session_id: state.analysis.session_id,
+          rule_id: btn.dataset.diffReject,
+          title: btn.dataset.diffTitle,
+        };
         $("reject-rule-summary").textContent = `规则节点：${btn.dataset.diffReject} · ${btn.dataset.diffTitle}`;
         $("reject-reason-input").value = "";
         $("dlg-reject").showModal();
@@ -1110,16 +1154,26 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     const res = await API.getOverrideAudit();
     if (!res.ok) return;
     const rows = res.data.items || [];
+    const AUDIT_STATUS = {
+      pending: { label: "待确认", cls: "" },
+      accepted: { label: "已采纳", cls: "is-teal" },
+      modified: { label: "修改后采用", cls: "is-cobalt" },
+      rejected: { label: "已驳回", cls: "is-amber" },
+    };
     $("override-audit-tbody").innerHTML = rows.length
-      ? rows.map((r) => `
+      ? rows.map((r) => {
+          const st = AUDIT_STATUS[r.status] || { label: r.status || "未知", cls: "" };
+          const sessTag = r.legacy_null_session ? "（旧无场次记录）" : (r.session_id ? ` #${r.session_id}` : "");
+          return `
           <tr>
-            <td class="mono" style="font-size:11px;">${esc(r.updated_at.replace("T", " "))}</td>
-            <td>${esc(r.athlete_name || r.athlete_id)}</td>
+            <td class="mono" style="font-size:11px;">${esc((r.updated_at || "").replace("T", " "))}</td>
+            <td>${esc(r.athlete_name || r.athlete_id)}${esc(sessTag)}</td>
             <td class="mono">${esc(r.rule_id)}</td>
-            <td><span class="code-chip ${r.status === "rejected" ? "is-amber" : "is-teal"}">${r.status === "rejected" ? "已驳回" : "已采纳"}</span></td>
+            <td><span class="code-chip ${st.cls}">${esc(st.label)}</span></td>
             <td>${esc(r.reason || "-")}</td>
-          </tr>`).join("")
-      : `<tr><td colspan="5" style="text-align:center;color:var(--ink-muted)">暂无教练驳回或手工覆写记录</td></tr>`;
+          </tr>`;
+        }).join("")
+      : `<tr><td colspan="5" style="text-align:center;color:var(--ink-muted)">暂无教练确认或驳回审计记录</td></tr>`;
   }
 
   // =========================================================================
@@ -1180,8 +1234,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
 
     $("cap-mfdxa").className = "decision-caption" + (mf.risk_level === "HIGH" ? " is-alert" : "");
     $("cap-mfdxa").textContent = mf.available
-      ? `高阶数学护城河诊断：${mf.summary}` + (em.cmj_asym_con_pct != null && Math.abs(em.cmj_asym_con_pct) < 5 && mf.risk_level === "HIGH"
-        ? " 【降维打击示例：总推进冲量差 <5% 看似对称，但双腿跨尺度微时序已发生显著神经失步！】" : "")
+      ? `双侧跨尺度时序观察：${mf.summary}` + (!mf.clock_sync_verified
+        ? "（采集时钟同步尚未独立核实，微时差来源待核对，不推断神经肌肉病因。）" : "")
       : "";
   }
 
@@ -1363,41 +1417,37 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       if (url) window.location.href = url;
     });
 
-    // Save a snapshot of a real session. Simulations and norm previews stay local.
+    // Save a local snapshot of confirmed session plan. Simulations and norm previews stay local.
     $("btn-sync-from-lab").addEventListener("click", async () => {
       const analysis = state.analysis;
       if (!analysis || state.sandboxDirty || state.normOverride) {
         showToast("请先还原实测记录，再保存。", true);
         return;
       }
-      const { athlete, session_id, diagnosis, prescription, coach_brief, test_date } = analysis;
+      const { athlete, session_id, prescription, coach_brief, test_date } = analysis;
       $("btn-sync-from-lab").disabled = true;
       try {
         const res = await API.syncPlan({
-          athlete_id: athlete.id, session_id, synced_by: "专业分析",
+          athlete_id: athlete.id, session_id, synced_by: "本机教练操作",
           summary: {
             test_date,
             coach_tier: state.coachTier,
             selected_focus: activeCoachBundle()?.choices[0]?.choice_id || coach_brief?.status,
             selected_plan: activeCoachBundle()?.choices[0]?.plan || null,
-            coach_brief,
-            final_weekly_plan: prescription.final_weekly_plan,
-            archetype: diagnosis.archetype.code,
-            redlines: diagnosis.readiness.coach_redlines,
-            ratios: prescription.adjusted_ratios,
+            confirmed_weekly_plan: prescription.confirmed_weekly_plan || prescription.final_weekly_plan,
           },
         });
-        if (!res.ok) throw new Error("save");
-        const msg = `${athlete.name} 的安排已保存在本机 · 记录 #${res.data.sync_id}`;
+        if (!res.ok) throw new Error(res.data?.error || "save");
+        const msg = `${athlete.name} 的已确认安排已写入本机记录 #${res.data.sync_id}（未下发外部训练平台）`;
         showToast(msg);
-      } catch {
-        showToast("未能保存，请检查本地服务后重试。", true);
+      } catch (err) {
+        showToast(err?.message || "未能保存本机记录，请检查本地服务后重试。", true);
       } finally {
         $("btn-sync-from-lab").disabled = false;
       }
     });
 
-    // Accept All Diffs
+    // Accept All Pending Actionable Diffs (never overwrites rejected / modified / non-actionable items)
     $("btn-accept-all-diff").addEventListener("click", async () => {
       if (API.offline || state.sandboxDirty || !state.analysis || !state.livePresc) {
         showToast("沙盘推演或只读模式下不可修改实测处方，请先还原实测基线数据。", true);
@@ -1405,42 +1455,68 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       }
       const targetAid = state.analysis.athlete.id;
       const targetSid = state.analysis.session_id;
-      const ruleIds = state.livePresc.diff_cards.map(c => c.rule_id);
-      for (const ruleId of ruleIds) {
-        await API.saveDecision({
+      const pendingCards = state.livePresc.diff_cards.filter(
+        (c) => c.actionable !== false && c.card_kind === "actionable" && (c.coach_decision || "pending") === "pending"
+      );
+      if (!pendingCards.length) {
+        showToast("当前没有待确认的建议项（已驳回或已采纳项不会被覆盖）");
+        return;
+      }
+      const failedRules = [];
+      let savedCount = 0;
+      for (const card of pendingCards) {
+        const res = await API.saveDecision({
           athlete_id: targetAid,
           session_id: targetSid,
-          rule_id: ruleId,
+          rule_id: card.rule_id,
           status: "accepted",
-          reason: "一键全部采纳",
+          reason: "一键采纳待确认项",
         });
+        if (res.ok) savedCount += 1;
+        else failedRules.push(card.rule_id);
       }
-      await loadAthlete(targetAid, state.activeSessionId);
+      await loadAthlete(targetAid, targetSid);
       await refreshOverrideAudit();
-      showToast("已一键采纳当前球员全部确定性课表覆写");
+      if (failedRules.length) {
+        showToast(`已采纳 ${savedCount} 项，以下规则未保存成功：${failedRules.join("、")}`, true);
+      } else {
+        showToast(`已采纳 ${savedCount} 项待确认建议（未覆盖已驳回项）`);
+      }
     });
 
-    // Reject Dialog
-    const closeReject = () => $("dlg-reject").close();
+    // Reject Dialog (locked to exact {athlete_id, session_id} captured when dialog opened)
+    const closeReject = () => {
+      state.pendingRejectTarget = null;
+      $("dlg-reject").close();
+    };
     $("btn-close-reject").addEventListener("click", closeReject);
     $("btn-cancel-reject").addEventListener("click", closeReject);
     $("btn-confirm-reject").addEventListener("click", async () => {
-      if (!state.pendingRejectRule || API.offline || state.sandboxDirty || !state.analysis) return;
-      const targetAid = state.analysis.athlete.id;
-      const targetSid = state.analysis.session_id;
+      const target = state.pendingRejectTarget;
+      if (!target || API.offline || state.sandboxDirty || !state.analysis) {
+        closeReject();
+        return;
+      }
+      if (state.analysis.athlete.id !== target.athlete_id || state.analysis.session_id !== target.session_id) {
+        closeReject();
+        showToast("当前查看的运动员或场次已切换，旧对话框决定未保存，请在目标场次重新操作。", true);
+        return;
+      }
       const reason = $("reject-reason-input").value.trim() || "教练临场判断保留原计划";
       const res = await API.saveDecision({
-        athlete_id: targetAid,
-        session_id: targetSid,
-        rule_id: state.pendingRejectRule,
+        athlete_id: target.athlete_id,
+        session_id: target.session_id,
+        rule_id: target.rule_id,
         status: "rejected",
         reason,
       });
       closeReject();
       if (res.ok) {
-        showToast("已驳回该覆写并记录偏好至规则校准库");
-        await loadAthlete(targetAid, state.activeSessionId);
+        showToast("已驳回该建议并记录至本机审计日志");
+        await loadAthlete(target.athlete_id, target.session_id);
         await refreshOverrideAudit();
+      } else {
+        showToast(res.data?.error || "保存驳回状态失败", true);
       }
     });
 
@@ -1469,7 +1545,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       form.athlete_id.value = a.id;
       form.athlete_name.value = a.name;
       form.sport_position.value = state.analysis.diagnosis.norm_library.key;
-      if (form.sex) form.sex.value = state.analysis.diagnosis.normalized_input.sex || "male";
+      if (form.sex) form.sex.value = state.analysis.diagnosis.normalized_input.sex || "unknown";
       form.cmj_protocol.value = state.analysis.diagnosis.normalized_input.cmj_protocol;
       form.cmj_height_method.value = state.analysis.diagnosis.normalized_input.cmj_height_method;
       form.bw_kg.focus();

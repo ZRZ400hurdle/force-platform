@@ -1,6 +1,6 @@
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
-const {model, radar, valid, findings, selectAxes, proportionalRadius} = require("../app/frontend/js/athlete-overview.js");
+const {render, model, radar, valid, findings, selectAxes, proportionalRadius} = require("../app/frontend/js/athlete-overview.js");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -155,4 +155,62 @@ test("coach-customizable 3-gon..N-gon selection preserves proportional scale, DS
   assert.equal((svgTri.match(/class="ov-axis"/g) || []).length, 3);
   assert.equal((svgTri.match(/class="ov-compare-point"/g) || []).length, 3);
   assert.doesNotMatch(svgTri, /undefined|NaN|Infinity/);
+});
+
+test("sex-missing ungraded athlete renders full overview DOM without TypeError or false grading", () => {
+  const pane = { innerHTML: "", textContent: "" };
+  global.document = { getElementById: id => (id === "view-overview" ? pane : null) };
+  global.window = { WorkbenchAPI: { offline: false } };
+  try {
+    const unknownOverview = {
+      sex: "unknown",
+      ability: [
+        row("imtp", 3.9, null, "BW"),
+        row("rsi", null, null, "m/s"),
+        row("eur", 1.15, [[1.08, 1.30], [1.12, 1.25]]),
+        row("hip", null, null, "×SW"),
+        row("sj", 36.0, null, "cm"),
+        row("single", 48.0, [47, 53], "%"),
+        row("ankle", null, null, "BW"),
+        row("press", null, null, "N"),
+      ],
+      extra_ability: [row("cmj", 41.0, null, "cm")],
+      warning: [
+        row("tts", 1020, [1150, 880], "ms"),
+        row("pull", null, [91, 94], "%"),
+        row("push", null, [91, 94], "%"),
+        row("height", null, [91, 94], "%"),
+      ],
+      extra_warning: [],
+    };
+    const state = {
+      coachTier: "regular",
+      squad: { roster: [] },
+      analysis: {
+        athlete: { id: "ATH_PART", name: "模拟缺项队员" },
+        session_id: 99,
+        sessions_list: [{ id: 99, test_date: "2026-12-16", tier: "L2" }],
+        risk_radar: {},
+        diagnosis: {
+          overview: unknownOverview,
+          normalized_input: { cmj_protocol: "akimbo" },
+          derived: {},
+          standards: {
+            tier_benchmarks: [
+              { key: "cmj_h_cm", value: 41.0, unit: "cm", grade: "ungraded", meets_regular: false, meets_elite: false },
+              { key: "sq_rel", value: 1.75, unit: "BW", grade: "ungraded", meets_regular: false, meets_elite: false },
+            ],
+          },
+        },
+      },
+    };
+    render(state);
+    assert.match(pane.innerHTML, /待补性别资料/);
+    assert.doesNotMatch(pane.innerHTML, /双脚下蹲跳高.*未达普通线/);
+    assert.doesNotMatch(pane.innerHTML, /深蹲相对力量.*未达普通线/);
+    assert.doesNotMatch(pane.innerHTML, /undefined|NaN|null/);
+  } finally {
+    delete global.document;
+    delete global.window;
+  }
 });

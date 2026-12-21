@@ -13,7 +13,7 @@ import math
 import re
 from typing import Any
 from datetime import date
-from . import athlete_overview, measurement_ratios, standards
+from . import athlete_overview, history_filter, measurement_ratios, rule_registry, standards
 
 _FLEX_DATE_RE = re.compile(
     r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$"
@@ -377,7 +377,8 @@ def normalize_vendor_payload(raw: dict[str, Any]) -> tuple[dict[str, Any], list[
     )
     if not isinstance(raw_pos or "general", str):
         raise ValueError("专项位置应为文本。")
-    sex = standards.normalize_sex(raw.get("sex") or raw.get("gender"))
+    raw_sex_in = raw.get("sex") if raw.get("sex") not in (None, "") else raw.get("gender")
+    sex = standards.normalize_sex(raw_sex_in)
     normalized = {
         "vendor": vendor,
         "sex": sex,
@@ -586,6 +587,10 @@ def validate_dirty_data(norm: dict[str, Any]) -> dict[str, Any]:
             "message": f"CMJ 起跳总耗时 {norm['cmj_ttt_s']*1000:.0f}ms 显著偏长，请确认静立起始检测未被提前触发。",
         })
 
+    eur_pair_check = measurement_ratios.evaluate_eur_pair(norm)
+    if eur_pair_check["warning"] is not None:
+        warnings.append(eur_pair_check["warning"])
+
     return {
         "passed": len(errors) == 0,
         "errors": errors,
@@ -710,11 +715,11 @@ def derive_metrics(norm, tier_info, alignment_log):
     cmj_h_cm = (norm["cmj_h_m"] * 100.0) if norm["cmj_h_m"] is not None else None
     ssi = (sj_h_cm / (sq_rel * 20.0)) if (sj_h_cm is not None and sq_rel and sq_rel > 0) else None
 
-    # --- Derived Group 4: Slow SSC (EUR, RSI_mod) ---
-    sj_valid = norm.get("sj_qc_status") in (None, "", "valid") and (norm.get("sj_pre_dip_pct") or 0) <= 5
-    eur = (norm["cmj_h_m"] / norm["sj_h_m"]) if (
-        norm["cmj_protocol"] == "akimbo" and sj_valid and norm["cmj_h_m"] and norm["sj_h_m"] and norm["sj_h_m"] > 0
-    ) else None
+    # --- Derived Group 4: Slow SSC (EUR, RSI_mod) via shared single-source EUR validator ---
+    eur_eval = measurement_ratios.evaluate_eur_pair(norm)
+    eur = eur_eval["eur"]
+    eur_legacy_ref = eur_eval["eur_legacy_ref"]
+    eur_device_raw_ref = eur_eval["eur_device_raw_ref"]
     cmj_ttt_s = norm["cmj_ttt_s"]
     rsi_mod = standards.mrsi(norm)
 
@@ -825,6 +830,11 @@ def derive_metrics(norm, tier_info, alignment_log):
         "cmj_asym_ecc": _r(cmj_asym_ecc, 10),
         "sj_h_cm": _r(sj_h_cm, 1),
         "eur": _r(eur, 10),
+        "standard_impulse_eur": _r(eur_eval["standard_impulse_eur"], 10),
+        "eur_method": eur_eval["meta"].get("method"),
+        "eur_status": eur_eval["meta"].get("reason") or eur_eval["meta"].get("status"),
+        "eur_legacy_ref": _r(eur_legacy_ref, 10),
+        "eur_device_raw_ref": _r(eur_device_raw_ref, 10),
         "rsi_mod": _r(rsi_mod, 10),
         "dj30_h_cm": _r(dj30_h_m * 100.0 if dj30_h_m else None, 1),
         "dj30_ct_ms": _r(dj30_ct_s * 1000.0 if dj30_ct_s else None, 1),
@@ -879,32 +889,40 @@ def run_full_diagnosis(
     team_healthy_matrix: list[list[float]] | None = None,
     last_macro_archetype: dict[str, Any] | None = None,
     waveform_data: dict[str, Any] | None = None,
+    *,
+    operating_mode: str | None = None,
 ) -> dict[str, Any]:
     """
-    Executes the entire deterministic biomechanics analysis pipeline:
-    1. Schema normalization & Dirty Data Gate
-    2. L1/L2/L3 fallback detection
-    3. 12+ derived biomechanical metrics with explicit calculation traces
-    4. 4-axis Modified Z-Scores against sport/position norm library
-    5. Top-level Dual Gates: Mahalanobis Compensation Gate + Bayesian True-Fatigue Gate
-    6. 14-subtype Boolean truth table + 12-archetype coupled profile (+ L2 5D-24 code)
-    7. Mass-Strength Exchange Rate (±2kg) & Top-3 ROI sensitivity ranking
-    8. Multi-box DJ optimal height curve + 10-hop spring-mass phase drift + ODE tapering curve
+    Executes the deterministic biomechanics analysis pipeline.
+    `operating_mode`:
+      - "production" (default): separates configured protection rules from uncalibrated
+        exploratory statistical scores (Mahalanobis, Bayesian drop score, preset-load ODE).
+      - "research_legacy": reproduces legacy mathematical outputs and action triggers for
+        controlled experimental comparison.
     """
+    op_raw = str(operating_mode or (raw_input or {}).get("_operating_mode") or "production").strip().lower()
+    op_mode = "research_legacy" if op_raw == "research_legacy" else "production"
+
     norm, alignment_log = normalize_vendor_payload(raw_input)
     gate_dirty = validate_dirty_data(norm)
     tier_info = determine_fallback_tier(norm)
     derived, hop10_metrics = derive_metrics(norm, tier_info, alignment_log)
-    derived.update({k:n for k,n in norm.items() if k in measurement_ratios.EXTRA_FIELDS and n is not None})
+    derived.update({k: n for k, n in norm.items() if k in measurement_ratios.EXTRA_FIELDS and n is not None})
     measured_ratios = measurement_ratios.calculate(norm, derived, raw_input)
     history = history_sessions or []
     framework = standards.evaluate(derived, norm, history)
     norm_key = norm["sport_position"] if norm["sport_position"] in NORM_LIBRARIES else "general"
-    matched = [s for s in history if s.get("cmj_protocol", "akimbo") == norm["cmj_protocol"]
-               and s.get("cmj_height_method", "unspecified") == norm["cmj_height_method"]]
-    z_profile = _compute_modified_z_scores(derived, matched)
-    gate_a = _compute_mahalanobis_and_safety_gate(derived, team_healthy_matrix)
-    gate_b = _compute_bayesian_fatigue_gate(derived, matched)
+    target_hist_ctx = {
+        "cmj_protocol": norm["cmj_protocol"],
+        "cmj_height_method": norm["cmj_height_method"],
+        "sj_height_method": norm.get("sj_height_method", "unspecified"),
+        "sj_qc_status": norm.get("sj_qc_status", "valid"),
+        "cmj_asym_caliber": norm.get("cmj_asym_caliber", "gross_impulse"),
+        "imtp_is_proxy": derived["imtp_is_proxy"],
+    }
+    z_profile = _compute_modified_z_scores(derived, history, target_hist_ctx)
+    gate_a = _compute_mahalanobis_and_safety_gate(derived, team_healthy_matrix, operating_mode=op_mode)
+    gate_b = _compute_bayesian_fatigue_gate(derived, history, target_hist_ctx, operating_mode=op_mode)
 
     # --- 14-Subtype Parallel Boolean Scan ---
     measured = derived if not derived["imtp_is_proxy"] else dict(derived, dsi=None, imtp_rel=None)
@@ -920,7 +938,14 @@ def run_full_diagnosis(
     sensitivity = _compute_mass_exchange_and_roi(derived, norm)
 
     # --- Lab Pro: Force Plate × VBT ODE Fatigue-Recovery Tapering Dynamics ---
-    ode_model = _fit_banister_ode_tapering(derived, matched, cur_date=norm.get("test_date"))
+    cmj_matched_hist = history_filter.filter_metric_history("rsi_mod", history, target_hist_ctx)["comparable"]
+    ode_model = _fit_banister_ode_tapering(
+        derived,
+        cmj_matched_hist,
+        cur_date=norm.get("test_date"),
+        raw_input=raw_input,
+        operating_mode=op_mode,
+    )
 
     # --- Readiness Traffic Light & Head Coach 3 Crisp Redlines (<=20 chars each) ---
     readiness = _compute_readiness_summary(derived, gate_a, gate_b, subtype_scan, archetype, tier_info)
@@ -934,6 +959,75 @@ def run_full_diagnosis(
         framework["actions"] = ["未通过输入校验，当前分组无效。核对单位和动作后重测。"]
         framework.update(group="PENDING", today="PENDING", label="待复核", today_label="待复核")
     standards.apply_readiness(framework, readiness, gate_a, gate_b, gate_dirty)
+    eur_meta = measurement_ratios.evaluate_eur_pair(norm, raw_input)["meta"]
+    wf_em = (waveform_data or {}).get("extracted_metrics") or {}
+    src_tag = str(norm.get("score_origin") or ("waveform" if waveform_data else norm.get("vendor") or "summary"))
+    metric_meta = {
+        "cmj_h_cm": {
+            "unit": "cm",
+            "method": norm["cmj_height_method"],
+            "protocol": norm["cmj_protocol"],
+            "trial_index": norm.get("cmj_trial_index"),
+            "source": src_tag,
+            "status": "valid" if derived.get("cmj_h_cm") is not None else "unmeasured",
+            "algorithm_version": "fp-signal-v2",
+        },
+        "sj_h_cm": {
+            "unit": "cm",
+            "method": norm.get("sj_height_method", "unspecified"),
+            "protocol": "akimbo",
+            "trial_index": norm.get("sj_trial_index"),
+            "source": src_tag,
+            "status": (
+                "qc_conflict_pending_review"
+                if norm.get("sj_qc_status") in ("device_adopted_local_predip_conflict", "device_adopted_local_qc_conflict")
+                else ("valid" if derived.get("sj_h_cm") is not None else "unmeasured")
+            ),
+            "algorithm_version": "fp-signal-v2",
+        },
+        "cmj_asym_ecc": {
+            "unit": "%",
+            "method": "gross_impulse",
+            "baseline_mode": "zero",
+            "protocol": norm["cmj_protocol"],
+            "phase": "braking",
+            "source": src_tag,
+            "status": "valid" if derived.get("cmj_asym_ecc") is not None else "unmeasured",
+            "algorithm_version": "fp-signal-v2",
+        },
+        "eur": eur_meta,
+        "cmj_ecc_rfd_100_kg": {
+            "unit": "N/s/kg",
+            "method": "fixed_window_0_100ms",
+            "phase": "braking",
+            "protocol": norm["cmj_protocol"],
+            "source": "cmj_ecc_rfd_100_n_s" if derived.get("cmj_ecc_rfd_100_kg") is not None else None,
+            "status": "valid" if derived.get("cmj_ecc_rfd_100_kg") is not None else "unavailable",
+            "reason": (
+                None
+                if derived.get("cmj_ecc_rfd_100_kg") is not None
+                else (
+                    wf_em.get("cmj_ecc_rfd_100_reason")
+                    or ("ONLY_FULL_PHASE_EDRFD_PRESENT" if derived.get("cmj_edrfd_n_s_kg") is not None else "UNMEASURED")
+                )
+            ),
+            "algorithm_version": "fp-signal-v2",
+        },
+        "cmj_edrfd_n_s_kg": {
+            "unit": "N/s/kg",
+            "method": "full_braking_phase_slope",
+            "phase": "braking",
+            "protocol": norm["cmj_protocol"],
+            "source": "cmj_edrfd_n_s_kg" if derived.get("cmj_edrfd_n_s_kg") is not None else None,
+            "status": "valid" if derived.get("cmj_edrfd_n_s_kg") is not None else "unmeasured",
+            "algorithm_version": "fp-signal-v2",
+        },
+        "sex_grading": {
+            "sex": norm["sex"],
+            "status": "eligible" if norm["sex"] in ("male", "female") else "ungraded_missing_sex",
+            "reason": None if norm["sex"] in ("male", "female") else "MISSING_SEX",
+        },
+    }
     return {
         "tier": tier_info,
         "standards": framework,
@@ -943,6 +1037,7 @@ def run_full_diagnosis(
         "dirty_data_gate": gate_dirty,
         "normalized_input": norm,
         "derived": derived,
+        "metric_meta": metric_meta,
         "formula_traces": formula_traces,
         "norm_library": {
             "key": norm_key,
@@ -964,6 +1059,8 @@ def run_full_diagnosis(
         "sensitivity": sensitivity,
         "ode_tapering": ode_model,
         "readiness": readiness,
+        "operating_mode": op_mode,
+        "rule_snapshot": rule_registry.build_rule_snapshot(sex=norm["sex"], operating_mode=op_mode),
         "waveform_attached": waveform_data is not None,
     }
 
@@ -1081,9 +1178,14 @@ def _compute_hop10_metrics(
     }
 
 
-def _compute_modified_z_scores(derived: dict[str, Any], history: list[dict]) -> dict[str, Any]:
-    """Personal robust scores only. Published quartiles do not identify MAD."""
+def _compute_modified_z_scores(
+    derived: dict[str, Any],
+    history: list[dict],
+    target_ctx: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Personal robust scores only, filtered per metric for protocol comparability."""
     items = []
+    ctx = target_ctx or {}
 
     specs = [
         ("imtp_rel", "IMTP 相对峰值力", "BW", "axis_force"),
@@ -1111,7 +1213,8 @@ def _compute_modified_z_scores(derived: dict[str, Any], history: list[dict]) -> 
 
     for d_key, label, unit, axis_id in specs:
         val = derived.get(d_key)
-        xs = [s[d_key] for s in history if s.get(d_key) is not None
+        comp_rows = history_filter.filter_metric_history(d_key, history, ctx)["comparable"] if ctx else history
+        xs = [s[d_key] for s in comp_rows if s.get(d_key) is not None
               and not (d_key == "imtp_rel" and s.get("imtp_is_proxy"))]
         q1, med, q3 = np.percentile(xs, [25, 50, 75]).tolist() if len(xs) >= 3 else (None, None, None)
         mad = float(np.median(np.abs(np.array(xs) - med))) if med is not None else None
@@ -1155,13 +1258,19 @@ def _compute_modified_z_scores(derived: dict[str, Any], history: list[dict]) -> 
 def _compute_mahalanobis_and_safety_gate(
     derived: dict[str, Any],
     team_healthy_matrix: list[list[float]] | None,
+    *,
+    operating_mode: str = "production",
 ) -> dict[str, Any]:
     """
     Top-Level Safety Gate A:
-    Hard redlines + 4D Mahalanobis Distance D_M^2 over:
+    Separates configured single-metric protection rules from exploratory 4D joint deviation over:
       x = [|CMJ_ASYM_ECC|, ILA_RSI, SL_CT_DIFF_ms, TTS_30_ms]
-    Uses Ledoit-Wolf shrinkage covariance blending normative healthy baseline with team cohort.
+    Uses a preset sample-size-weighted blend between project reference covariance and
+    eligible same-team production cohort (minimum n >= 5), plus fixed diagonal ridge.
+    Note: Because positive truncation `max(0, x - mu)` alters the reference distribution,
+    4-df chi-square p-values are suppressed in production mode until empirically calibrated.
     """
+    is_legacy = operating_mode == "research_legacy"
     x_vec = np.array(
         [
             abs(derived["cmj_asym_ecc"]) if derived["cmj_asym_ecc"] is not None else MAHALANOBIS_HEALTHY_MU[0],
@@ -1174,80 +1283,111 @@ def _compute_mahalanobis_and_safety_gate(
 
     mu0 = np.array(MAHALANOBIS_HEALTHY_MU, dtype=np.float64)
     cov0 = np.array(MAHALANOBIS_HEALTHY_COV, dtype=np.float64)
+    n_team = len(team_healthy_matrix) if team_healthy_matrix else 0
 
-    if team_healthy_matrix and len(team_healthy_matrix) >= 5:
+    if team_healthy_matrix and n_team >= 5:
         mat = np.asarray(team_healthy_matrix, dtype=np.float64)
         mu_emp = np.mean(mat, axis=0)
         cov_emp = np.cov(mat, rowvar=False)
-        # Shrinkage weight based on cohort size
-        w = min(0.55, len(team_healthy_matrix) / (len(team_healthy_matrix) + 12.0))
-        mu = (1.0 - w) * mu0 + w * mu_emp
-        cov = (1.0 - w) * cov0 + w * cov_emp + np.diag([0.5, 0.5, 4.0, 200.0])
+        blend_w = min(0.55, n_team / (n_team + 12.0))
+        mu = (1.0 - blend_w) * mu0 + blend_w * mu_emp
+        cov = (1.0 - blend_w) * cov0 + blend_w * cov_emp + np.diag([0.5, 0.5, 4.0, 200.0])
     else:
+        blend_w = 0.0
         mu = mu0
         cov = cov0
 
-    # One-sided risk deviation: only penalize values WORSE (higher) than healthy mean!
-    # (Better-than-mean TTS or lower asymmetry should never trigger a risk alarm.)
-    diff = np.maximum(0.0, x_vec - mu)
     inv_cov = np.linalg.inv(cov)
-    d_m2 = float(diff.T @ inv_cov @ diff)
+    diff_one_sided = np.maximum(0.0, x_vec - mu)
+    diff_two_sided = x_vec - mu
+    d_m2 = float(diff_one_sided.T @ inv_cov @ diff_one_sided)
     d_m = math.sqrt(max(0.0, d_m2))
-    p_value = float(stats.chi2.sf(d_m2, df=4))
+    d_m2_two_sided = float(diff_two_sided.T @ inv_cov @ diff_two_sided)
+    legacy_chi2_tail = float(stats.chi2.sf(d_m2, df=4))
 
     tts_ms_exact = (derived["tts_30_s"] * 1000.0) if derived.get("tts_30_s") is not None else derived.get("tts_30_ms")
-    reasons: list[str] = []
+    configured_reasons: list[str] = []
     if tts_ms_exact is not None and tts_ms_exact > 1300.0:
-        reasons.append(f"30cm 落地稳定时间 {tts_ms_exact:.0f}ms > 1300ms 红线")
+        configured_reasons.append(f"30cm 落地稳定时间 {tts_ms_exact:.0f}ms > 1300ms 红线")
     elif (
         tts_ms_exact is not None
         and derived["land_pf_bw"] is not None
         and tts_ms_exact > 1150.0
         and derived["land_pf_bw"] > 4.50
     ):
-        reasons.append(f"TTS {tts_ms_exact:.0f}ms (>1150ms) 且落地冲击 {derived['land_pf_bw']:.2f}BW (>4.5BW)")
+        configured_reasons.append(f"TTS {tts_ms_exact:.0f}ms (>1150ms) 且落地冲击 {derived['land_pf_bw']:.2f}BW (>4.5BW)")
     if derived["tts_asym"] is not None and abs(derived["tts_asym"]) > 20.0:
-        reasons.append(f"落地冲击不对称 {abs(derived['tts_asym']):.1f}% > 20% 红线")
+        configured_reasons.append(f"落地冲击不对称 {abs(derived['tts_asym']):.1f}% > 20% 红线")
     if derived["ila_rsi_pct"] is not None and derived["ila_rsi_pct"] > 15.0:
-        reasons.append(f"单腿叉腰跌落跳 RSI 失衡 {derived['ila_rsi_pct']:.1f}% > 15% 红线")
+        configured_reasons.append(f"单腿叉腰跌落跳 RSI 失衡 {derived['ila_rsi_pct']:.1f}% > 15% 红线")
     if derived["ila_h_pct"] is not None and derived["ila_h_pct"] > 15.0:
-        reasons.append(f"单腿叉腰跌落跳高度失衡 {derived['ila_h_pct']:.1f}% > 15% 红线")
+        configured_reasons.append(f"单腿叉腰跌落跳高度失衡 {derived['ila_h_pct']:.1f}% > 15% 红线")
     if derived["cmj_asym_ecc"] is not None and abs(derived["cmj_asym_ecc"]) > 15.0:
-        reasons.append(f"CMJ 离心制动期双侧不对称 {abs(derived['cmj_asym_ecc']):.1f}% > 15% 红线")
+        configured_reasons.append(f"CMJ 离心制动期双侧不对称 {abs(derived['cmj_asym_ecc']):.1f}% > 15% 红线")
     usr_danger = float(standards.get_tier_spec("usr")["danger"])
     if derived["usr"] is not None and derived["usr"] < usr_danger:
-        reasons.append(f"单腿反应保有率 USR={derived['usr']:.2f} < {usr_danger:g} 塌陷红线")
+        configured_reasons.append(f"单腿反应保有率 USR={derived['usr']:.2f} < {usr_danger:g} 塌陷红线")
 
     complete = all(derived[k] is not None for k in ("cmj_asym_ecc", "ila_rsi_pct", "sl_ct_diff_ms", "tts_30_ms"))
     mahalanobis_triggered = complete and d_m2 > MAHALANOBIS_CHI2_CRITICAL_99
+    exploratory_reasons: list[str] = []
     if mahalanobis_triggered:
-        reasons.append(
-            f"马氏距离隐性代偿预警 D_M²={d_m2:.2f} > χ²(4,0.99)=13.28 (p={p_value:.4f})，多指标联合偏离健康椭球"
-        )
+        if is_legacy:
+            exploratory_reasons.append(
+                f"马氏距离隐性代偿预警 D_M²={d_m2:.2f} > χ²(4,0.99)=13.28 (p={legacy_chi2_tail:.4f})，多指标联合偏离健康椭球"
+            )
+        else:
+            exploratory_reasons.append(
+                f"多指标联合偏离参考范围（单侧探索分 D²={d_m2:.2f} > 参考阈值 13.28），建议现场复核动作与双侧控制"
+            )
+
+    reasons = configured_reasons + exploratory_reasons
+    mahalanobis_only_hidden = mahalanobis_triggered and len(configured_reasons) == 0
 
     tts_reg, _ = standards.get_tier_pair("tts_30_ms")
     asym_reg, _ = standards.get_tier_pair("cmj_asym_ecc_abs")
-    veto = len(reasons) > 0
+    if is_legacy:
+        veto = len(reasons) > 0
+    else:
+        # In production mode, only configured protection rules trigger hard training holds;
+        # uncalibrated joint scores prompt on-site review (WARN) without forcing stop-training.
+        veto = len(configured_reasons) > 0
+
     warn = (not veto) and (
-        (complete and d_m2 > MAHALANOBIS_CHI2_CRITICAL_95)
+        mahalanobis_triggered
+        or (complete and d_m2 > MAHALANOBIS_CHI2_CRITICAL_95)
         or (derived["ila_rsi_pct"] or 0.0) > asym_reg
         or (abs(derived["cmj_asym_ecc"] or 0.0) > asym_reg)
         or (derived["tts_30_ms"] or 0.0) > tts_reg
     )
 
     return {
-        "veto": veto, "complete": complete,
+        "veto": veto,
+        "complete": complete,
         "warning": warn,
         "status": "VETO" if veto else ("WARN" if warn else "PASS" if complete else "INCOMPLETE"),
+        "operating_mode": operating_mode,
+        "estimator": "preset_sample_size_weighted_blend",
+        "blend_weight": round(float(blend_w), 4),
+        "team_reference_n": n_team,
+        "calibration_status": "legacy_research_chi2" if is_legacy else "uncalibrated_exploratory",
         "d_m": round(d_m, 2) if complete else None,
         "d_m2": round(d_m2, 2) if complete else None,
+        "d_m2_two_sided": round(d_m2_two_sided, 2) if complete else None,
         "critical_99": MAHALANOBIS_CHI2_CRITICAL_99,
         "critical_95": MAHALANOBIS_CHI2_CRITICAL_95,
-        "p_value": round(p_value, 4) if complete else None,
-        "mahalanobis_only_hidden": mahalanobis_triggered and len(reasons) == 1,
+        "p_value": (round(legacy_chi2_tail, 4) if is_legacy else None) if complete else None,
+        "configured_protection_triggered": len(configured_reasons) > 0,
+        "configured_protection_reasons": configured_reasons,
+        "exploratory_reasons": exploratory_reasons,
+        "mahalanobis_only_hidden": mahalanobis_only_hidden,
         "vector_labels": ["CMJ离心不对称(%)", "单腿叉腰RSI差(%)", "单腿触地差(ms)", "30cm落地TTS(ms)"],
-        "vector_values": [abs(derived["cmj_asym_ecc"]) if derived["cmj_asym_ecc"] is not None else None,
-                          derived["ila_rsi_pct"], derived["sl_ct_diff_ms"], derived["tts_30_ms"]],
+        "vector_values": [
+            abs(derived["cmj_asym_ecc"]) if derived["cmj_asym_ecc"] is not None else None,
+            derived["ila_rsi_pct"],
+            derived["sl_ct_diff_ms"],
+            derived["tts_30_ms"],
+        ],
         "healthy_mu": [round(float(v), 1) for v in mu],
         "reasons": reasons,
     }
@@ -1256,96 +1396,179 @@ def _compute_mahalanobis_and_safety_gate(
 def _compute_bayesian_fatigue_gate(
     derived: dict[str, Any],
     history_sessions: list[dict[str, Any]],
+    target_ctx: dict[str, Any] | None = None,
+    *,
+    operating_mode: str = "production",
 ) -> dict[str, Any]:
     """
-    Top-Level Gate B: Exact Conjugate Normal-Normal Bayesian True-Fatigue Gate.
-    Separates true neuromuscular fatigue (> SWC drop) from measurement noise (TE)
-    using the athlete's recent 4-week rolling distribution.
+    Top-Level Gate B: Parameterized Conjugate Normal-Normal Drop Score.
+    Uses up to 6 comparable prior sessions per metric (requires >= 3 comparable
+    sessions per metric), with project preset measurement error (TE) and a
+    weighted score fusion.
+    When neither metric has >= 3 comparable prior sessions, returns `INSUFFICIENT`
+    with `posterior_prob_pct = None` (never displaying "0% 疲劳").
     """
+    is_legacy = operating_mode == "research_legacy"
+    ctx = target_ctx or {}
     cur_rsimod = derived.get("rsi_mod")
     cur_dj30 = derived.get("dj30_rsi_ft")
 
-    hist_rsimod = [s["rsi_mod"] for s in history_sessions if s.get("rsi_mod") is not None][-6:]
-    hist_dj30 = [s["dj30_rsi_ft"] for s in history_sessions if s.get("dj30_rsi_ft") is not None][-6:]
+    comp_rsi_rows = (
+        history_filter.filter_metric_history("rsi_mod", history_sessions, ctx)["comparable"]
+        if ctx else history_sessions
+    )
+    comp_dj_rows = (
+        history_filter.filter_metric_history("dj30_rsi_ft", history_sessions, ctx)["comparable"]
+        if ctx else history_sessions
+    )
+
+    rsi_entries = [s for s in comp_rsi_rows if s.get("rsi_mod") is not None][-6:]
+    dj_entries = [s for s in comp_dj_rows if s.get("dj30_rsi_ft") is not None][-6:]
+
+    def _span_days(rows: list[dict[str, Any]]) -> int | None:
+        dts: list[date] = []
+        for r in rows:
+            if r.get("test_date"):
+                try:
+                    dts.append(parse_flexible_date(r["test_date"]))
+                except ValueError:
+                    pass
+        return (max(dts) - min(dts)).days if len(dts) >= 2 else (0 if len(dts) == 1 else None)
 
     def _bayes_drop_prob(
         cur_val: float | None,
-        hist_vals: list[float],
+        rows: list[dict[str, Any]],
+        field: str,
         te: float,
         min_swc: float,
     ) -> dict[str, Any]:
-        # Require at least 3 prior sessions so sample variance is statistically meaningful (avoid 2-point fake precision)
-        if cur_val is None or len(hist_vals) < 3:
-            return {"available": False, "prob_pct": 0.0, "z_drop": 0.0, "mu0": None, "sigma0": None, "swc": min_swc}
+        hist_vals = [float(r[field]) for r in rows]
+        n_hist = len(hist_vals)
+        span_d = _span_days(rows)
+        if cur_val is None or n_hist < 3:
+            return {
+                "available": False,
+                "reason": "CURRENT_UNMEASURED" if cur_val is None else "INSUFFICIENT_COMPARABLE_HISTORY_LT_3",
+                "history_n": n_hist,
+                "date_span_days": span_d,
+                "te": te,
+                "te_source": "project_preset_te",
+                "prob_pct": None,
+                "z_drop": None,
+                "mu0": None,
+                "sigma0": None,
+                "delta_from_median": None,
+                "delta_pct": None,
+                "swc": min_swc,
+            }
         mu0 = float(np.median(hist_vals))
         mad_sd = 1.4826 * float(np.median(np.abs(np.asarray(hist_vals, dtype=np.float64) - mu0)))
         sample_sd = float(np.std(hist_vals, ddof=1))
         sigma0 = max(te * 1.15, min(sample_sd, max(mad_sd, te * 1.15)))
         swc = max(min_swc, 0.5 * sigma0)
-        # Conjugate Normal-Normal posterior for athlete's true latent performance today
         prec_prior = 1.0 / (sigma0 ** 2)
         prec_obs = 1.0 / (te ** 2)
         var_post = 1.0 / (prec_prior + prec_obs)
         mu_post = var_post * (mu0 * prec_prior + cur_val * prec_obs)
         sd_post = math.sqrt(var_post)
-        # P(theta_today < mu0 - SWC | y_today)
         prob = float(stats.norm.cdf((mu0 - swc - mu_post) / sd_post)) * 100.0
         z_drop = (mu0 - cur_val) / max(1e-6, sigma0)
+        delta_val = cur_val - mu0
+        delta_pct = (delta_val / mu0 * 100.0) if abs(mu0) > 1e-9 else None
         return {
             "available": True,
+            "history_n": n_hist,
+            "date_span_days": span_d,
             "cur": round(cur_val, 3),
             "mu0": round(mu0, 3),
             "sigma0": round(sigma0, 3),
             "te": te,
+            "te_source": "project_preset_te",
             "swc": round(swc, 3),
             "mu_post": round(mu_post, 3),
+            "delta_from_median": round(delta_val, 3),
+            "delta_pct": round(delta_pct, 1) if delta_pct is not None else None,
             "prob_pct": round(prob, 1),
             "z_drop": round(z_drop, 2),
         }
 
-    b_rsimod = _bayes_drop_prob(cur_rsimod, hist_rsimod, te=0.022, min_swc=0.030)
-    b_dj30 = _bayes_drop_prob(cur_dj30, hist_dj30, te=0.090, min_swc=0.110)
+    b_rsimod = _bayes_drop_prob(cur_rsimod, rsi_entries, "rsi_mod", te=0.022, min_swc=0.030)
+    b_dj30 = _bayes_drop_prob(cur_dj30, dj_entries, "dj30_rsi_ft", te=0.090, min_swc=0.110)
 
-    probs = [b["prob_pct"] for b in (b_rsimod, b_dj30) if b["available"]]
-    z_drops = [b["z_drop"] for b in (b_rsimod, b_dj30) if b["available"]]
+    probs = [float(b["prob_pct"]) for b in (b_rsimod, b_dj30) if b["available"] and b["prob_pct"] is not None]
+    z_drops = [float(b["z_drop"]) for b in (b_rsimod, b_dj30) if b["available"] and b["z_drop"] is not None]
 
-    # Combined true fatigue posterior (max or joint evidence when both decline)
+    if not probs:
+        return {
+            "available": False,
+            "operating_mode": operating_mode,
+            "exploratory_only": not is_legacy,
+            "triggered": False,
+            "exploratory_triggered": False,
+            "status": "INSUFFICIENT",
+            "posterior_prob_pct": None,
+            "exploratory_drop_score_pct": None,
+            "threshold_pct": 85.0,
+            "max_z_drop": None,
+            "rsimod_bayes": b_rsimod,
+            "dj30_bayes": b_dj30,
+            "volume_coeff": 1.00,
+            "intensity_coeff": 1.00,
+            "exploratory_volume_coeff": None,
+            "exploratory_intensity_coeff": None,
+        }
+
     if len(probs) == 2:
         p1, p2 = probs[0] / 100.0, probs[1] / 100.0
-        # Weighted noisy-OR / evidence fusion (conservative to prevent false triggers)
         combined_prob = (0.60 * max(p1, p2) + 0.40 * min(1.0, p1 + p2 - p1 * p2)) * 100.0
-    elif len(probs) == 1:
+    else:
         combined_prob = probs[0]
-    else:
-        combined_prob = 0.0
 
-    max_z_drop = max(z_drops) if z_drops else 0.0
-    triggered = (combined_prob > 85.0) or (max_z_drop > 1.50)
+    max_z_drop = max(z_drops)
+    raw_triggered = (combined_prob > 85.0) or (max_z_drop > 1.50)
 
-    # Weekly readiness multipliers (especially vital for L3 monitoring)
-    if triggered:
-        vol_coeff, int_coeff = 0.70, 0.90
-        status = "FATIGUE_CUT"
+    if raw_triggered:
+        exp_vol, exp_int = 0.70, 0.90
+        legacy_status = "FATIGUE_CUT"
     elif combined_prob >= 60.0 or max_z_drop >= 1.0:
-        vol_coeff, int_coeff = 0.85, 0.95
-        status = "CAUTION"
+        exp_vol, exp_int = 0.85, 0.95
+        legacy_status = "CAUTION"
     elif max_z_drop <= -0.8:
-        vol_coeff, int_coeff = 1.05, 1.02
-        status = "PRIMED"
+        exp_vol, exp_int = 1.05, 1.02
+        legacy_status = "PRIMED"
     else:
+        exp_vol, exp_int = 1.00, 1.00
+        legacy_status = "NORMAL"
+
+    if is_legacy:
+        triggered = raw_triggered
+        status = legacy_status
+        vol_coeff, int_coeff = exp_vol, exp_int
+    else:
+        # Production mode: uncalibrated Bayesian score prompts retest/review only,
+        # without unilaterally forcing -30% cuts or +5% volume increases.
+        triggered = False
+        status = "EXPLORATORY_REVIEW" if (raw_triggered or legacy_status == "CAUTION") else "OBSERVED_STABLE"
         vol_coeff, int_coeff = 1.00, 1.00
-        status = "NORMAL"
 
     return {
+        "available": True,
+        "operating_mode": operating_mode,
+        "exploratory_only": not is_legacy,
         "triggered": triggered,
+        "exploratory_triggered": raw_triggered,
         "status": status,
+        "legacy_research_status": legacy_status,
         "posterior_prob_pct": round(combined_prob, 1),
+        "exploratory_drop_score_pct": round(combined_prob, 1),
         "threshold_pct": 85.0,
         "max_z_drop": round(max_z_drop, 2),
         "rsimod_bayes": b_rsimod,
         "dj30_bayes": b_dj30,
         "volume_coeff": vol_coeff,
         "intensity_coeff": int_coeff,
+        "exploratory_volume_coeff": exp_vol,
+        "exploratory_intensity_coeff": exp_int,
     }
 
 
@@ -1368,18 +1591,20 @@ def _evaluate_14_subtypes(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
     def abs_gt(k: str, v: float) -> bool:
         return d.get(k) is not None and abs(d[k]) > v
 
-    sex = norm.get("sex", "male")
-    sq_reg, sq_eli = standards.get_tier_pair("sq_rel", sex)
-    dl_reg, dl_eli = standards.get_tier_pair("dl_rel", sex)
-    pc_reg, pc_eli = standards.get_tier_pair("pc_rel", sex)
-    imtp_reg, imtp_eli = standards.get_tier_pair("imtp_rel_measured", sex)
-    cmj_reg, cmj_eli = standards.get_tier_pair("cmj_h_cm", sex)
-    dj_reg, dj_eli = standards.get_tier_pair("dj30_rsi_ft", sex)
-    eur_lo, eur_hi = standards.get_tier_spec("eur", sex)["regular"]
-    dsi_lo, dsi_hi = standards.get_tier_spec("dsi_measured", sex)["regular"]
-    usr_reg, _ = standards.get_tier_pair("usr", sex)
-    tts_reg_s = standards.get_tier_pair("tts_30_ms", sex)[0] / 1000.0
-    tts_danger_s = float(standards.get_tier_spec("tts_30_ms", sex)["danger"]) / 1000.0
+    sex = standards.normalize_sex(norm.get("sex"))
+    sex_known = sex in ("male", "female")
+    ref_sex = sex if sex_known else "male"
+    sq_reg, sq_eli = standards.get_tier_pair("sq_rel", ref_sex)
+    dl_reg, dl_eli = standards.get_tier_pair("dl_rel", ref_sex)
+    pc_reg, pc_eli = standards.get_tier_pair("pc_rel", ref_sex)
+    imtp_reg, imtp_eli = standards.get_tier_pair("imtp_rel_measured", ref_sex)
+    cmj_reg, cmj_eli = standards.get_tier_pair("cmj_h_cm", ref_sex)
+    dj_reg, dj_eli = standards.get_tier_pair("dj30_rsi_ft", ref_sex)
+    eur_lo, eur_hi = standards.get_tier_spec("eur", ref_sex)["regular"]
+    dsi_lo, dsi_hi = standards.get_tier_spec("dsi_measured", ref_sex)["regular"]
+    usr_reg, _ = standards.get_tier_pair("usr", ref_sex)
+    tts_reg_s = standards.get_tier_pair("tts_30_ms", ref_sex)[0] / 1000.0
+    tts_danger_s = float(standards.get_tier_spec("tts_30_ms", ref_sex)["danger"]) / 1000.0
 
     cmj_h_m = norm.get("cmj_h_m")
     cmj_ttt_s = norm.get("cmj_ttt_s")
@@ -1391,12 +1616,13 @@ def _evaluate_14_subtypes(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
     evaluations = [
         (
             "TYPE_01",
-            (lt("sq_rel", sq_reg) and lt("dl_rel", dl_reg)) or lt("imtp_rel", imtp_reg),
+            sex_known and ((lt("sq_rel", sq_reg) and lt("dl_rel", dl_reg)) or lt("imtp_rel", imtp_reg)),
             f"SQ_rel={d['sq_rel']} BW, DL_rel={d['dl_rel']} BW, IMTP_rel={d['imtp_rel']} BW",
         ),
         (
             "TYPE_02",
-            gte("imtp_rel", round(0.70 * imtp_eli + 0.30 * imtp_reg, 2))
+            sex_known
+            and gte("imtp_rel", round(0.70 * imtp_eli + 0.30 * imtp_reg, 2))
             and gte("sq_rel", round(0.80 * sq_eli + 0.20 * sq_reg, 2))
             and (lt("dsi", dsi_lo) or lt("pcr", 0.60) or lt("efr_100", 0.45)),
             f"IMTP={d['imtp_rel']}BW, SQ={d['sq_rel']}BW, DSI={d['dsi']}, PCR={d['pcr']}, EFR100={d['efr_100']}",
@@ -1408,7 +1634,7 @@ def _evaluate_14_subtypes(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
         ),
         (
             "TYPE_04",
-            gt("dsi", dsi_hi) and gt("pcr", 0.72) and (lt("imtp_rel", round(0.70 * imtp_eli + 0.30 * imtp_reg, 2)) or lt("sq_rel", round(0.80 * sq_eli + 0.20 * sq_reg, 2))),
+            sex_known and gt("dsi", dsi_hi) and gt("pcr", 0.72) and (lt("imtp_rel", round(0.70 * imtp_eli + 0.30 * imtp_reg, 2)) or lt("sq_rel", round(0.80 * sq_eli + 0.20 * sq_reg, 2))),
             f"DSI={d['dsi']}, PCR={d['pcr']}, IMTP={d['imtp_rel']}BW, SQ={d['sq_rel']}BW",
         ),
         (
@@ -1425,7 +1651,7 @@ def _evaluate_14_subtypes(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
         ),
         (
             "TYPE_07",
-            ((cmj_h_m is not None and cmj_h_m >= (cmj_reg + 0.35 * (cmj_eli - cmj_reg)) / 100.0) and lt("eti", 0.88) and (dj30_ct_s is not None and dj30_ct_s > 0.250))
+            (sex_known and (cmj_h_m is not None and cmj_h_m >= (cmj_reg + 0.35 * (cmj_eli - cmj_reg)) / 100.0) and lt("eti", 0.88) and (dj30_ct_s is not None and dj30_ct_s > 0.250))
             or (delta_drop is not None and delta_drop < -0.15),
             f"CMJ={d['cmj_h_cm']}cm, ETI={d['eti']}, CT30={d['dj30_ct_ms']}ms, ΔRSI_drop={d['delta_rsi_drop_pct']}%",
         ),
@@ -1437,13 +1663,14 @@ def _evaluate_14_subtypes(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
         ),
         (
             "TYPE_09",
-            (gte("dj30_rsi_ft", round(0.70 * dj_eli + 0.30 * dj_reg, 2)) or gte("sq_rel", round(0.80 * sq_eli + 0.20 * sq_reg, 2)))
+            sex_known
+            and (gte("dj30_rsi_ft", round(0.70 * dj_eli + 0.30 * dj_reg, 2)) or gte("sq_rel", round(0.80 * sq_eli + 0.20 * sq_reg, 2)))
             and (lt("ubr_rsi", 0.52) or lt("usr", usr_reg) or gt("bld_h_pct", -2.0) or (sl_ct_mean_s is not None and sl_ct_mean_s > 0.280)),
             f"DJ30_RSI={d['dj30_rsi_ft']}, UBR={d['ubr_rsi']}, USR={d['usr']}, BLD={d['bld_h_pct']}%, SL_CT={d['sl_ct_mean_ms']}ms",
         ),
         (
             "TYPE_10",
-            lt("bld_h_pct", -18.0) and gt("ubr_rsi", 0.65) and (lt("sq_rel", sq_eli) or lt("dsi", 0.68)),
+            lt("bld_h_pct", -18.0) and gt("ubr_rsi", 0.65) and ((sex_known and lt("sq_rel", sq_eli)) or lt("dsi", 0.68)),
             f"BLD_H={d['bld_h_pct']}%, UBR={d['ubr_rsi']}, SQ_rel={d['sq_rel']}BW, DSI={d['dsi']}",
         ),
         (
@@ -1453,12 +1680,12 @@ def _evaluate_14_subtypes(d: dict[str, Any], norm: dict[str, Any]) -> dict[str, 
         ),
         (
             "TYPE_12",
-            gt("apr", 0.93) or (gte("sq_rel", sq_eli) and lt("dl_rel", round(0.60 * dl_eli + 0.40 * dl_reg, 2)) and lt("pc_rel", round(0.60 * pc_eli + 0.40 * pc_reg, 2))),
+            gt("apr", 0.93) or (sex_known and gte("sq_rel", sq_eli) and lt("dl_rel", round(0.60 * dl_eli + 0.40 * dl_reg, 2)) and lt("pc_rel", round(0.60 * pc_eli + 0.40 * pc_reg, 2))),
             f"APR={d['apr']}, SQ_rel={d['sq_rel']}BW, DL_rel={d['dl_rel']}BW, PC_rel={d['pc_rel']}BW",
         ),
         (
             "TYPE_13",
-            lt("apr", 0.74) and gte("dl_rel", round(0.80 * dl_eli + 0.20 * dl_reg, 2)) and (lt("eti", 0.92) or (tts_30_s is not None and tts_30_s > tts_reg_s)),
+            sex_known and lt("apr", 0.74) and gte("dl_rel", round(0.80 * dl_eli + 0.20 * dl_reg, 2)) and (lt("eti", 0.92) or (tts_30_s is not None and tts_30_s > tts_reg_s)),
             f"APR={d['apr']}, DL_rel={d['dl_rel']}BW, ETI={d['eti']}, TTS={d['tts_30_ms']}ms",
         ),
         (
@@ -1511,18 +1738,21 @@ def _classify_12_archetype(
             "note": "L3 赛季高频监控模式：宏观周期画像已冻结继承最近一次全量评测结果，当前仅动态微调周容量与强度系数。",
         }
 
-    imtp_reg, imtp_eli = standards.get_tier_pair("imtp_rel_measured", sex)
-    sq_reg, sq_eli = standards.get_tier_pair("sq_rel", sex)
-    dl_reg, dl_eli = standards.get_tier_pair("dl_rel", sex)
-    dj_reg, dj_eli = standards.get_tier_pair("dj30_rsi_ft", sex)
-    rfd_reg, rfd_eli = standards.get_tier_pair("rfd_bw_s", sex)
-    rfdi_reg, rfdi_eli = standards.get_tier_pair("rfdi_pct", sex)
-    bcr_reg, bcr_eli = standards.get_tier_pair("bcr", sex)
-    usr_reg, _ = standards.get_tier_pair("usr", sex)
-    eur_lo, eur_hi = standards.get_tier_spec("eur", sex)["regular"]
-    dsi_lo, dsi_hi = standards.get_tier_spec("dsi_measured", sex)["regular"]
-    tts_reg, _ = standards.get_tier_pair("tts_30_ms", sex)
-    tts_danger = float(standards.get_tier_spec("tts_30_ms", sex)["danger"])
+    sex_canon = standards.normalize_sex(sex)
+    sex_known = sex_canon in ("male", "female")
+    ref_sex = sex_canon if sex_known else "male"
+    imtp_reg, imtp_eli = standards.get_tier_pair("imtp_rel_measured", ref_sex)
+    sq_reg, sq_eli = standards.get_tier_pair("sq_rel", ref_sex)
+    dl_reg, dl_eli = standards.get_tier_pair("dl_rel", ref_sex)
+    dj_reg, dj_eli = standards.get_tier_pair("dj30_rsi_ft", ref_sex)
+    rfd_reg, rfd_eli = standards.get_tier_pair("rfd_bw_s", ref_sex)
+    rfdi_reg, rfdi_eli = standards.get_tier_pair("rfdi_pct", ref_sex)
+    bcr_reg, bcr_eli = standards.get_tier_pair("bcr", ref_sex)
+    usr_reg, _ = standards.get_tier_pair("usr", ref_sex)
+    eur_lo, eur_hi = standards.get_tier_spec("eur", ref_sex)["regular"]
+    dsi_lo, dsi_hi = standards.get_tier_spec("dsi_measured", ref_sex)["regular"]
+    tts_reg, _ = standards.get_tier_pair("tts_30_ms", ref_sex)
+    tts_danger = float(standards.get_tier_spec("tts_30_ms", ref_sex)["danger"])
 
     imtp = d.get("imtp_rel")
     dsi = d.get("dsi")
@@ -1545,30 +1775,31 @@ def _classify_12_archetype(
 
     # Deterministic hierarchical discrimination across the 12 coupled archetypes (sex-stratified!)
     code = "A01"
-    if (dj30_rsi or 0) >= dj_eli and ((tts or 0) > tts_danger or ((tts or 0) > tts_reg and (land_pf or 0) > 4.5)):
+    if sex_known and (dj30_rsi or 0) >= dj_eli and ((tts or 0) > tts_danger or ((tts or 0) > tts_reg and (land_pf or 0) > 4.5)):
         code = "A11"  # 高刚度脆性弹簧型（能弹不能刹）
-    elif (imtp is not None and imtp >= imtp_eli) and ((dsi is not None and dsi < dsi_lo) or (eta250 is not None and eta250 < rfdi_reg) or (rfd_bw is not None and rfd_bw < rfd_reg)):
+    elif sex_known and (imtp is not None and imtp >= imtp_eli) and ((dsi is not None and dsi < dsi_lo) or (eta250 is not None and eta250 < rfdi_reg) or (rfd_bw is not None and rfd_bw < rfd_reg)):
         code = "A02"  # 绝对力冗余-点火滞后型
-    elif (imtp is not None and imtp < imtp_eli) and (dsi is not None and dsi > dsi_hi) and (bcr is not None and bcr < bcr_reg):
+    elif sex_known and (imtp is not None and imtp < imtp_eli) and (dsi is not None and dsi > dsi_hi) and (bcr is not None and bcr < bcr_reg):
         code = "A04"  # 空身弹簧-扛荷塌陷型
-    elif (imtp is not None and imtp < imtp_eli) and (dsi is not None and dsi > dsi_hi) and ((sq or 9) < 0.5 * (sq_reg + sq_eli) or (dl or 9) < 0.5 * (dl_reg + dl_eli)):
+    elif sex_known and (imtp is not None and imtp < imtp_eli) and (dsi is not None and dsi > dsi_hi) and ((sq or 9) < 0.5 * (sq_reg + sq_eli) or (dl or 9) < 0.5 * (dl_reg + dl_eli)):
         code = "A05"  # 纯力量天花板受限型
     elif (usr is not None and usr < usr_reg) or (ila is not None and ila > 15.0):
         code = "A10"  # 单腿叉腰刚度坍塌型
-    elif (gamma is not None and gamma < 0.88) and (dj30_rsi is not None and dj30_rsi >= 0.55 * dj_eli + 0.45 * dj_reg):
+    elif sex_known and (gamma is not None and gamma < 0.88) and (dj30_rsi is not None and dj30_rsi >= 0.55 * dj_eli + 0.45 * dj_reg):
         code = "A09"  # 高冲击离心屈服型
     elif (eur is not None and eur > eur_hi) and (ttt is not None and ttt > 700):
         code = "A07"  # 深度反弓依赖-启动迟缓型
-    elif (eur is not None and eur < eur_lo) and (imtp is not None and imtp >= imtp_eli):
+    elif sex_known and (eur is not None and eur < eur_lo) and (imtp is not None and imtp >= imtp_eli):
         code = "A08"  # 刚性向心-弹性失用型
-    elif (hk is not None and hk > 1.32) and (imtp is not None and imtp >= imtp_eli):
+    elif sex_known and (hk is not None and hk > 1.32) and (imtp is not None and imtp >= imtp_eli):
         code = "A06"  # 髋强膝弱-后链偏科型
     elif (bcr is not None and bcr >= bcr_eli) and (dj30_ct is not None and dj30_ct > 235):
         code = "A03"  # 杠铃内行-空身慢弹型
     elif sdi is not None and sdi > 18.0:
         code = "A12"  # 峰值尚可-连续刚度速衰型
     elif (
-        (imtp is not None and imtp >= imtp_eli)
+        sex_known
+        and (imtp is not None and imtp >= imtp_eli)
         and any(x is not None for x in (dsi, eur, dj30_rsi, bcr, eta250))
         and (eta250 is None or eta250 >= rfdi_eli)
         and (rfd_bw is None or rfd_bw >= rfd_eli)
@@ -1578,8 +1809,7 @@ def _classify_12_archetype(
     ):
         code = "A01"  # 六边形全能高阶爆发型
     else:
-        # Nearest deterministic bottleneck fallback without randomness
-        if imtp is not None and imtp < imtp_eli and dsi is not None and dsi > dsi_hi:
+        if sex_known and imtp is not None and imtp < imtp_eli and dsi is not None and dsi > dsi_hi:
             code = "A05"
         elif dsi is not None and dsi < dsi_lo:
             code = "A02"
@@ -1588,8 +1818,14 @@ def _classify_12_archetype(
         elif (ttt is not None and ttt > 820) and (dj30_ct is not None and dj30_ct > 240):
             code = "A07"
         else:
-            return {"code": "—", "name": "暂无明确分型", "bottleneck": "请结合实测和历史复核。",
-                    "frozen_l3": False, "safety_lock_pinned": gate_a["veto"], "note": "未命中明确画像"}
+            return {
+                "code": "—",
+                "name": "未分级，需补充性别资料" if not sex_known else "暂无明确分型",
+                "bottleneck": "请补充性别资料后再对照常模分型。" if not sex_known else "请结合实测和历史复核。",
+                "frozen_l3": False,
+                "safety_lock_pinned": gate_a["veto"],
+                "note": "缺失性别，已暂停依赖性别的常模定型" if not sex_known else "未命中明确画像",
+            }
 
     meta = ARCHETYPE_CATALOG[code]
     return {
@@ -1604,16 +1840,19 @@ def _classify_12_archetype(
     }
 
 
-def _compute_l2_5d24_code(d: dict[str, Any], sex: str = "male") -> dict[str, str]:
+def _compute_l2_5d24_code(d: dict[str, Any], sex: str = "unknown") -> dict[str, Any]:
     """
     Backward-compatible 5-Dimension 24-Subtype base workbench mapping
     (Strength × Velocity/DSI × SSC × Symmetry × Braking) for L2 field fallback.
     """
-    sq_reg, sq_eli = standards.get_tier_pair("sq_rel", sex)
-    eur_lo, eur_hi = standards.get_tier_spec("eur", sex)["regular"]
-    dsi_lo, dsi_hi = standards.get_tier_spec("dsi_measured", sex)["regular"]
-    asym_reg, _ = standards.get_tier_pair("cmj_asym_ecc_abs", sex)
-    tts_reg, _ = standards.get_tier_pair("tts_30_ms", sex)
+    sex_canon = standards.normalize_sex(sex)
+    sex_known = sex_canon in ("male", "female")
+    ref_sex = sex_canon if sex_known else "male"
+    sq_reg, sq_eli = standards.get_tier_pair("sq_rel", ref_sex)
+    eur_lo, eur_hi = standards.get_tier_spec("eur", ref_sex)["regular"]
+    dsi_lo, dsi_hi = standards.get_tier_spec("dsi_measured", ref_sex)["regular"]
+    asym_reg, _ = standards.get_tier_pair("cmj_asym_ecc_abs", ref_sex)
+    tts_reg, _ = standards.get_tier_pair("tts_30_ms", ref_sex)
 
     sq = d.get("sq_rel")
     dsi = d.get("dsi")
@@ -1631,13 +1870,20 @@ def _compute_l2_5d24_code(d: dict[str, Any], sex: str = "male") -> dict[str, str
     ila = max(asym_candidates) if asym_candidates else 0.0
     tts = d.get("tts_30_ms")
 
-    dim_str = "S+" if (sq is not None and sq >= round(0.75 * sq_eli + 0.25 * sq_reg, 2)) else "S-"
     dim_vel = "V-" if (dsi is not None and dsi < dsi_lo) else ("V+" if (dsi is not None and dsi > dsi_hi) else "V0")
     dim_ssc = "E+" if (eur is not None and eur_lo <= eur <= eur_hi) else "E-"
     dim_sym = "A!" if ila > asym_reg else "A0"
     dim_brk = "B!" if (tts is not None and tts > tts_reg) else "B0"
 
-    # Map (2 × 3 × 2 × 2 = 24 core combinations)
+    if not sex_known:
+        return {
+            "code": "5D24-UNGRADED-SEX",
+            "vector": f"S?/{dim_vel}/{dim_ssc}/{dim_sym}/{dim_brk}",
+            "ungraded_missing_sex": True,
+            "desc": f"未分级（需补充性别资料以评估相对力量维）· 力速{dim_vel} · SSC{dim_ssc} · 对称{dim_sym} · 制动{dim_brk}",
+        }
+
+    dim_str = "S+" if (sq is not None and sq >= round(0.75 * sq_eli + 0.25 * sq_reg, 2)) else "S-"
     idx_s = 0 if dim_str == "S+" else 1
     idx_v = {"V-": 0, "V0": 1, "V+": 2}[dim_vel]
     idx_e = 0 if dim_ssc == "E+" else 1
@@ -1646,6 +1892,7 @@ def _compute_l2_5d24_code(d: dict[str, Any], sex: str = "male") -> dict[str, str
     return {
         "code": f"5D24-{subtype_num:02d}",
         "vector": f"{dim_str}/{dim_vel}/{dim_ssc}/{dim_sym}/{dim_brk}",
+        "ungraded_missing_sex": False,
         "desc": f"底座 5 维 24 亚型兼容编码 #{subtype_num:02d}（力量{dim_str} · 力速{dim_vel} · SSC{dim_ssc} · 对称{dim_sym} · 制动{dim_brk}）",
     }
 
@@ -1844,86 +2091,145 @@ def _fit_banister_ode_tapering(
     d: dict[str, Any],
     history_sessions: list[dict[str, Any]],
     cur_date: str | None = None,
+    *,
+    raw_input: dict[str, Any] | None = None,
+    operating_mode: str = "production",
 ) -> dict[str, Any]:
     """
-    Lab Pro Mathematical Moat #2:
-    Force Plate (CMJ-RSImod) × VBT Barbell Velocity Drift Banister Two-Compartment ODE:
+    Lab Pro Two-Compartment Banister Fitness-Fatigue Exploratory ODE:
       g[t+1] = g[t]*exp(-1/tau1) + w[t]
       h[t+1] = h[t]*exp(-1/tau2) + w[t]
       p[t]   = p0 + k1*g[t] - k2*h[t]
-    Fits individual recovery time constants (tau1, tau2) via scipy.optimize.least_squares
-    over recent sessions and forecasts the next 14 days of Taper readiness!
+    Explicitly separates measured observations from modeled trajectory and measured
+    daily training loads from preset weekly load assumptions. Without measured daily
+    training loads, withholds formal optimal race-day / automatic taper recommendations.
     """
+    raw_in = raw_input or {}
+    daily_loads_raw = raw_in.get("daily_training_loads")
+    has_measured_daily_loads = (
+        isinstance(daily_loads_raw, list)
+        and len(daily_loads_raw) >= 7
+        and all(isinstance(v, (int, float)) and math.isfinite(float(v)) and float(v) >= 0.0 for v in daily_loads_raw)
+    )
+
     raw_cur = d.get("rsi_mod")
     has_valid_cur = raw_cur is not None and math.isfinite(float(raw_cur)) and float(raw_cur) > 0.02
     rsimod_cur = float(raw_cur) if has_valid_cur else 0.54
-    cur_vbt = float(d["vbt_velocity_loss_pct"]) if d.get("vbt_velocity_loss_pct") is not None else 13.0
-    cur_rpe = float(d["session_rpe"]) if d.get("session_rpe") is not None else 7.2
+    cur_has_vbt = d.get("vbt_velocity_loss_pct") is not None
+    cur_has_rpe = d.get("session_rpe") is not None
+    cur_vbt = float(d["vbt_velocity_loss_pct"]) if cur_has_vbt else 13.0
+    cur_rpe = float(d["session_rpe"]) if cur_has_rpe else 7.2
 
     valid_hist = [
-        s for s in history_sessions[-5:]
+        s for s in history_sessions[-6:]
         if s.get("rsi_mod") is not None and math.isfinite(float(s["rsi_mod"])) and float(s["rsi_mod"]) > 0.02
     ]
     n_obs = len(valid_hist)
-    if n_obs < 3 or not has_valid_cur:
-        # Build a clean 4-week baseline sequence anchored on current test so ODE always runs with transparent anchor
+    is_illustrative = n_obs < 3 or not has_valid_cur
+
+    obs_meta: list[dict[str, Any]] = []
+    if is_illustrative:
         hist_pts = [
             (0, round(rsimod_cur * 0.99, 3), 11.0, 6.8),
             (7, round(rsimod_cur * 0.97, 3), 15.5, 8.2),
             (14, round(rsimod_cur * 0.95, 3), 18.0, 8.8),
             (21, round(rsimod_cur, 3), cur_vbt, cur_rpe),
         ]
+        for day_i, val_i, _, _ in hist_pts:
+            obs_meta.append({
+                "day_idx": day_i,
+                "rsimod": val_i,
+                "test_date": None,
+                "synthetic": True,
+                "has_measured_rpe": False,
+                "has_measured_vbt": False,
+            })
     else:
-        parsed_dates: list[date | None] = []
-        for s in valid_hist:
+        dated_rows: list[tuple[int, date | None, dict[str, Any]]] = []
+        for idx_s, s in enumerate(valid_hist):
             try:
-                parsed_dates.append(parse_flexible_date(s["test_date"]) if s.get("test_date") else None)
+                dt_s = parse_flexible_date(s["test_date"]) if s.get("test_date") else None
             except ValueError:
-                parsed_dates.append(None)
+                dt_s = None
+            dated_rows.append((idx_s, dt_s, s))
         try:
             cur_dt_obj = parse_flexible_date(cur_date) if cur_date else None
         except ValueError:
             cur_dt_obj = None
 
-        use_real_dates = cur_dt_obj is not None and all(dt_o is not None for dt_o in parsed_dates)
+        use_real_dates = cur_dt_obj is not None and all(dt_o is not None for _, dt_o, _ in dated_rows)
+        if use_real_dates:
+            dated_rows.sort(key=lambda tup: (tup[1], tup[0]))  # type: ignore[arg-type]
+
         hist_pts = []
         day_cursor = 0
-        for i, s in enumerate(valid_hist):
+        for i, (_, dt_s, s) in enumerate(dated_rows):
             if i > 0:
                 if use_real_dates:
-                    raw_gap = (parsed_dates[i] - parsed_dates[i - 1]).days  # type: ignore[operator]
-                    day_cursor += min(35, max(1, raw_gap)) if raw_gap > 0 else 7
+                    raw_gap = (dt_s - dated_rows[i - 1][1]).days  # type: ignore[operator]
+                    if raw_gap == 0:
+                        day_cursor += 0  # Same-day retest stays on the same calendar day!
+                    elif raw_gap > 0:
+                        day_cursor += min(60, raw_gap)
+                    else:
+                        day_cursor += 0
                 else:
                     day_cursor += 7
-            vl_s = float(s["vbt_velocity_loss_pct"]) if s.get("vbt_velocity_loss_pct") is not None else 12.0
-            rpe_s = float(s["session_rpe"]) if s.get("session_rpe") is not None else 7.0
+            has_vl_s = s.get("vbt_velocity_loss_pct") is not None
+            has_rpe_s = s.get("session_rpe") is not None
+            vl_s = float(s["vbt_velocity_loss_pct"]) if has_vl_s else 12.0
+            rpe_s = float(s["session_rpe"]) if has_rpe_s else 7.0
             hist_pts.append((day_cursor, float(s["rsi_mod"]), vl_s, rpe_s))
+            obs_meta.append({
+                "day_idx": day_cursor,
+                "rsimod": float(s["rsi_mod"]),
+                "test_date": s.get("test_date"),
+                "synthetic": False,
+                "has_measured_rpe": has_rpe_s,
+                "has_measured_vbt": has_vl_s,
+            })
 
         if use_real_dates:
-            final_gap = (cur_dt_obj - parsed_dates[-1]).days  # type: ignore[operator]
-            day_cursor += min(35, max(1, final_gap)) if final_gap > 0 else 7
+            final_gap = (cur_dt_obj - dated_rows[-1][1]).days  # type: ignore[operator]
+            if final_gap == 0:
+                day_cursor += 0
+            elif final_gap > 0:
+                day_cursor += min(60, final_gap)
         else:
             day_cursor += 7
         hist_pts.append((day_cursor, rsimod_cur, cur_vbt, cur_rpe))
+        obs_meta.append({
+            "day_idx": day_cursor,
+            "rsimod": rsimod_cur,
+            "test_date": cur_date,
+            "synthetic": False,
+            "has_measured_rpe": cur_has_rpe,
+            "has_measured_vbt": cur_has_vbt,
+        })
 
-    days_total = hist_pts[-1][0] + 15  # historical span + 14-day taper forecast
+    days_total = max(16, hist_pts[-1][0] + 15)  # historical span + 14-day taper forecast
     obs_days = np.array([p[0] for p in hist_pts], dtype=int)
     obs_y = np.array([p[1] for p in hist_pts], dtype=np.float64)
 
-    # Daily training impulse load w(t) derived from RPE × VBT velocity loss factor
     w = np.zeros(days_total, dtype=np.float64)
-    for idx in range(len(hist_pts)):
-        d_start = hist_pts[idx][0]
-        d_end = hist_pts[idx + 1][0] if idx + 1 < len(hist_pts) else hist_pts[-1][0] + 1
-        vbt_vl = hist_pts[idx][2]
-        rpe = hist_pts[idx][3]
-        # 4 training days per week during load phase
-        daily_load = (rpe / 10.0) * (1.0 + vbt_vl / 40.0)
-        for day in range(d_start, min(d_end, days_total)):
-            w[day] = daily_load if (day % 7 in (0, 1, 3, 4)) else 0.15
-
-    # 14-day progressive exponential taper (45% volume reduction while keeping intensity crisp)
     taper_start = int(obs_days[-1]) + 1
+    if has_measured_daily_loads:
+        supplied = [float(v) for v in daily_loads_raw]  # type: ignore[union-attr]
+        hist_len = int(obs_days[-1]) + 1
+        if len(supplied) >= hist_len:
+            w[:hist_len] = np.asarray(supplied[-hist_len:], dtype=np.float64)
+        else:
+            w[hist_len - len(supplied) : hist_len] = np.asarray(supplied, dtype=np.float64)
+    else:
+        for idx in range(len(hist_pts)):
+            d_start = hist_pts[idx][0]
+            d_end = hist_pts[idx + 1][0] if idx + 1 < len(hist_pts) else hist_pts[-1][0] + 1
+            vbt_vl = hist_pts[idx][2]
+            rpe = hist_pts[idx][3]
+            daily_load = (rpe / 10.0) * (1.0 + vbt_vl / 40.0)
+            for day in range(d_start, min(max(d_start + 1, d_end), days_total)):
+                w[day] = daily_load if (day % 7 in (0, 1, 3, 4)) else 0.15
+
     for dt_i, day in enumerate(range(taper_start, days_total)):
         taper_factor = 0.65 * math.exp(-dt_i / 8.0) + 0.22
         w[day] = (0.75 * taper_factor) if (dt_i % 2 == 0) else 0.08
@@ -1954,26 +2260,46 @@ def _fit_banister_ode_tapering(
     tau1, tau2, k1, k2, p0 = [float(v) for v in res.x]
     g, h, p = _sim(res.x)
 
-    # Optimal Taper Window: peak predicted readiness day in [taper_start, days_total)
     forecast_slice = p[taper_start:]
     best_offset = int(np.argmax(forecast_slice)) + 1
     peak_rsimod = float(forecast_slice[best_offset - 1])
     gain_pct = ((peak_rsimod - float(p[obs_days[-1]])) / max(0.1, float(p[obs_days[-1]]))) * 100.0
 
-    # Relative day labels (-N .. 0 .. +14)
     t0 = int(obs_days[-1])
     rel_days = [int(i - t0) for i in range(days_total)]
     rmse = float(np.sqrt(np.mean((p[obs_days] - obs_y) ** 2)))
+    formal_eligible = (not is_illustrative) and (has_measured_daily_loads or operating_mode == "research_legacy")
+    exp_window = [max(1, best_offset - 2), min(14, best_offset + 1)]
+
+    if is_illustrative:
+        summary_txt = "同测法历史数据不足（需至少 3 场历史 + 本场实测），暂不作个人减量曲线拟合。"
+    elif not has_measured_daily_loads:
+        summary_txt = (
+            f"缺少连续实测日训练负荷（当前按预设周内 4 练模式拟合，仅供科研探索，不作正式最佳比赛日或自动减量推荐；"
+            f"探索曲线峰值位于第 +{best_offset} 天，相对模型当前值 {gain_pct:+.1f}%）。"
+        )
+    else:
+        summary_txt = (
+            f"基于连续实测日负荷与同协议历史拟合：参考减量窗口为第 +{exp_window[0]} 至 +{exp_window[1]} 天"
+            f"（模型峰值第 +{best_offset} 天，变化 {gain_pct:+.1f}%），请结合赛程与身体状态人工确认。"
+        )
 
     return {
-        "illustrative": n_obs < 3 or d.get("rsi_mod") is None,
+        "illustrative": is_illustrative,
+        "operating_mode": operating_mode,
+        "has_measured_daily_loads": has_measured_daily_loads,
+        "load_source": "measured_daily_loads" if has_measured_daily_loads else "assumed_4day_weekly_pattern",
+        "formal_recommendation_eligible": formal_eligible,
+        "recommended_race_day": best_offset if formal_eligible else None,
+        "recommended_window_days": exp_window if formal_eligible else None,
+        "exploratory_model_peak_day": best_offset,
         "tau_fitness_days": round(tau1, 1),
         "tau_fatigue_days": round(tau2, 1),
         "k1_fitness": round(k1, 4),
         "k2_fatigue": round(k2, 4),
         "fit_rmse": round(rmse, 4),
         "optimal_taper_day": best_offset,
-        "optimal_window_days": [max(1, best_offset - 2), min(14, best_offset + 1)],
+        "optimal_window_days": exp_window,
         "peak_predicted_rsimod": round(peak_rsimod, 3),
         "predicted_gain_pct": round(gain_pct, 1),
         "series": {
@@ -1982,15 +2308,20 @@ def _fit_banister_ode_tapering(
             "fatigue": [round(float(v), 2) for v in h],
             "predicted_rsimod": [round(float(v), 3) for v in p],
             "daily_load": [round(float(v), 2) for v in w],
+            "daily_load_is_assumed": not has_measured_daily_loads,
             "observed_points": [
-                {"rel_day": int(od - t0), "rsimod": round(float(oy), 3)}
-                for od, oy in zip(obs_days, obs_y)
+                {
+                    "rel_day": int(m["day_idx"] - t0),
+                    "rsimod": round(float(m["rsimod"]), 3),
+                    "test_date": m["test_date"],
+                    "point_type": "synthetic_anchor" if m["synthetic"] else "measured_observation",
+                    "has_measured_rpe": m["has_measured_rpe"],
+                    "has_measured_vbt": m["has_measured_vbt"],
+                }
+                for m in obs_meta
             ],
         },
-        "summary": ("同测法历史数据不足，暂不作个人赛前减量预测。"
-                    if n_obs < 3 or d.get("rsi_mod") is None else
-                    f"按周间隔和预设负荷拟合，仅供探索。模型峰值在第 +{best_offset} 天，"
-                    f"相对模型当前值变化 {gain_pct:+.1f}%。"),
+        "summary": summary_txt,
     }
 
 

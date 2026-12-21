@@ -87,10 +87,11 @@ class TestBiomechanicsWorkbench(unittest.TestCase):
     def test_reference_profile_a_math_and_p0_veto(self):
         # Exact values from Reference Profile A
         p_a = {
+            "sex": "male",
             "bw_kg": 78.0, "sq_1rm": 160, "dl_1rm": 190, "pc_1rm": 92,
             "imtp_pf_bw": 5.20, "imtp_250_pct": 68, "imtp_rfd": 9200,
-            "cmj_pf_bw": 2.81, "cmj_h_cm": 46.0, "cmj_ttt_ms": 830, "cmj_asym_ecc": 16.4,
-            "sj_h_cm": 41.0, "dj30_rsi_ft": 2.15, "dj30_ct_ms": 186, "dj45_rsi_ft": 1.82,
+            "cmj_pf_bw": 2.81, "cmj_h_cm": 46.0, "cmj_height_method": "impulse", "cmj_ttt_ms": 830, "cmj_asym_ecc": 16.4,
+            "sj_h_cm": 41.0, "sj_height_method": "impulse", "dj30_rsi_ft": 2.15, "dj30_ct_ms": 186, "dj45_rsi_ft": 1.82,
             "sldj_l_h_cm": 24.2, "sldj_l_ct_ms": 220, "sldj_r_h_cm": 19.4, "sldj_r_ct_ms": 266,
             "sl_asym_override": 17.5, "sdi_10_pct": 14.0, "tts_30_ms": 1580, "land_pf_bw": 4.45,
         }
@@ -126,7 +127,7 @@ class TestBiomechanicsWorkbench(unittest.TestCase):
         self.assertIsNotNone(diag_l2["derived"]["dsi"])
         self.assertTrue(diag_l2["l2_5d24_code"]["code"].startswith("5D24-"))
 
-        # L3: only CMJ -> freezes macro archetype & outputs readiness multipliers
+        # L3: only CMJ -> freezes macro archetype; separates production exploratory score from research_legacy auto-cut
         hist = [
             {"rsi_mod": 0.62, "dj30_rsi_ft": 2.65},
             {"rsi_mod": 0.63, "dj30_rsi_ft": 2.68},
@@ -138,9 +139,18 @@ class TestBiomechanicsWorkbench(unittest.TestCase):
         self.assertEqual(diag_l3["tier"]["tier"], "L3")
         self.assertTrue(diag_l3["archetype"]["frozen_l3"])
         self.assertEqual(diag_l3["archetype"]["code"], "A01")
-        self.assertTrue(diag_l3["gates"]["bayesian_fatigue"]["triggered"])
+        self.assertTrue(diag_l3["gates"]["bayesian_fatigue"]["exploratory_only"])
         self.assertGreater(diag_l3["gates"]["bayesian_fatigue"]["posterior_prob_pct"], 85.0)
-        self.assertEqual(diag_l3["gates"]["bayesian_fatigue"]["volume_coeff"], 0.70)
+        self.assertFalse(diag_l3["gates"]["bayesian_fatigue"]["triggered"])
+        self.assertEqual(diag_l3["gates"]["bayesian_fatigue"]["volume_coeff"], 1.0)
+
+        # Explicit research_legacy mode reproduces historical mathematical volume_coeff=0.70
+        diag_l3_legacy = run_full_diagnosis(
+            l3_fatigued, history_sessions=hist, last_macro_archetype=macro, operating_mode="research_legacy"
+        )
+        self.assertTrue(diag_l3_legacy["gates"]["bayesian_fatigue"]["triggered"])
+        self.assertGreater(diag_l3_legacy["gates"]["bayesian_fatigue"]["posterior_prob_pct"], 85.0)
+        self.assertEqual(diag_l3_legacy["gates"]["bayesian_fatigue"]["volume_coeff"], 0.70)
 
     def test_channel_b_waveform_and_mfdxa_hidden_desync(self):
         # Compare healthy symmetric waveform vs hidden 12ms micro-lag waveform (both have <3% propulsive asym!)
@@ -173,9 +183,15 @@ class TestBiomechanicsWorkbench(unittest.TestCase):
         self.assertTrue(res_sj_cheat["dirty_data_checks"]["sj_cheat_flag"])
 
     def test_end_to_end_http_api_and_mahalanobis_hidden_case(self):
+        from tests.fixtures_demo import seed_full_test_squad
         with tempfile.TemporaryDirectory() as tmp:
+            # Verify formal empty DB has 0 athletes before explicitly loading fictional test squad
+            empty_svc = WorkbenchService(db_path=Path(tmp) / "empty.db")
+            self.assertEqual(len(empty_svc.db.list_athletes()), 0)
+
             db_path = Path(tmp) / "test.db"
             service = WorkbenchService(db_path=db_path)
+            seed_full_test_squad(service.db)
             httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service))
             port = httpd.server_address[1]
             thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -191,24 +207,55 @@ class TestBiomechanicsWorkbench(unittest.TestCase):
                     self.assertEqual(squad["counts"]["total"], 7)
                     self.assertIsNotNone(squad["squad_confidence_ellipse"])
 
-                # 2. Hidden Mahalanobis Case ATH_E (each single metric < redline, yet D_M^2 > 13.28 triggers veto!)
+                # 2. Hidden Mahalanobis Case ATH_E:
+                #    In default production mode, D_M^2 > 13.28 flags exploratory warning/review WITHOUT stop-training veto or chi-square p_value.
                 with urllib.request.urlopen(f"{base}/api/v1/athletes/ATH_E/analysis") as r:
                     ath_e = json.loads(r.read().decode("utf-8"))
                     gate_a = ath_e["diagnosis"]["gates"]["safety_mahalanobis"]
-                    self.assertTrue(gate_a["veto"])
+                    self.assertFalse(gate_a["veto"])
+                    self.assertTrue(gate_a["warning"])
                     self.assertTrue(gate_a["mahalanobis_only_hidden"])
+                    self.assertIsNone(gate_a["p_value"])
                     self.assertGreater(gate_a["d_m2"], 13.28)
-                    # ODE solver check
+                    # Explicit research_legacy mode reproduces legacy mathematical veto + chi-square tail p_value
+                    ath_e_leg = run_full_diagnosis(
+                        ath_e["diagnosis"]["normalized_input"],
+                        operating_mode="research_legacy",
+                    )["gates"]["safety_mahalanobis"]
+                    self.assertTrue(ath_e_leg["veto"])
+                    self.assertIsNotNone(ath_e_leg["p_value"])
+                    # ODE solver check (exploratory when daily loads are assumed)
                     ode = ath_e["diagnosis"]["ode_tapering"]
                     self.assertGreater(ode["tau_fitness_days"], ode["tau_fatigue_days"])
                     self.assertTrue(1 <= ode["optimal_taper_day"] <= 14)
+                    self.assertFalse(ode["formal_recommendation_eligible"])
+                    self.assertIsNone(ode["recommended_race_day"])
 
-                # 3. Coach Rejection Persistence
-                req = urllib.request.Request(
+                # 3. Coach Rejection Persistence (NULL wildcard session rejected with 422; concrete session_id required)
+                with urllib.request.urlopen(f"{base}/api/v1/athletes/ATH_A/analysis") as r_a0:
+                    ath_a0 = json.loads(r_a0.read().decode("utf-8"))
+                    sid_a = ath_a0["session_id"]
+                req_null = urllib.request.Request(
                     f"{base}/api/v1/prescription/decision",
                     data=json.dumps({
                         "athlete_id": "ATH_A",
                         "session_id": None,
+                        "rule_id": "P1_IGNITION_RFD",
+                        "status": "rejected",
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as null_err:
+                    urllib.request.urlopen(req_null)
+                self.assertEqual(null_err.exception.code, 422)
+                null_err.exception.close()
+
+                req = urllib.request.Request(
+                    f"{base}/api/v1/prescription/decision",
+                    data=json.dumps({
+                        "athlete_id": "ATH_A",
+                        "session_id": sid_a,
                         "rule_id": "P1_IGNITION_RFD",
                         "status": "rejected",
                         "reason": "比赛周暂缓主项变更",

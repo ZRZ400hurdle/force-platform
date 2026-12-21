@@ -139,11 +139,12 @@ def phase_windows(waveform):
     return windows
 
 
-def _reason(d, gate, readiness=None, sex="male"):
+def _reason(d, gate, readiness=None, sex=None):
     rd = readiness or {}
     is_red = bool(gate["veto"] or rd.get("light") == "RED")
     if not is_red:
         return ""
+    ref_sex = sex if sex in ("male", "female") else "male"
     if gate["veto"]:
         if d.get("tts_30_ms") is not None and d["tts_30_ms"] > 1300:
             return f"落地后 {d['tts_30_ms'] / 1000:.2f} 秒才站稳，今天先减少冲击。"
@@ -158,7 +159,7 @@ def _reason(d, gate, readiness=None, sex="male"):
                 return f"{label}左右差 {abs(d[key]):.1f}%，先复查两侧出力。"
         if gate.get("mahalanobis_only_hidden"):
             return "单项差距不大，但左右差和落地指标同时偏离，先复查动作。"
-        usr_danger = float(get_tier_spec("usr", sex)["danger"])
+        usr_danger = float(get_tier_spec("usr", ref_sex)["danger"])
         if d.get("usr") is not None and d["usr"] < usr_danger:
             return "弱侧单脚反弹跟不上双脚反弹，先复查单腿支撑。"
         return "落地冲击偏大且站稳偏慢，今天先减少冲击。"
@@ -168,8 +169,9 @@ def _reason(d, gate, readiness=None, sex="male"):
 def _rebound(diag, payload):
     detail = diag["hop10_detail"]
     d = diag["derived"]
-    sex = diag.get("normalized_input", {}).get("sex", "male")
-    sdi_reg, _ = get_tier_pair("sdi_10_pct", sex)
+    raw_sex = diag.get("normalized_input", {}).get("sex")
+    ref_sex = raw_sex if raw_sex in ("male", "female") else "male"
+    sdi_reg, _ = get_tier_pair("sdi_10_pct", ref_sex)
     hops = [h for h in detail.get("hops", ()) if not h.get("excluded_hop1")]
     sdi = number(d.get("sdi_10_pct"))
     out = []
@@ -224,7 +226,7 @@ def build_radar(diag, payload, history, date, channel, waveform=None):
         "phase_windows": phase_windows(waveform) if wave_eligible and waveform else {},
         "has_wave": bool(wave_eligible and (waveform or {}).get("series")),
         "safety": {"veto": is_red, "gate_a_veto": gate["veto"], "warning": is_warn,
-                   "light": rd.get("light"), "reason": _reason(d, gate, rd, sex=norm.get("sex", "male"))},
+                   "light": rd.get("light"), "reason": _reason(d, gate, rd, sex=norm.get("sex"))},
         "rtp": rtp,
         "measures": collect_measures(diag, rtp, landing),
         "monitor": diag["standards"]["monitoring"].get("flag"),

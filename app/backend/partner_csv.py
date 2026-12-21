@@ -28,7 +28,9 @@ from .constants import G_ACCEL
 from .signal_core import (
     auto_tare_dual_plate,
     compute_bilateral_asymmetry,
+    compute_fixed_window_rfd,
     compute_tts_stability,
+    compute_window_impulses,
     cumulative_integrate,
     detect_cmj_action_cues,
     detect_opposite_plate_touch,
@@ -544,6 +546,10 @@ _META_KEY_MAP = {
     "sport_position": "sport_position", "sportposition": "sport_position", "position": "sport_position", "专项": "sport_position",
     "team": "team", "team_name": "team", "队伍": "team",
     "sex": "sex", "gender": "sex", "性别": "sex",
+    "external_session_id": "external_session_id", "session_id": "external_session_id", "external_test_id": "external_session_id",
+    "组测场次": "external_session_id", "场次编号": "external_session_id", "外部场次id": "external_session_id",
+    "batch_id": "batch_id", "batch": "batch_id", "批次": "batch_id", "批次编号": "batch_id",
+    "source_org": "source_org", "org_id": "source_org", "organization": "source_org", "机构": "source_org", "来源机构": "source_org",
 }
 
 
@@ -822,8 +828,13 @@ def parse_partner_csv(
         )
         eff_drop_for_key = round(float(drop_val), 2) if drop_val is not None else (30.0 if tt_canon in ("DJ", "TTS") else 0.0)
         eff_reb_for_key = int(target_reb or (5 if tt_canon == "POGO" else 0))
+        ext_sess_val = str(overrides.get("external_session_id") or row_meta.get("external_session_id") or file_meta.get("external_session_id") or "").strip()
+        batch_val = str(overrides.get("batch_id") or row_meta.get("batch_id") or file_meta.get("batch_id") or "").strip()
+        org_val = str(overrides.get("source_org") or row_meta.get("source_org") or file_meta.get("source_org") or "").strip()
+        time_val = str(row_meta.get("test_time") or file_meta.get("test_time") or "").strip()
+        sess_discrim = ext_sess_val or batch_val or time_val[:5]
 
-        base_key = (aid, t_date, f"{tt_canon}:{leg_canon or ''}:{eff_drop_for_key:g}:{eff_reb_for_key}", t_idx)
+        base_key = (aid, t_date, f"{org_val}|{sess_discrim}|{tt_canon}:{leg_canon or ''}:{eff_drop_for_key:g}:{eff_reb_for_key}", t_idx)
         cur_t_check = tl_v if tl_v is not None else tr_v
         if cur_t_check is not None and base_key in last_time_by_base:
             if cur_t_check < last_time_by_base[base_key] - 1e-4:
@@ -867,6 +878,9 @@ def parse_partner_csv(
                 ),
                 "team": overrides.get("team") or row_meta.get("team") or file_meta.get("team") or "",
                 "sex": overrides.get("sex") or row_meta.get("sex") or file_meta.get("sex") or None,
+                "external_session_id": ext_sess_val or None,
+                "batch_id": batch_val or None,
+                "source_org": org_val,
                 "bare_time_left": False,
                 "bare_time_right": False,
                 "t_left": [],
@@ -1029,47 +1043,9 @@ def _segmented_rfd(
     fs: float,
     t_s: np.ndarray | None = None,
 ) -> dict[str, float | None]:
-    """Compute 0-50ms, 0-100ms, 0-150ms average RFD (N/s) from phase start using real timestamps when available."""
-    out: dict[str, float | None] = {}
-    if end_idx <= start_idx or start_idx < 0 or end_idx >= fz_tot.size or fs <= 0:
-        return {f"rfd_0_{w_ms}_n_s": None for w_ms in (50, 100, 150)}
-    f0 = float(fz_tot[start_idx])
-    if t_s is not None and t_s.size == fz_tot.size:
-        seg_t = t_s[start_idx : end_idx + 1]
-        seg_f = fz_tot[start_idx : end_idx + 1]
-        t0 = float(seg_t[0])
-        dur_s = float(seg_t[-1] - t0)
-        max_gap_s = max(0.025, 2.5 / fs)
-        seg_dt = np.diff(seg_t)
-        for w_ms in (50, 100, 150):
-            w_s = w_ms / 1000.0
-            key = f"rfd_0_{w_ms}_n_s"
-            if dur_s + 1e-9 < w_s:
-                out[key] = None
-                continue
-            t_target = t0 + w_s
-            hi = int(np.searchsorted(seg_t, t_target, side="right"))
-            if hi > 1 and np.any(seg_dt[: min(hi, seg_dt.size)] > max_gap_s):
-                out[key] = None
-                continue
-            fw = float(np.interp(t_target, seg_t, seg_f))
-            out[key] = (fw - f0) / w_s
-        return out
-
-    dur_s = (end_idx - start_idx) / fs
-    for w_ms in (50, 100, 150):
-        w_s = w_ms / 1000.0
-        key = f"rfd_0_{w_ms}_n_s"
-        if dur_s + 1e-9 < w_s:
-            out[key] = None
-        else:
-            target_pos = start_idx + w_s * fs
-            i_lo = int(math.floor(target_pos))
-            i_hi = min(fz_tot.size - 1, i_lo + 1)
-            frac = target_pos - i_lo
-            fw = float(fz_tot[i_lo]) * (1.0 - frac) + float(fz_tot[i_hi]) * frac
-            out[key] = (fw - f0) / w_s
-    return out
+    """Compute 0-50ms, 0-100ms, 0-150ms average RFD (N/s) via shared signal_core fixed-window interpolator."""
+    res = compute_fixed_window_rfd(fz_tot, start_idx, end_idx, fs, windows_ms=(50, 100, 150), t_s=t_s)
+    return {f"rfd_0_{w_ms}_n_s": res.get(f"rfd_0_{w_ms}_n_s") for w_ms in (50, 100, 150)}
 
 
 def _build_downsampled_series(
@@ -1554,10 +1530,14 @@ def _analyze_single_trial(
             pp_w_kg = float(np.max(prop_f * prop_v)) / bw_kg
             rfd_sj = _segmented_rfd(fz_tot, idx_prop_start, idx_to, fs, t_s=t_s)
 
-            # Use total per-plate propulsive impulse (immune to 0.5*BW bias & negative-value distortion)
-            j_con_l = integrate_series(fz_l[idx_prop_start : idx_to + 1], t_s=t_prop, dt=dt)
-            j_con_r = integrate_series(fz_r[idx_prop_start : idx_to + 1], t_s=t_prop, dt=dt)
-            con_asym_sj = bilateral_asymmetry(j_con_l, j_con_r)
+            # Compute gross and net per-plate propulsive impulse independently (never copy gross into net!)
+            sj_imp = compute_window_impulses(
+                fz_l, fz_r, idx_prop_start, idx_to, t_s=t_s, dt=dt, bw_n=bw_n, q_start=q_start, q_end=q_end
+            )
+            con_asym_sj = bilateral_asymmetry(sj_imp["gross"]["left"], sj_imp["gross"]["right"])
+            con_net_asym_sj = bilateral_asymmetry(
+                sj_imp["net_equal_half_bw"]["left"], sj_imp["net_equal_half_bw"]["right"]
+            )
 
             if tt == "SL_SJ" and channel_info:
                 if _check_sl_touch(idx_onset - int(round(0.20 * fs)), idx_land + int(round(0.50 * fs)), bw_n):
@@ -1588,7 +1568,7 @@ def _analyze_single_trial(
             metrics["events_s"]["onset_s"] = round(float(t_s[idx_onset]), 4)
             if tt != "SL_SJ":
                 metrics["bilateral"]["concentric_impulse"] = con_asym_sj
-                metrics["bilateral"]["concentric_net_impulse"] = con_asym_sj
+                metrics["bilateral"]["concentric_net_impulse"] = con_net_asym_sj
 
             phases_ms.update(
                 onset=0.0,
@@ -1630,18 +1610,24 @@ def _analyze_single_trial(
         thresh = max(15.0, 5.0 * sigma_q)
         search_start = q_end if q_start == 0 else (q_start + (q_end - q_start) // 2)
         # A postural adjustment followed by a new quiet plateau is not jump onset.
-        # Restart the search in the last sustained standing segment before takeoff.
+        # Only advance when there is a distinct second standing plateau starting after q_end.
         stable = _runs_bool(np.abs(fz_tot[:idx_to] - bw_n) <= max(32, .045 * bw_n), round(.35 * fs))
-        if stable:
+        if len(stable) >= 2 and stable[-1][0] > q_end:
             a, b = stable[-1]
             search_start = max(search_start, a + (b - a) // 2)
-        search_end = max(search_start + 1, idx_to - int(round(0.10 * fs)))
-        win_sus = max(10, int(round(0.020 * fs)))
+        search_end = max(search_start + 1, idx_to - int(round(0.08 * fs)))
+        win_sus = max(5, int(round(0.020 * fs)))
         idx_onset = None
         for i in range(search_start, max(search_start, search_end - win_sus + 1)):
             if np.all(np.abs(fz_tot[i : i + win_sus] - bw_n) > thresh):
                 idx_onset = max(q_start + (q_end - q_start) // 2, i - int(round(0.025 * fs)))
                 break
+        if idx_onset is None:
+            soft_thresh = max(10.0, 3.0 * sigma_q)
+            for i in range(search_start, max(search_start, idx_to - win_sus + 1)):
+                if np.all(np.abs(fz_tot[i : i + win_sus] - bw_n) > soft_thresh):
+                    idx_onset = max(q_start + (q_end - q_start) // 2, i - int(round(0.025 * fs)))
+                    break
 
         if idx_onset is None or (idx_to - idx_onset) < int(round(0.12 * fs)):
             metrics["h_ft_cm"] = None
@@ -1733,9 +1719,15 @@ def _analyze_single_trial(
         if tt in ("CMJ", "CMJA"):
             metrics["cmj_pf_l_n"] = round(float(np.max(fz_l[idx_brake_end:idx_to + 1])), 2)
             metrics["cmj_pf_r_n"] = round(float(np.max(fz_r[idx_brake_end:idx_to + 1])), 2)
-            j_brake_l = integrate_series(fz_l[idx_unw_end : idx_brake_end + 1], t_s=t_brake, dt=dt)
-            j_brake_r = integrate_series(fz_r[idx_unw_end : idx_brake_end + 1], t_s=t_brake, dt=dt)
-            metrics["bilateral"]["braking_impulse"] = bilateral_asymmetry(j_brake_l, j_brake_r)
+            br_imp = compute_window_impulses(
+                fz_l, fz_r, idx_unw_end, idx_brake_end, t_s=t_s, dt=dt, bw_n=bw_n, q_start=q_start, q_end=q_end
+            )
+            metrics["bilateral"]["braking_impulse"] = bilateral_asymmetry(
+                br_imp["gross"]["left"], br_imp["gross"]["right"]
+            )
+            metrics["bilateral"]["braking_net_impulse"] = bilateral_asymmetry(
+                br_imp["net_equal_half_bw"]["left"], br_imp["net_equal_half_bw"]["right"]
+            )
             metrics["bilateral"]["braking_peak_force"] = bilateral_asymmetry(
                 float(np.max(fz_l[idx_unw_end : idx_brake_end + 1])),
                 float(np.max(fz_r[idx_unw_end : idx_brake_end + 1])),
@@ -1745,11 +1737,15 @@ def _analyze_single_trial(
                 float(np.max(fz_l[idx_brake_end : idx_to + 1] * prop_v_pos)),
                 float(np.max(fz_r[idx_brake_end : idx_to + 1] * prop_v_pos)),
             )
-            j_con_l = integrate_series(fz_l[idx_brake_end : idx_to + 1], t_s=t_prop, dt=dt)
-            j_con_r = integrate_series(fz_r[idx_brake_end : idx_to + 1], t_s=t_prop, dt=dt)
-            con_bil = bilateral_asymmetry(j_con_l, j_con_r)
-            metrics["bilateral"]["concentric_impulse"] = con_bil
-            metrics["bilateral"]["concentric_net_impulse"] = con_bil
+            con_imp = compute_window_impulses(
+                fz_l, fz_r, idx_brake_end, idx_to, t_s=t_s, dt=dt, bw_n=bw_n, q_start=q_start, q_end=q_end
+            )
+            metrics["bilateral"]["concentric_impulse"] = bilateral_asymmetry(
+                con_imp["gross"]["left"], con_imp["gross"]["right"]
+            )
+            metrics["bilateral"]["concentric_net_impulse"] = bilateral_asymmetry(
+                con_imp["net_equal_half_bw"]["left"], con_imp["net_equal_half_bw"]["right"]
+            )
 
         # Extra CMJ biomechanical detail for Channel B compatibility
         concentric_net_arr = seg_f[rel_brake_end:] - bw_n
@@ -2657,6 +2653,7 @@ def _aggregate_athlete_day(
         "bw_kg": round(eff_bw_kg, 2) if eff_bw_kg is not None else None,
         "cmj_protocol": cmj_protocol,
         "cmj_height_method": "impulse" if primary_cmj is not None else "unspecified",
+        "sj_height_method": "impulse" if best_sj is not None else "unspecified",
         "sj_qc_status": sj_qc_status,
         "tts_qc_status": tts_qc_status,
     }
@@ -3004,24 +3001,99 @@ def process_partner_csv(
                           sj_min_quiet_s=sj_min_quiet_s)
 
 
-def process_trials(parsed, *, bw_kg_override=None, allow_light_smooth=False, sj_min_quiet_s=0.8):
-    """Pool compatible files before mass calibration and trial selection."""
-    raw_trials = parsed["trials"]
+def _parse_clock_minutes(raw_time: Any) -> float | None:
+    s = str(raw_time or "").strip()
+    if not s:
+        return None
+    m = re.search(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", s)
+    if not m:
+        return None
+    hh, mm, ss = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+    if not (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59):
+        return None
+    return hh * 60.0 + mm + ss / 60.0
 
-    # Group raw trials by (athlete_id, test_date) for same-day mass calibration, drift detection & DJ/TTS backfill
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    group_order: list[tuple[str, str]] = []
-    for rt in raw_trials:
-        g_key = (rt["athlete_id"], rt["test_date"])
+
+def _assign_session_buckets(
+    raw_trials: list[dict[str, Any]],
+) -> tuple[dict[tuple[str, str, str], list[dict[str, Any]]], list[tuple[str, str, str]], set[tuple[str, str, str]]]:
+    """
+    Group raw trials into group-test sessions without opening one session per movement
+    and without merging morning and evening training on the same date.
+    """
+    untagged_by_day: dict[tuple[str, str, str], list[tuple[float, int]]] = {}
+    for idx_rt, rt in enumerate(raw_trials):
+        ext = str(rt.get("external_session_id") or "").strip()
+        bat = str(rt.get("batch_id") or "").strip()
+        if ext or bat:
+            continue
+        org = str(rt.get("source_org") or "").strip()
+        mins = _parse_clock_minutes(rt.get("test_time"))
+        if mins is not None:
+            untagged_by_day.setdefault((org, rt["athlete_id"], rt["test_date"]), []).append((mins, idx_rt))
+
+    trial_window_tag: dict[int, str] = {}
+    ambiguous_keys: set[tuple[str, str, str]] = set()
+    for (org, aid, tdate), timed_list in untagged_by_day.items():
+        if len(timed_list) < 2:
+            continue
+        ordered = sorted(timed_list, key=lambda x: x[0])
+        cluster_id = 0
+        clusters: list[tuple[int, int]] = [(cluster_id, ordered[0][1])]
+        for prev_t, cur_t in zip(ordered, ordered[1:]):
+            if cur_t[0] - prev_t[0] >= 180.0:
+                cluster_id += 1
+            clusters.append((cluster_id, cur_t[1]))
+        if cluster_id > 0:
+            for cid, orig_idx in clusters:
+                tag = f"{org}|win:{cid}"
+                trial_window_tag[orig_idx] = tag
+                ambiguous_keys.add((aid, tdate, tag))
+
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    group_order: list[tuple[str, str, str]] = []
+    indexed_trials = list(enumerate(raw_trials))
+    indexed_trials.sort(key=lambda pair: (
+        str(pair[1].get("source_org") or ""),
+        pair[1]["athlete_id"],
+        pair[1]["test_date"],
+        str(pair[1].get("external_session_id") or ""),
+        str(pair[1].get("batch_id") or ""),
+        str(pair[1].get("test_time") or ""),
+        pair[1]["test_type"],
+        str(pair[1].get("leg_label") or ""),
+        int(pair[1]["trial_index"]),
+        pair[0],
+    ))
+    for orig_idx, rt in indexed_trials:
+        org = str(rt.get("source_org") or "").strip()
+        ext = str(rt.get("external_session_id") or "").strip()
+        bat = str(rt.get("batch_id") or "").strip()
+        if ext:
+            s_tag = f"{org}|ext:{ext}"
+        elif bat:
+            s_tag = f"{org}|batch:{bat}"
+        elif orig_idx in trial_window_tag:
+            s_tag = trial_window_tag[orig_idx]
+        else:
+            s_tag = f"{org}|day"
+        g_key = (rt["athlete_id"], rt["test_date"], s_tag)
         if g_key not in groups:
             groups[g_key] = []
             group_order.append(g_key)
         groups[g_key].append(rt)
+    return groups, group_order, ambiguous_keys
+
+
+def process_trials(parsed, *, bw_kg_override=None, allow_light_smooth=False, sj_min_quiet_s=0.8):
+    """Pool compatible files before mass calibration and trial selection."""
+    raw_trials = parsed["trials"]
+    groups, group_order, ambiguous_keys = _assign_session_buckets(raw_trials)
 
     athlete_sessions: list[dict[str, Any]] = []
 
     for g_key in group_order:
-        aid, t_date = g_key
+        aid, t_date, s_tag = g_key
         g_trials = groups[g_key]
 
         # Pass 1: Calibrate standing body mass on standing-start jump trials
@@ -3152,6 +3224,27 @@ def process_trials(parsed, *, bw_kg_override=None, allow_light_smooth=False, sj_
             fallback_meta=g_trials[0],
         )
         agg["trials"] = analyzed_trials
+        times_valid = sorted(str(t.get("test_time") or "").strip() for t in g_trials if str(t.get("test_time") or "").strip())
+        first_time = times_valid[0] if times_valid else ""
+        ext_id = next((str(t["external_session_id"]).strip() for t in g_trials if t.get("external_session_id")), None)
+        bat_id = next((str(t["batch_id"]).strip() for t in g_trials if t.get("batch_id")), None)
+        src_org = next((str(t["source_org"]).strip() for t in g_trials if t.get("source_org")), "")
+        agg["session_key"] = s_tag
+        agg["session_time"] = first_time
+        agg["external_session_id"] = ext_id
+        agg["batch_id"] = bat_id
+        agg["source_org"] = src_org
+        agg["same_day_ambiguous_sessions"] = g_key in ambiguous_keys
+        if first_time:
+            agg["workbench_payload"]["session_time"] = first_time
+        if ext_id:
+            agg["workbench_payload"]["external_session_id"] = ext_id
+        if bat_id:
+            agg["workbench_payload"]["batch_id"] = bat_id
+        if src_org:
+            agg["workbench_payload"]["source_org"] = src_org
+        if g_key in ambiguous_keys:
+            agg["workbench_payload"]["same_day_ambiguous_sessions"] = True
         athlete_sessions.append(agg)
 
     return {

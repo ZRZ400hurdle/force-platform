@@ -558,3 +558,398 @@ def detect_cmj_action_cues(
             })
 
     return cues
+
+
+SIGNAL_ALGORITHM_VERSION = "fp-signal-v2"
+
+
+def detect_timestamp_gaps(
+    t_s: np.ndarray | None,
+    fs: float,
+    start_idx: int = 0,
+    end_idx: int | None = None,
+) -> dict[str, Any]:
+    """Detect wireless/USB timestamp dropout gaps inside [start_idx, end_idx]."""
+    if t_s is None or not (math.isfinite(fs) and fs > 0):
+        return {"has_gap": False, "max_gap_s": 0.0, "gap_count": 0}
+    ts = np.asarray(t_s, dtype=np.float64).ravel()
+    if ts.size < 2:
+        return {"has_gap": False, "max_gap_s": 0.0, "gap_count": 0}
+    lo = max(0, int(start_idx))
+    hi = ts.size - 1 if end_idx is None else min(ts.size - 1, int(end_idx))
+    if hi <= lo:
+        return {"has_gap": False, "max_gap_s": 0.0, "gap_count": 0}
+    dts = np.diff(ts[lo : hi + 1])
+    expected_dt = 1.0 / fs
+    gap_thresh_s = max(0.025, 3.0 * expected_dt)
+    bad = dts > gap_thresh_s
+    return {
+        "has_gap": bool(np.any(bad)),
+        "max_gap_s": float(np.max(dts)) if dts.size else 0.0,
+        "gap_count": int(np.sum(bad)),
+        "threshold_s": gap_thresh_s,
+    }
+
+
+def compute_window_impulses(
+    fz_l: np.ndarray | None,
+    fz_r: np.ndarray | None,
+    start_idx: int,
+    end_idx: int,
+    *,
+    t_s: np.ndarray | None = None,
+    dt: float = 0.001,
+    bw_n: float | None = None,
+    q_start: int = 0,
+    q_end: int = 0,
+) -> dict[str, Any]:
+    """
+    Compute per-plate impulses and bilateral asymmetries over inclusive [start_idx, end_idx]
+    with explicit separation of:
+      - gross:               J = ∫ F_side(t) dt  (project primary display default)
+      - net_equal_half_bw:   J_net = ∫ (F_side(t) - 0.5 * BW) dt
+      - net_plate_quiet_mean: J_net_q = ∫ (F_side(t) - mean(F_side[q_start:q_end])) dt
+
+    Never fabricates 0.0% symmetry when net impulse is negative, zero, single-sided, or gapped.
+    """
+    empty_side = compute_bilateral_asymmetry(None, None)
+    if fz_l is None or fz_r is None:
+        return {
+            "status": "single_channel_or_missing",
+            "reason": "MISSING_DUAL_CHANNELS",
+            "algorithm_version": SIGNAL_ALGORITHM_VERSION,
+            "gross": dict(empty_side, baseline_mode="zero"),
+            "net_equal_half_bw": dict(empty_side, baseline_mode="equal_half_bw"),
+            "net_plate_quiet_mean": dict(empty_side, baseline_mode="plate_quiet_mean"),
+        }
+    l_arr = np.asarray(fz_l, dtype=np.float64).ravel()
+    r_arr = np.asarray(fz_r, dtype=np.float64).ravel()
+    if l_arr.size != r_arr.size:
+        raise ValueError("左右板力值序列长度不一致。")
+    a = int(start_idx)
+    b = int(end_idx)
+    if a < 0 or b >= l_arr.size or (b - a) < 1:
+        return {
+            "status": "invalid_window",
+            "reason": "WINDOW_TOO_SHORT_OR_OUT_OF_RANGE",
+            "algorithm_version": SIGNAL_ALGORITHM_VERSION,
+            "gross": dict(empty_side, baseline_mode="zero"),
+            "net_equal_half_bw": dict(empty_side, baseline_mode="equal_half_bw"),
+            "net_plate_quiet_mean": dict(empty_side, baseline_mode="plate_quiet_mean"),
+        }
+
+    fs_est = (1.0 / dt) if (math.isfinite(dt) and dt > 0) else 1000.0
+    t_win = None
+    if t_s is not None:
+        ts_full = np.asarray(t_s, dtype=np.float64).ravel()
+        if ts_full.size != l_arr.size:
+            raise ValueError("积分时间轴长度与力值序列不一致。")
+        gap_info = detect_timestamp_gaps(ts_full, fs_est, a, b)
+        t_win = ts_full[a : b + 1]
+    else:
+        gap_info = {"has_gap": False, "max_gap_s": 0.0, "gap_count": 0}
+
+    l_seg = l_arr[a : b + 1]
+    r_seg = r_arr[a : b + 1]
+
+    j_gross_l = integrate_series(l_seg, t_s=t_win, dt=dt)
+    j_gross_r = integrate_series(r_seg, t_s=t_win, dt=dt)
+
+    if bw_n is not None and math.isfinite(bw_n) and bw_n > 0:
+        half_bw = 0.5 * float(bw_n)
+        j_eq_l = integrate_series(l_seg - half_bw, t_s=t_win, dt=dt)
+        j_eq_r = integrate_series(r_seg - half_bw, t_s=t_win, dt=dt)
+    else:
+        half_bw = None
+        j_eq_l = None
+        j_eq_r = None
+
+    if 0 <= q_start < q_end <= l_arr.size and (q_end - q_start) >= 5:
+        base_ql = float(np.mean(l_arr[q_start:q_end]))
+        base_qr = float(np.mean(r_arr[q_start:q_end]))
+        j_q_l = integrate_series(l_seg - base_ql, t_s=t_win, dt=dt)
+        j_q_r = integrate_series(r_seg - base_qr, t_s=t_win, dt=dt)
+    else:
+        base_ql = None
+        base_qr = None
+        j_q_l = None
+        j_q_r = None
+
+    if gap_info["has_gap"]:
+        def _gap_wrap(jl: float | None, jr: float | None, mode: str) -> dict[str, Any]:
+            return {
+                **empty_side,
+                "left": jl,
+                "right": jr,
+                "baseline_mode": mode,
+                "status": "gap_review",
+                "reason": "TIMESTAMP_GAP_IN_WINDOW",
+            }
+        return {
+            "status": "gap_review",
+            "reason": "TIMESTAMP_GAP_IN_WINDOW",
+            "max_gap_s": gap_info["max_gap_s"],
+            "algorithm_version": SIGNAL_ALGORITHM_VERSION,
+            "gross": _gap_wrap(j_gross_l, j_gross_r, "zero"),
+            "net_equal_half_bw": _gap_wrap(j_eq_l, j_eq_r, "equal_half_bw"),
+            "net_plate_quiet_mean": _gap_wrap(j_q_l, j_q_r, "plate_quiet_mean"),
+        }
+
+    def _pack(jl: float | None, jr: float | None, mode: str, b_l: float | None, b_r: float | None) -> dict[str, Any]:
+        asym = compute_bilateral_asymmetry(jl, jr)
+        reason = None
+        st = "valid"
+        if jl is None or jr is None:
+            st, reason = "unavailable", "MISSING_BASELINE"
+        elif asym["asym_pct"] is None:
+            if jl < 0 or jr < 0:
+                st, reason = "ungraded_negative_net", "NEGATIVE_NET_IMPULSE"
+            else:
+                st, reason = "ungraded_near_zero", "NEAR_ZERO_DENOMINATOR"
+        return {
+            **asym,
+            "baseline_mode": mode,
+            "baseline_left_n": b_l,
+            "baseline_right_n": b_r,
+            "status": st,
+            "reason": reason,
+        }
+
+    return {
+        "status": "valid",
+        "reason": None,
+        "algorithm_version": SIGNAL_ALGORITHM_VERSION,
+        "gross": _pack(j_gross_l, j_gross_r, "zero", 0.0, 0.0),
+        "net_equal_half_bw": _pack(j_eq_l, j_eq_r, "equal_half_bw", half_bw, half_bw),
+        "net_plate_quiet_mean": _pack(j_q_l, j_q_r, "plate_quiet_mean", base_ql, base_qr),
+    }
+
+
+def compute_fixed_window_rfd(
+    fz_tot: np.ndarray,
+    start_idx: int,
+    end_idx: int,
+    fs: float,
+    *,
+    windows_ms: tuple[int, ...] = (50, 100, 150),
+    t_s: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """
+    Compute fixed-window average RFD (F(t0 + w) - F(t0)) / w using exact timestamp interpolation.
+    Returns None (never extrapolated from shorter windows or full-phase averages) when phase duration
+    is shorter than w or an interior timestamp gap (> max(25 ms, 2.5/fs)) occurs within [t0, t0 + w].
+    """
+    f_arr = np.asarray(fz_tot, dtype=np.float64).ravel()
+    out: dict[str, Any] = {f"rfd_0_{w}_n_s": None for w in windows_ms}
+    reasons: dict[str, str | None] = {f"rfd_0_{w}_n_s": None for w in windows_ms}
+    if end_idx <= start_idx or start_idx < 0 or end_idx >= f_arr.size or not (math.isfinite(fs) and fs > 0):
+        for k in reasons:
+            reasons[k] = "INVALID_PHASE_BOUNDS"
+        out["reasons"] = reasons
+        return out
+
+    if t_s is not None:
+        ts_full = np.asarray(t_s, dtype=np.float64).ravel()
+        if ts_full.size != f_arr.size:
+            raise ValueError("RFD 时间轴长度与力序列不一致。")
+        seg_t = ts_full[start_idx : end_idx + 1]
+    else:
+        seg_t = np.arange(end_idx - start_idx + 1, dtype=np.float64) / float(fs)
+    seg_f = f_arr[start_idx : end_idx + 1]
+    t0 = float(seg_t[0])
+    f0 = float(seg_f[0])
+    dur_s = float(seg_t[-1] - t0)
+    seg_dt = np.diff(seg_t)
+    max_gap_s = max(0.025, 2.5 / float(fs))
+
+    for w_ms in windows_ms:
+        w_s = float(w_ms) / 1000.0
+        key = f"rfd_0_{w_ms}_n_s"
+        if dur_s + 1e-9 < w_s:
+            out[key] = None
+            reasons[key] = "WINDOW_TOO_SHORT"
+            continue
+        t_target = t0 + w_s
+        hi = int(np.searchsorted(seg_t, t_target, side="right"))
+        if hi > 1 and np.any(seg_dt[: min(hi, seg_dt.size)] > max_gap_s):
+            out[key] = None
+            reasons[key] = "TIMESTAMP_GAP_IN_WINDOW"
+            continue
+        fw = float(np.interp(t_target, seg_t, seg_f))
+        out[key] = (fw - f0) / w_s
+        out[f"force_at_{w_ms}ms_n"] = fw
+        reasons[key] = None
+    out["reasons"] = reasons
+    return out
+
+
+def classify_asymmetry_review_band(
+    asym_pct: float | None,
+    *,
+    method: str = "gross_impulse",
+) -> dict[str, Any]:
+    """
+    Single unified screening boundary for gross impulse bilateral asymmetry across
+    Standards, Quick Gateway (cross_inference), Coach Cards, and Exports:
+      - |asym| < 10.0%        -> screen='通过', quick_level='green', purpose='within_regular'
+      - 10.0% <= |asym| <= 15.0% -> screen='复核', quick_level='yellow', purpose='training_review'
+      - |asym| > 15.0%        -> screen='限制', quick_level='red', purpose='protective_hold'
+    """
+    if asym_pct is None or not math.isfinite(float(asym_pct)):
+        return {
+            "screen": "缺测",
+            "quick_level": "unknown",
+            "purpose": "unmeasured",
+            "method": method,
+            "review_threshold_pct": 10.0,
+            "hold_threshold_pct": 15.0,
+        }
+    gap = abs(float(asym_pct))
+    if gap > 15.0:
+        return {
+            "screen": "限制",
+            "quick_level": "red",
+            "purpose": "protective_hold",
+            "method": method,
+            "review_threshold_pct": 10.0,
+            "hold_threshold_pct": 15.0,
+        }
+    if gap >= 10.0:
+        return {
+            "screen": "复核",
+            "quick_level": "yellow",
+            "purpose": "training_review",
+            "method": method,
+            "review_threshold_pct": 10.0,
+            "hold_threshold_pct": 15.0,
+        }
+    return {
+        "screen": "通过",
+        "quick_level": "green",
+        "purpose": "within_regular",
+        "method": method,
+        "review_threshold_pct": 10.0,
+        "hold_threshold_pct": 15.0,
+    }
+
+
+def auto_segment_jump(
+    fz_tot: np.ndarray,
+    fs: float,
+    *,
+    t_s: np.ndarray | None = None,
+    proto_kind: str = "CMJ",
+    bw_override_n: float | None = None,
+    min_flight_s: float = 0.12,
+    g_accel: float = 9.80665,
+) -> dict[str, Any]:
+    """
+    Unified deterministic automatic jump event segmentation shared by Lab (waveform_engine)
+    and Quick Gateway (Trial) when operating on the same preprocessed force stream.
+    """
+    f_arr = np.asarray(fz_tot, dtype=np.float64).ravel()
+    n = f_arr.size
+    dt = 1.0 / float(fs)
+    ts = np.asarray(t_s, dtype=np.float64).ravel() if t_s is not None else (np.arange(n, dtype=np.float64) * dt)
+
+    min_fl_pts = max(8, int(round(min_flight_s * fs)))
+    closed_flights = [(a, b) for a, b in runs_bool(f_arr < 20.0, min_fl_pts) if b < n]
+    if closed_flights:
+        idx_to, idx_land = max(closed_flights, key=lambda pair: pair[1] - pair[0])
+        flight_found = True
+    else:
+        idx_to, idx_land = int(0.5 * n), int(0.8 * n)
+        flight_found = False
+
+    quiet_n = min(int(round(0.35 * fs)), max(25, n // 6))
+    q_start, q_end = 0, min(n, quiet_n)
+    first_seg = f_arr[q_start:q_end]
+    first_sd = float(np.std(first_seg, ddof=1)) if first_seg.size > 1 else 1.5
+    if (first_sd > 12.0 or float(np.mean(first_seg)) < 180.0) and idx_to > quiet_n + 20:
+        win_q = min(int(round(0.30 * fs)), max(25, idx_to // 3))
+        stride_q = max(1, int(round(0.01 * fs)))
+        best_sd = float("inf")
+        for s in range(0, idx_to - win_q + 1, stride_q):
+            seg = f_arr[s : s + win_q]
+            if float(np.mean(seg)) < 180.0:
+                continue
+            sd = float(np.std(seg, ddof=1)) if seg.size > 1 else 0.0
+            if sd < best_sd:
+                best_sd = sd
+                q_start, q_end = s, s + win_q
+        quiet_n = q_end - q_start
+
+    quiet_seg = f_arr[q_start:q_end]
+    rest_n = float(np.mean(quiet_seg)) if quiet_seg.size else 0.0
+    sigma_quiet = float(np.std(quiet_seg, ddof=1)) if quiet_seg.size > 1 else 1.5
+    bw_n = float(bw_override_n) if (bw_override_n is not None and bw_override_n > 0) else rest_n
+
+    thresh = max(15.0, 5.0 * sigma_quiet)
+    search_start = q_end if q_start == 0 else (q_start + quiet_n // 2)
+    stable = runs_bool(np.abs(f_arr[:idx_to] - rest_n) <= max(32.0, 0.045 * max(rest_n, 1.0)), max(10, int(round(0.35 * fs))))
+    if len(stable) >= 2 and stable[-1][0] > q_end:
+        sa, sb = stable[-1]
+        search_start = max(search_start, sa + (sb - sa) // 2)
+
+    search_end = max(search_start + 1, idx_to - int(round(0.08 * fs)))
+    win_sus = max(5, int(round(0.020 * fs)))
+    found_onset = False
+    raw_cross_idx = search_start
+    for i in range(search_start, max(search_start, search_end - win_sus + 1)):
+        if np.all(np.abs(f_arr[i : i + win_sus] - rest_n) > thresh):
+            raw_cross_idx = i
+            found_onset = True
+            break
+    if not found_onset:
+        soft_thresh = max(10.0, 3.0 * sigma_quiet)
+        for i in range(search_start, max(search_start, idx_to - win_sus + 1)):
+            if np.all(np.abs(f_arr[i : i + win_sus] - rest_n) > soft_thresh):
+                raw_cross_idx = i
+                found_onset = True
+                break
+    backtrack_pts = int(round(0.025 * fs))
+    min_onset = max(1, q_start + quiet_n // 2) if flight_found else 1
+    idx_onset = max(min_onset, raw_cross_idx - backtrack_pts) if found_onset else max(1, idx_to // 3)
+
+    if proto_kind == "SJ" or idx_to <= idx_onset + 3 or bw_n <= 0:
+        idx_unw_end = idx_onset
+        idx_brake_end = idx_onset
+        vel = np.zeros(max(1, idx_to - idx_onset + 1), dtype=np.float64)
+        disp = np.zeros_like(vel)
+    else:
+        bw_kg = bw_n / g_accel
+        seg_f = f_arr[idx_onset : idx_to + 1]
+        seg_t = ts[idx_onset : idx_to + 1]
+        acc = (seg_f - bw_n) / bw_kg
+        vel = cumulative_integrate(acc, t_s=seg_t, dt=dt)
+        disp = cumulative_integrate(vel, t_s=seg_t, dt=dt)
+        rel_min_v = int(np.argmin(vel))
+        rel_brake_end = int(np.argmin(disp))
+        if rel_min_v < 1 or rel_min_v >= len(vel) - 2:
+            rel_min_v = max(1, len(vel) // 3)
+        if rel_brake_end <= rel_min_v or rel_brake_end >= len(vel) - 1:
+            cross = np.flatnonzero(vel[rel_min_v + 1 :] >= 0.0)
+            rel_brake_end = (rel_min_v + 1 + int(cross[0])) if cross.size else min(len(vel) - 2, (len(vel) + rel_min_v) // 2)
+        idx_unw_end = idx_onset + rel_min_v
+        idx_brake_end = idx_onset + rel_brake_end
+
+    gap_active = detect_timestamp_gaps(ts if t_s is not None else None, fs, idx_onset, idx_land)
+    return {
+        "flight_found": flight_found,
+        "found_onset": found_onset,
+        "q_start": int(q_start),
+        "q_end": int(q_end),
+        "rest_n": rest_n,
+        "bw_n": bw_n,
+        "sigma_quiet_n": sigma_quiet,
+        "onset_threshold_n": thresh,
+        "idx_onset": int(idx_onset),
+        "idx_unw_end": int(idx_unw_end),
+        "idx_brake_end": int(idx_brake_end),
+        "idx_to": int(idx_to),
+        "idx_land": int(idx_land),
+        "vel": vel,
+        "disp": disp,
+        "gap_info": gap_active,
+        "algorithm_version": SIGNAL_ALGORITHM_VERSION,
+    }

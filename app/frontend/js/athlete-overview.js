@@ -21,7 +21,8 @@
     rfd250: ["RFD 250", "IMTP 0–250 ms 相对发力率"],
     con_rfd100: ["向心 RFD100", "CMJ 向心 0–100 ms 发力率"],
     ecc_rfd100: ["离心 RFD100", "CMJ 离心 0–100 ms 发力率"],
-    brake_lsi: ["制动对称", "下蹲制动净冲量对称率"],
+    edrfd: ["制动平均 RFD", "CMJ 制动阶段平均发力率（整段斜率）"],
+    brake_lsi: ["制动对称", "下蹲制动总冲量对称率"],
     sl_dj_lsi: ["单腿反跳", "单腿 30 cm 跌落跳对称率"],
     sdi10: ["十连跳衰减", "十连跳刚度衰减率 SDI"],
   };
@@ -29,7 +30,7 @@
   const ABILITY_GROUPS = [
     { id: "strength", label: "基础力量与等长", keys: ["imtp", "sq_rel", "hip", "ankle", "press"] },
     { id: "jump", label: "跳跃与相对输出", keys: ["cmj", "sj", "cmj_pf", "power", "mrsi", "single", "rsi"] },
-    { id: "rfd", label: "发力特征与 RFD 时窗", keys: ["dsi", "eur", "rfd100", "rfd150", "rfd200", "rfd250", "con_rfd100", "ecc_rfd100"] },
+    { id: "rfd", label: "发力特征与 RFD 时窗", keys: ["dsi", "eur", "rfd100", "rfd150", "rfd200", "rfd250", "con_rfd100", "ecc_rfd100", "edrfd"] },
   ];
 
   const WARNING_GROUPS = [
@@ -97,6 +98,9 @@
     ecc_rfd100: [
       "离心制动阶段前 100 ms 发力率达到参考线，下蹲快速刹车与刚度建立能力较好。",
       "离心制动前 100 ms 发力率低于参考线；可观察下蹲节奏是否过缓，由教练决定是否需要强化快速制动。"],
+    edrfd: [
+      "制动阶段整段平均发力率达到参考线（注意该值为整段减速平均斜率，不代替前 100 ms 固定时窗）。",
+      "制动阶段整段平均发力率低于参考线；可结合制动时长与下蹲深度观察减速控制。"],
     tts: [
       "接地后能在参考时间内稳住，可继续观察足踝、膝盖与躯干的落地协同。",
       "接地后站稳耗时超出参考线；建议复核单腿落地控制、躯干晃动及左右侧差异。"],
@@ -276,19 +280,24 @@
   function evaluate(raw, custom) {
     const edited = valid(raw, custom);
     const limits = edited ? custom : raw.limits;
+    const hasLimits = valid(raw, limits);
     const meta = names[raw.key] || [raw.key, raw.key];
     const [short, title] = raw.protocol === "pogo_free" ? ["直腿 RSI", "自由直腿跳反应力量"] : meta;
     const v = raw.value;
     const present = raw.key === "sdi10" ? (finite(v) && v >= 0) : (finite(v) && v > 0);
     const provisional = !edited && raw.provisional;
     let radius = 0, grade = "missing", gap = 0, high = false;
-    if (present) {
+    if (present && !hasLimits) {
+      grade = "ungraded";
+      radius = 0;
+    } else if (present) {
       radius = proportionalRadius(raw.key, v, limits, raw.unit);
       ({ grade, gap, high } = evaluateGrade(raw.key, v, limits));
       if (provisional) grade = "observation";
     }
     const status = {
-      missing: "未测",
+      missing: raw.ungraded_reason || "未测",
+      ungraded: raw.ungraded_reason || "未分级，需补充性别资料",
       observation: "仅展示",
       below: raw.key === "eur"
         ? (high ? "偏高（超平衡区）" : "偏低（低于平衡区）")
@@ -302,11 +311,13 @@
           : "达普通线",
       elite: raw.key === "eur" ? "理想平衡区" : "达精英线",
     }[grade];
-    const suffixTag = raw.key === "eur" && present && grade === "below"
-      ? (high ? " 偏高" : " 偏低")
-      : raw.key === "dsi" && present && grade === "below"
-        ? (high ? " 力侧" : " 速侧")
-        : "";
+    const suffixTag = grade === "ungraded"
+      ? " 待补资料"
+      : raw.key === "eur" && present && grade === "below"
+        ? (high ? " 偏高" : " 偏低")
+        : raw.key === "dsi" && present && grade === "below"
+          ? (high ? " 力侧" : " 速侧")
+          : "";
     const label = present ? fmt(v) + unit(raw.unit) + suffixTag : "0 · 未测";
     return {
       ...raw, short, title, label, status, present, grade, radius, gap, high, limits, edited, provisional,
@@ -357,11 +368,17 @@
         const row = rows[i];
         const ovRow = overlay.byKey.get(row.key);
         const ovVal = ovRow?.value;
-        const ovPresent = ovRow ? (row.key === "sdi10" ? (finite(ovVal) && ovVal >= 0) : (finite(ovVal) && ovVal > 0)) : false;
+        const protoOk = !row.protocol || !ovRow?.protocol || row.protocol === ovRow.protocol;
+        const hasValidLims = valid(row, row.limits);
+        const rawPresent = ovRow ? (row.key === "sdi10" ? (finite(ovVal) && ovVal >= 0) : (finite(ovVal) && ovVal > 0)) : false;
+        const ovPresent = rawPresent && protoOk && hasValidLims;
         const ovRadius = ovPresent ? proportionalRadius(row.key, ovVal, row.limits, row.unit) : 0;
         const [ox, oy] = point(i, 116 * ovRadius);
         ovCoords.push(`${ox},${oy}`);
-        overlayByRow.push({ present: ovPresent, value: ovVal, label: ovPresent ? fmt(ovVal) + unit(row.unit) : "未测", x: ox, y: oy });
+        const ovLabel = ovPresent
+          ? fmt(ovVal) + unit(row.unit)
+          : (rawPresent && !protoOk ? "协议/时窗不同未叠加" : (rawPresent && !hasValidLims ? "待补资料" : "未测"));
+        overlayByRow.push({ present: ovPresent, value: ovVal, label: ovLabel, x: ox, y: oy });
       }
       const dots = overlayByRow.map(o =>
         `<circle class="ov-compare-point" cx="${o.x}" cy="${o.y}" r="${o.present ? 3.8 : 2.6}"/>`
@@ -505,7 +522,7 @@
     const pf = byKey.get("cmj_pf");
     const pw = byKey.get("power");
     const chips = [];
-    if (dsi?.present) {
+    if (dsi?.present && Array.isArray(dsi.limits?.[0])) {
       const tag = dsi.value < dsi.limits[0][0]
         ? "低于 0.60（偏重快速发力/弹道空间）"
         : dsi.value > dsi.limits[0][1]
@@ -513,7 +530,7 @@
           : "0.60–0.80 常规均衡参考";
       chips.push(`<div><span>DSI 动态力量指数</span><b>${fmt(dsi.value)}</b><small>${tag}</small></div>`);
     }
-    if (eur?.present) {
+    if (eur?.present && Array.isArray(eur.limits?.[0])) {
       const cmjNote = cmj?.present ? ` · CMJ ${fmt(cmj.value)} cm 前提下` : "";
       const tag = eur.value < eur.limits[0][0]
         ? "低于 1.05（纯向心/起动占比偏高）"
@@ -522,7 +539,7 @@
           : "1.05–1.30 常规平衡参考（理想 1.10–1.25）";
       chips.push(`<div><span>EUR 借力比（CMJ / SJ）</span><b>${fmt(eur.value)}</b><small>${tag}${cmjNote}</small></div>`);
     }
-    if (pf?.present && pw?.present) {
+    if (pf?.present && pw?.present && pf.grade !== "ungraded" && pw.grade !== "ungraded") {
       const pfOk = pf.grade === "regular" || pf.grade === "elite";
       const pwOk = pw.grade === "regular" || pw.grade === "elite";
       const cue = pfOk && !pwOk
@@ -546,6 +563,10 @@
     const advanced = tier === "elite";
     for (const row of rows) {
       if (!row.present) continue;
+      if (row.grade === "ungraded") {
+        neutral.push(`${row.title} ${fmt(row.value)}${unit(row.unit)}（未登记性别，暂不按男女参考线判级）。`);
+        continue;
+      }
       if (row.provisional) {
         const note = {
           press: "保持单臂伸直，肩膀不耸起，按同一手位复测，比较左右臂和个人历次成绩。",
@@ -600,6 +621,7 @@
     };
     for (const m of diag?.standards?.tier_benchmarks || []) {
       if (!finite(m.value) || !Object.hasOwn(additional, m.key)) continue;
+      if (m.grade === "ungraded") continue;
       if (skipMap[m.key] && selectedKeys.has(skipMap[m.key])) continue;
       if (m.key === "mcp_w_kg" && diag.derived?.mcp_is_est) continue;
       if (["cmj_h_cm", "mcp_w_kg", "rsi_mod", "cmj_asym_ecc_abs"].includes(m.key) && diag.normalized_input?.cmj_protocol !== "akimbo") continue;
@@ -642,6 +664,7 @@
 
   function targets(data, rows, offline, overlay = null) {
     const cell = (row, target, col) => {
+      if (target == null) return `<span class="ov-ungraded-cell">待补性别资料</span>`;
       const value = Array.isArray(target) ? target : [target];
       const prefix = isLower(row.key) ? "≤ " : value.length === 1 ? "≥ " : "";
       return prefix + value.map((v, j) => offline ? v :
@@ -662,7 +685,7 @@
           return `<tr><th>${escape(r.title)}<small>${escape(r.unit)}</small></th>
             <td>${escape(r.present ? fmt(r.value) : "未测")}<small>${escape(r.present ? r.status : "图上取 0")}</small></td>
             ${hasOv ? `<td>${escape(ovPresent ? fmt(ovRow.value) : "未测")}<small>${escape(diffStr || "—")}</small></td>` : ""}
-            <td>${cell(r, r.limits[0], 0)}</td><td>${cell(r, r.limits[1], 1)}</td>
+            <td>${cell(r, r.limits?.[0], 0)}</td><td>${cell(r, r.limits?.[1], 1)}</td>
             <td>${escape(r.present ? r.basis : "")}<small>${escape(r.source)}</small></td></tr>`;
         }).join("")}</tbody>
       </table></div>
@@ -888,7 +911,7 @@
       } else {
         for (const row of rawMap.values()) {
           const firstField = form.elements.namedItem(row.key + "-0-0");
-          if (!firstField) continue; // Only validate/save rows currently rendered in the active polygon table
+          if (!firstField || !Array.isArray(row.limits)) continue; // Only validate/save rows currently rendered with editable bounds
           const values = row.limits.map((limit, i) => {
             const read = j => Number(form.elements.namedItem(row.key + "-" + i + "-" + j).value);
             return Array.isArray(limit) ? limit.map((_, j) => read(j)) : read(0);

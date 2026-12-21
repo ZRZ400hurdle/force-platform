@@ -1,5 +1,6 @@
 """Plain-language decisions and per-dimension coaching advice shared by the roster, dashboard and exports."""
 
+from .history_filter import is_metric_history_comparable
 from .standards import get_tier_spec, normalize_sex
 
 
@@ -38,15 +39,22 @@ def comparisons(d, n, history):
         ("sq_rel", "深蹲与体重比", "倍"), ("sj_h_cm", "停稳跳", "厘米"),
         ("dj30_ct_ms", "反弹触地", "毫秒"), ("sl_cmj_asym_pct", "单脚跳左右差", "%"),
     )
+    target_ctx = {
+        "cmj_protocol": n.get("cmj_protocol", "akimbo"),
+        "cmj_height_method": n.get("cmj_height_method", "unspecified"),
+        "sj_height_method": n.get("sj_height_method", "unspecified"),
+        "sj_qc_status": n.get("sj_qc_status", "valid"),
+        "cmj_asym_caliber": n.get("cmj_asym_caliber", "gross_impulse"),
+        "imtp_is_proxy": d.get("imtp_is_proxy", False),
+    }
     for row in reversed(history or ()):
-        if (
-            row.get("test_date", "") > n["test_date"]
-            or row.get("cmj_protocol") != n["cmj_protocol"]
-            or row.get("cmj_height_method") != n["cmj_height_method"]
-        ):
+        if row.get("test_date", "") > n["test_date"]:
             continue
         pairs = []
         for key, label, unit in spec_rows:
+            ok, _ = is_metric_history_comparable(key, row, target_ctx)
+            if not ok:
+                continue
             old, new = row.get(key), d.get(key)
             if old is None or new is None:
                 continue
@@ -60,7 +68,7 @@ def comparisons(d, n, history):
     return {"date": None, "pairs": []}
 
 
-def next_test(d, n, missing):
+def next_test(d, n, missing, *, ungraded_sex=False):
     if n["cmj_protocol"] == "single":
         return "补测双脚叉腰下蹲跳，单脚跳高不套用双脚跳的标准。"
     if d.get("eur") is None and n.get("sj_qc_status") == "all_pre_dip":
@@ -69,6 +77,8 @@ def next_test(d, n, missing):
         return "静蹲跳起跳前静止停顿不足 0.8 秒最低要求，暂不评估弹性利用率，建议指导运动员蹲稳停顿满 2 秒后直接发力重测。"
     if d.get("tts_30_ms") is None and n.get("tts_qc_status") == "releft_plate":
         return "单脚落地测试在站稳前再次离板，暂未取得有效站稳时间，建议指导运动员落地后稳住单脚满 1 秒重测。"
+    if ungraded_sex and normalize_sex(n.get("sex")) == "unknown":
+        return "请先补充运动员性别资料，依赖性别的分档参考将在确认资料后启用。"
     if n.get("sl_cmj_l_h_cm") is not None and n.get("sl_cmj_r_h_cm") is None:
         return "补测右脚单脚跳高度，和左脚用同样的动作。"
     if n.get("sl_cmj_r_h_cm") is not None and n.get("sl_cmj_l_h_cm") is None:
@@ -315,7 +325,7 @@ def action_for(key, dim, d, n, supplement, tier_mode="regular"):
         if n["cmj_protocol"] == "single":
             cmj_h, ttt, height, time = None, None, "", ""
         eur_val = d.get("eur")
-        eur_reg_hi = get_tier_spec("eur", normalize_sex(n.get("sex", "male")))["regular"][1]
+        eur_reg_hi = get_tier_spec("eur", normalize_sex(n.get("sex")))["regular"][1]
         if focus == "jump_pair" and eur_val is not None and eur_val > eur_reg_hi:
             sq_pause_hint = _kg_range_hint(sq_kg, 70, 78)
             sj_now_txt = f"、停稳跳 {d['sj_h_cm']:g} 厘米" if d.get("sj_h_cm") is not None else ""
@@ -480,7 +490,31 @@ def build_dimension_advice(key, dim, d, n, tier_mode="regular", review="none"):
             "next_step": ("静蹲跳均存在明显预下沉，暂不评估弹性利用率，建议指导运动员蹲稳停顿 2 秒后直接发力重测；" if (d.get("eur") is None and n.get("sj_qc_status") == "all_pre_dip") else "") + "复核门槛：同条件复测落地站稳回到 1300 毫秒以内且起跳效率回升至个人基线附近，下一课先从低幅原地跳开始恢复。",
         }
 
-    # 2. Missing / unmeasured dimension: how to test + safe baseline drills
+    # 2. Missing / unmeasured / ungraded-missing-sex dimension: how to test + safe baseline drills
+    if dim and dim.get("ungraded_missing_sex"):
+        sj_st_ug = n.get("sj_qc_status") or ""
+        sj_prefix = (
+            "静蹲跳均存在明显预下沉，暂不评估弹性利用率，建议指导运动员蹲稳停顿 2 秒后直接发力重测；"
+            if (key == "elasticity" and d.get("eur") is None and sj_st_ug == "all_pre_dip")
+            else (
+                "静蹲跳起跳前静止停顿不足 0.8 秒最低要求，建议指导运动员蹲稳停顿满 2 秒后直接发力重测；"
+                if (key == "elasticity" and d.get("eur") is None and sj_st_ug == "insufficient_quiet")
+                else ""
+            )
+        )
+        return {
+            "mode": "ungraded",
+            "mode_tag": "未分级 · 需补充性别资料",
+            "headline": "已保留本次实测成绩；当前缺少性别资料，暂不套用男女分档参考线。",
+            "drills": [
+                "先在运动员档案或复测表单中补充性别资料，确认后系统可按对应参考线重新计算分档。",
+                "补充资料前可参考本人同动作历史变化、双侧对称性和落地稳定表现安排低风险常规训练。",
+            ],
+            "cues": [
+                "复测时保持与本次相同的热身、手臂姿势与测试要求，确保本人纵向成绩可直接对比。",
+            ],
+            "next_step": sj_prefix + "补充并确认性别资料后，重新打开本场记录即可按对应分档参考查看。",
+        }
     if not measurable:
         if key == "asymmetry":
             return {
@@ -686,8 +720,9 @@ def decision_sections(evidence, training, cues, retest):
 def guide(diag, mods, ranked, choices, tier_mode="regular"):
     d, n = diag["derived"], diag["normalized_input"]
     missing = [k for k, dim in mods.items() if not dim["measurable"]]
+    ungraded_sex = any(bool(dim.get("ungraded_missing_sex")) for dim in mods.values())
     count = len(mods) - len(missing)
-    supplement = next_test(d, n, missing)
+    supplement = next_test(d, n, missing, ungraded_sex=ungraded_sex)
     monitor = diag["standards"]["monitoring"]
     red = diag["readiness"]["light"] == "RED" or monitor["flag"] == "RED"
     caution = (monitor["flag"] in ("YELLOW", "ORANGE", "REVIEW") or monitor["asym_alert"]

@@ -13,9 +13,11 @@ from tests.test_coach import FORBIDDEN_JARGON
 
 class TestProgressReport(unittest.TestCase):
     def setUp(self) -> None:
+        from tests.fixtures_demo import seed_full_test_squad
         self._td = tempfile.TemporaryDirectory()
         self.db_path = Path(self._td.name) / "progress_test.db"
         self.svc = WorkbenchService(db_path=self.db_path)
+        seed_full_test_squad(self.svc.db)
 
     def tearDown(self) -> None:
         self._td.cleanup()
@@ -44,14 +46,14 @@ class TestProgressReport(unittest.TestCase):
         f_rep = self.svc.get_athlete_analysis("ATH_F")["progress_report"]
         self.assertEqual(f_rep["comparisons"]["first"]["verdict_key"], "stable")
 
-        # ATH_XIONG has 1 session -> graceful baseline state
-        x_rep = self.svc.get_athlete_analysis("ATH_XIONG")["progress_report"]
+        # ATH_SINGLE has 1 session -> graceful baseline state
+        x_rep = self.svc.get_athlete_analysis("ATH_SINGLE")["progress_report"]
         self.assertEqual(x_rep["session_count"], 1)
         self.assertFalse(x_rep["has_trend"])
         self.assertEqual(x_rep["comparisons"]["first"]["verdict_key"], "single")
 
         # Zero forbidden jargon in all coach-facing strings + strict JSON (no NaN)
-        for aid in ("ATH_A", "ATH_B", "ATH_C", "ATH_D", "ATH_E", "ATH_F", "ATH_XIONG"):
+        for aid in ("ATH_A", "ATH_B", "ATH_C", "ATH_D", "ATH_E", "ATH_F", "ATH_SINGLE"):
             rep = self.svc.get_athlete_analysis(aid)["progress_report"]
             json.dumps(rep, ensure_ascii=False, allow_nan=False)
             copy_parts = [rep["date_range_text"], *rep["protocol_notes"]]

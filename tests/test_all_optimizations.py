@@ -168,29 +168,49 @@ class AllOptimizationsTestSuite(unittest.TestCase):
 
     def test_opt06_and_07a_impulse_height_conversion_and_arms_eur_guard(self):
         imp_diag = run_full_diagnosis({
+            "sex": "male",
             "bw_kg": 80.0,
             "sq_1rm": 164.0,
             "cmj_h_cm": 53.0,
             "cmj_height_method": "impulse",
         })
         ft_diag = run_full_diagnosis({
+            "sex": "male",
             "bw_kg": 80.0,
             "sq_1rm": 164.0,
             "cmj_h_cm": 53.0,
             "cmj_height_method": "ft",
         })
+        unsexed_diag = run_full_diagnosis({
+            "bw_kg": 80.0,
+            "sq_1rm": 164.0,
+            "cmj_h_cm": 53.0,
+            "cmj_height_method": "impulse",
+        })
         imp_conv = coach_brief(imp_diag, generate_prescription_diff(imp_diag))["tiers"]["regular"]["conversion"]
         ft_conv = coach_brief(ft_diag, generate_prescription_diff(ft_diag))["tiers"]["regular"]["conversion"]
+        unsexed_conv = coach_brief(unsexed_diag, generate_prescription_diff(unsexed_diag))["tiers"]["regular"]["conversion"]
         self.assertEqual(imp_conv["grade"], "达到转化目标")
         self.assertEqual(ft_conv["grade"], "力量转化一般")
+        self.assertEqual(unsexed_conv["grade"], "未分级，需补充资料")
 
         arms_diag = run_full_diagnosis({
             "bw_kg": 78.0,
             "cmj_h_cm": 54.0,
             "cmj_protocol": "arms",
+            "cmj_height_method": "impulse",
             "sj_h_cm": 43.0,
+            "sj_height_method": "impulse",
         })
         akimbo_diag = run_full_diagnosis({
+            "bw_kg": 78.0,
+            "cmj_h_cm": 54.0,
+            "cmj_protocol": "akimbo",
+            "cmj_height_method": "impulse",
+            "sj_h_cm": 43.0,
+            "sj_height_method": "impulse",
+        })
+        unspec_diag = run_full_diagnosis({
             "bw_kg": 78.0,
             "cmj_h_cm": 54.0,
             "cmj_protocol": "akimbo",
@@ -198,6 +218,8 @@ class AllOptimizationsTestSuite(unittest.TestCase):
         })
         self.assertIsNone(arms_diag["derived"]["eur"])
         self.assertIsNotNone(akimbo_diag["derived"]["eur"])
+        self.assertIsNone(unspec_diag["derived"]["eur"])
+        self.assertAlmostEqual(unspec_diag["derived"]["eur_legacy_ref"], 54.0 / 43.0, places=5)
 
     def test_opt08_zero_offset_auto_tare_both_engines(self):
         fz, fz_l, fz_r = _synth_cmj(fs=1000, mass_kg=75.0, zero_offset_n=24.0)
@@ -225,7 +247,9 @@ class AllOptimizationsTestSuite(unittest.TestCase):
         res = diagnose({"slot": "DL-CMJ", "fs": 1000, "Fz": fz, "Fz_left": fz_l, "Fz_right": fz_r})
         m = res["measured"]["DL-CMJ"]
         self.assertIn("impulseHeightCm", m)
-        self.assertGreater(m["heightCm"] - m["impulseHeightCm"], 4.5)
+        self.assertEqual(m["primaryHeightMethod"], "impulse")
+        self.assertEqual(m["heightCm"], m["impulseHeightCm"])
+        self.assertGreater(m["flightHeightCm"] - m["impulseHeightCm"], 4.5)
         self.assertTrue(any(h["code"] == "tuck" for h in res["highlights"]))
 
     def test_opt11_imtp_pretension_tail_calibration_and_cross_slot_mass(self):
@@ -418,7 +442,7 @@ class AllOptimizationsTestSuite(unittest.TestCase):
         import tempfile
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        svc = WorkbenchService(db_path=Path(tmp.name) / 'v38.db')
+        svc = WorkbenchService(db_path=Path(tmp.name) / 'v38.db', seed_demo=True)
 
         # 1. Balanced athlete (ATH_F), Stop-review athlete (ATH_A), Shortcoming athlete (ATH_B)
         for aid in ("ATH_F", "ATH_A", "ATH_B"):

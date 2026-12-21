@@ -1,0 +1,13 @@
+# SYNTHETIC SAMPLE - fictional athletes, generated for adapter regression only. Not a real vendor export.
+# template=fd_style_long_csv_v1 ; validation_status=synthetic_only_not_validated_with_real_export
+source_system,tenant_id,group_name,profile_id,profile_name,sex,session_id,test_id,trial_id,test_type,repetition,result_limb,action_limb,plate_side,recorded_utc,recorded_tz,metric_id,value,unit,scale,force_caliber,modified_utc
+fd_style,TEN-DEMO,示例队,P-001,示例队员甲,female,,T-1001,,CMJ,,Trial,,,2026-03-01T16:30:00Z,+08:00,BODY_WEIGHT,62.0,kg,,,2026-03-01T17:00:00Z
+fd_style,TEN-DEMO,示例队,P-001,示例队员甲,female,,T-1001,,CMJ,,Trial,,,2026-03-01T16:30:00Z,+08:00,JUMP_HEIGHT_IMP_MOM,0.352,m,,,2026-03-01T17:00:00Z
+fd_style,TEN-DEMO,示例队,P-001,示例队员甲,female,,T-1001,,CMJ,,Trial,,,2026-03-01T16:30:00Z,+08:00,JUMP_HEIGHT_FLIGHT_TIME,36.4,cm,,,2026-03-01T17:00:00Z
+fd_style,TEN-DEMO,示例队,P-001,示例队员甲,female,,T-1001,,CMJ,,Trial,,,2026-03-01T16:30:00Z,+08:00,CONTRACTION_TIME,0.702,s,,,2026-03-01T17:00:00Z
+fd_style,TEN-DEMO,示例队,P-001,示例队员甲,female,,T-1001,TR-1,CMJ,1,Trial,,,2026-03-01T16:30:00Z,+08:00,JUMP_HEIGHT_IMP_MOM,35.0,cm,,,2026-03-01T17:00:00Z
+fd_style,TEN-DEMO,示例队,P-001,示例队员甲,female,,T-1001,TR-2,CMJ,2,Trial,,,2026-03-01T16:30:20Z,+08:00,JUMP_HEIGHT_IMP_MOM,35.4,cm,,,2026-03-01T17:00:00Z
+fd_style,TEN-DEMO,示例队,P-001,示例队员甲,female,,T-1001,TR-1,CMJ,1,Left,,,2026-03-01T16:30:00Z,+08:00,PEAK_BRAKING_FORCE_LR,812,N,,total,2026-03-01T17:00:00Z
+fd_style,TEN-DEMO,示例队,P-001,示例队员甲,female,,T-1001,TR-1,CMJ,1,Right,,,2026-03-01T16:30:00Z,+08:00,PEAK_BRAKING_FORCE_LR,798,N,,total,2026-03-01T17:00:00Z
+fd_style,TEN-DEMO,示例队,P-001,示例队员甲,female,,T-1002,,SJ,,Trial,,,2026-03-01T16:40:00Z,+08:00,JUMP_HEIGHT_IMP_MOM,30.1,cm,,,2026-03-01T17:00:00Z
+fd_style,TEN-DEMO,示例队,P-001,示例队员甲,female,,T-1003,,IMTP,,Trial,,,2026-03-01T16:50:00Z,+08:00,PEAK_VERTICAL_FORCE,1650,N,,net,2026-03-01T17:00:00Z

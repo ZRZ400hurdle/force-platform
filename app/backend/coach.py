@@ -122,9 +122,12 @@ def conversion_check(
     sj_h: float | None = None,
     *,
     height_method: str = "unspecified",
-    sex: str = "male",
+    sex: str | None = None,
 ) -> dict[str, Any] | None:
-    is_female = normalize_sex(sex) == "female"
+    sex_canon = normalize_sex(sex)
+    if sex_canon not in ("male", "female"):
+        return None
+    is_female = sex_canon == "female"
     req_sq = 1.65 if is_female else STRONG_SQUAT_BW
     # #6: Impulse-momentum jump height is systematically lower than flight-time height
     if height_method == "impulse":
@@ -166,7 +169,8 @@ def conversion_check(
 # ---------------------------------------------------------------------------
 def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict[str, Any]:
     is_elite_mode = tier_mode == "elite"
-    sex = normalize_sex(n.get("sex", "male"))
+    sex_canon = normalize_sex(n.get("sex"))
+    sex = sex_canon if sex_canon in ("male", "female") else "male"
     sl_reg, sl_eli = get_tier_pair("sl_cmj_asym_pct", sex)
     con_reg, con_eli = get_tier_pair("cmj_asym_con_abs", sex)
     tts_a_reg, tts_a_eli = get_tier_pair("tts_asym_abs", sex)
@@ -570,7 +574,9 @@ def _eval_asymmetry(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dic
 # ---------------------------------------------------------------------------
 def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict[str, Any]:
     is_elite_mode = tier_mode == "elite"
-    sex = normalize_sex(n.get("sex", "male"))
+    sex_canon = normalize_sex(n.get("sex"))
+    sex_known = sex_canon in ("male", "female")
+    sex = sex_canon if sex_known else "male"
     bw = d.get("bw_kg") or 75.0
     sq_rel = d.get("sq_rel")
     dl_rel = d.get("dl_rel")
@@ -585,6 +591,81 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
     dl_kg = n.get("dl_1rm")
     pc_kg = n.get("pc_1rm")
     fc_kg = n.get("floor_clean_kg")
+
+    if not sex_known:
+        raw_gauges: list[dict[str, Any]] = []
+        for grp, lbl, val_txt in (
+            ("弹跳等级", "原地快速下蹲跳", f"{cmj_h:g} 厘米" if cmj_h is not None else None),
+            ("弹跳等级", "蹲好停稳起跳", f"{sj_h:g} 厘米" if sj_h is not None else None),
+            ("底盘力量", "深蹲最大重量", f"{sq_kg:g} 公斤（{sq_rel:.2f}倍体重）" if (sq_rel is not None and sq_kg is not None) else None),
+            ("底盘力量", "高翻最大重量", f"{pc_kg:g} 公斤（{pc_rel:.2f}倍体重）" if (pc_rel is not None and pc_kg is not None) else None),
+            ("底盘力量", "地面高翻重量", f"{fc_kg:g} 公斤（{fc_rel:.2f}倍体重）" if (pc_rel is None and fc_rel is not None and fc_kg is not None) else None),
+            ("底盘力量", "硬拉最大重量", f"{dl_kg:g} 公斤（{dl_rel:.2f}倍体重）" if (dl_rel is not None and dl_kg is not None) else None),
+            ("底盘力量", "固定杠铃全力上拉", f"{imtp_rel:.2f} 倍体重" if imtp_rel is not None else None),
+        ):
+            if val_txt is not None:
+                raw_gauges.append({
+                    "group": grp,
+                    "label": lbl,
+                    "current": val_txt,
+                    "score": 50.0,
+                    "zone": "ungraded",
+                    "regular_ref": "待补充资料",
+                    "elite_ref": "待补充资料",
+                    "note": "未分级，需补充性别资料",
+                })
+        has_any_str = any(v is not None for v in (sq_rel, dl_rel, pc_rel, fc_rel, imtp_rel))
+        if not has_any_str:
+            pf_bw = d.get("cmj_pf_bw")
+            pp_w = d.get("cmj_peak_power_w_kg")
+            if cmj_h is not None and (pf_bw is not None or pp_w is not None):
+                extra_bits = []
+                if pf_bw is not None:
+                    extra_bits.append(f"蹬地峰值力 {pf_bw:.2f} 倍体重")
+                if pp_w is not None:
+                    extra_bits.append(f"爆发功率 {pp_w:.1f} 瓦/公斤")
+                ungraded_sum = (
+                    f"已记录原地下蹲跳 {cmj_h:g} 厘米（{'、'.join(extra_bits)}）；"
+                    "本次暂未录入深蹲、高翻、硬拉或固定杆全力上拉成绩，补录后即可对照弹跳表现判断底盘绝对力量储备。"
+                )
+            else:
+                ungraded_sum = "本次未录入深蹲、高翻、硬拉或全力上拉成绩，补测后可对照弹跳高度判断底盘力量够不够。"
+        else:
+            ungraded_sum = "已保留本次实测力量成绩；当前未注明性别资料，暂不套用男女分档参考线。"
+        return {
+            "key": "strength",
+            "title": "下肢绝对力量",
+            "short_action": "补充性别资料后评估力量" if has_any_str else "补下肢绝对力量",
+            "measurable": False,
+            "ungraded_missing_sex": has_any_str,
+            "is_shortcoming": False,
+            "severity_score": 0,
+            "level": "ungraded" if has_any_str else "missing",
+            "level_label": "未分级 · 需补充资料" if has_any_str else "待补测相关项目",
+            "mismatch_flag": False,
+            "summary": ungraded_sum,
+            "strength_tests": [],
+            "why_lines": [ungraded_sum],
+            "coaching_tips": [
+                "先在运动员档案中补充并确认性别资料，避免误用另一组别的参考标准。",
+                "观察深蹲起身时两脚是否一起发力，动作幅度能否保持一致。",
+            ],
+            "visual": {
+                "chart_type": "strength_rulers",
+                "bw_kg": bw,
+                "mismatch_flag": False,
+                "mismatch_banner": "",
+                "regular_mark": 38,
+                "elite_mark": 72,
+                "gauges": raw_gauges,
+            },
+            "plan": {
+                "focus_title": "补充性别资料后生成力量分档课表",
+                "coach_quote": ungraded_sum,
+                "retest_goal": "补充并确认性别资料后即可按对应标准重算。",
+                "days": [],
+            },
+        }
 
     cmj_spec = get_tier_spec("cmj_h_cm", sex)
     sj_spec = get_tier_spec("sj_h_cm", sex)
@@ -873,7 +954,7 @@ def _eval_strength(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> dict
             parts.append(f"硬拉 {dl_rel:.2f}倍体重")
         if fc_rel is not None:
             parts.append(f"地面高翻 {fc_rel:.2f}倍体重")
-        conv = conversion_check(sq_rel, cmj_h, sj_h, height_method=n.get("cmj_height_method", "unspecified"), sex=n.get("sex", "male"))
+        conv = conversion_check(sq_rel, cmj_h, sj_h, height_method=n.get("cmj_height_method", "unspecified"), sex=n.get("sex"))
         if conv:
             summary = f"已测力量达到本档参考线（{' · '.join(parts)}）。双脚跳高触发「{conv['grade']}」提示，重点看起跳速度和跳高。"
         else:
@@ -979,13 +1060,15 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
 
     measurable = any(v is not None for v in (eur, dsi, rfdi_pct, dj30_rsi, rsi_mod, bcr, sdi))
 
-    sex = normalize_sex(n.get("sex", "male"))
+    sex_canon = normalize_sex(n.get("sex"))
+    sex_known = sex_canon in ("male", "female")
+    sex = sex_canon if sex_known else "male"
     sq_reg, sq_eli = get_tier_pair("sq_rel", sex)
     dl_reg, dl_eli = get_tier_pair("dl_rel", sex)
     imtp_reg, imtp_eli = get_tier_pair("imtp_rel_measured", sex)
 
-    # Check if athlete has a solid/strong absolute force base (sex-stratified!)
-    has_strong_base = (
+    # Check if athlete has a solid/strong absolute force base (sex-stratified; disabled when sex is unknown!)
+    has_strong_base = sex_known and (
         (sq_rel is not None and sq_rel >= round(0.55 * sq_eli + 0.45 * sq_reg, 2))
         or (dl_rel is not None and dl_rel >= round(0.55 * dl_eli + 0.45 * dl_reg, 2))
         or (imtp_rel is not None and imtp_rel >= round(0.75 * imtp_eli + 0.25 * imtp_reg, 2))
@@ -1027,8 +1110,8 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
     triggers: dict[str, float] = {}
     meters: list[dict[str, Any]] = []
 
-    # 0) Strength-to-jump conversion (力量转化)
-    conv = conversion_check(sq_rel, cmj_h, sj_h, height_method=n.get("cmj_height_method", "unspecified"), sex=sex)
+    # 0) Strength-to-jump conversion (力量转化 — sex-dependent, skipped when sex is unknown)
+    conv = conversion_check(sq_rel, cmj_h, sj_h, height_method=n.get("cmj_height_method", "unspecified"), sex=sex_canon)
     if conv:
         meters.append(conv["meter"])
         penalties.append(conv["penalty"])
@@ -1116,42 +1199,70 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
                 f"开始发力后的前 0.25 秒仅使出最大力气的 {rfdi_pct:g}%（目标至少 {rfdi_min:g}%），场上短暂触地时间内来不及把力气放出来"
             )
     if rfd_bw_s is not None and rfdi_pct is None:
-        score = _ruler_higher(rfd_bw_s, rfd_reg, rfd_eli, rfd_top)
-        meters.append(dict(label="发力提升速度", current=f"每秒增加 {rfd_bw_s:g} 倍体重", score=score,
-                           zone=_zone_tag(score), regular_ref=f"普通线 {rfd_reg:g}", elite_ref=f"精英线 {rfd_eli:g}",
-                           note="发力偏慢" if rfd_bw_s < rfd_min else "发力速度达到参考线"))
-        if rfd_bw_s < rfd_min:
-            penalties.append(42.0 + min(30.0, (rfd_min - rfd_bw_s) * 4.5))
-            triggers["force_rise"] = penalties[-1]
-            evidence_notes.append(f"力量上升偏慢，每秒增加 {rfd_bw_s:g} 倍体重，低于 {rfd_min:g} 倍参考线")
+        if sex_known:
+            score = _ruler_higher(rfd_bw_s, rfd_reg, rfd_eli, rfd_top)
+            meters.append(dict(label="发力提升速度", current=f"每秒增加 {rfd_bw_s:g} 倍体重", score=score,
+                               zone=_zone_tag(score), regular_ref=f"普通线 {rfd_reg:g}", elite_ref=f"精英线 {rfd_eli:g}",
+                               note="发力偏慢" if rfd_bw_s < rfd_min else "发力速度达到参考线"))
+            if rfd_bw_s < rfd_min:
+                penalties.append(42.0 + min(30.0, (rfd_min - rfd_bw_s) * 4.5))
+                triggers["force_rise"] = penalties[-1]
+                evidence_notes.append(f"力量上升偏慢，每秒增加 {rfd_bw_s:g} 倍体重，低于 {rfd_min:g} 倍参考线")
+        else:
+            meters.append(dict(label="发力提升速度", current=f"每秒增加 {rfd_bw_s:g} 倍体重", score=50.0,
+                               zone="ungraded", regular_ref="待补充资料", elite_ref="待补充资料",
+                               note="未分级，需补充性别资料"))
 
     # 3) Fast ground rebound & contact crispness (DJ30 RSI / CT / mRSI) — 100% sex-stratified!
     if dj30_rsi is not None or rsi_mod is not None:
         if dj30_rsi is not None:
-            sc_reb = _ruler_higher(dj30_rsi, dj_reg, dj_eli, dj_top)
-            if dj30_ct is not None:
-                sc_ct = _ruler_lower(dj30_ct, dj_ct_eli, dj_ct_reg, 380.0)
-                sc_reb = min(sc_reb, sc_ct)
             ct_str = f" · 脚触地 {dj30_ct/1000:.2f}秒" if dj30_ct else ""
-            meters.append({
-                "label": "跳箱落地快速反弹",
-                "current": f"反弹活力 {dj30_rsi:.2f}{ct_str}",
-                "score": sc_reb,
-                "zone": _zone_tag(sc_reb),
-                "regular_ref": f"普通线 {dj_reg:.2f}（触地≤{dj_ct_reg/1000:.3g}秒）",
-                "elite_ref": f"精英线 {dj_eli:.2f}（触地≤{dj_ct_eli/1000:.3g}秒）",
-                "note": "落地粘地偏慢" if (dj30_rsi < dj_rsi_min or (dj30_ct or 0) > dj_ct_max) else "触地反弹干脆",
-            })
-            if dj30_rsi < dj_rsi_min:
-                penalties.append(48.0 + min(40.0, (dj_rsi_min - dj30_rsi) * 45.0))
-                triggers["rebound"] = penalties[-1]
-                evidence_notes.append(
-                    f"30 厘米跳下快速反弹表现偏低（{dj30_rsi:.2f}，低于 {dj_rsi_min:.2f} 标准线），落地后回弹不够清脆"
-                )
-            elif has_strong_base and dj30_rsi < round(0.5 * (dj_reg + dj_eli), 2):
-                penalties.append(44.0)
-                triggers["rebound"] = penalties[-1]
-                evidence_notes.append(f"深蹲与底盘力量不错，但 30 厘米跳下反弹（{dj30_rsi:.2f}）没有跟上力量水平")
+            if sex_known:
+                sc_reb = _ruler_higher(dj30_rsi, dj_reg, dj_eli, dj_top)
+                if dj30_ct is not None:
+                    sc_ct = _ruler_lower(dj30_ct, dj_ct_eli, dj_ct_reg, 380.0)
+                    sc_reb = min(sc_reb, sc_ct)
+                meters.append({
+                    "label": "跳箱落地快速反弹",
+                    "current": f"反弹活力 {dj30_rsi:.2f}{ct_str}",
+                    "score": sc_reb,
+                    "zone": _zone_tag(sc_reb),
+                    "regular_ref": f"普通线 {dj_reg:.2f}（触地≤{dj_ct_reg/1000:.3g}秒）",
+                    "elite_ref": f"精英线 {dj_eli:.2f}（触地≤{dj_ct_eli/1000:.3g}秒）",
+                    "note": "落地粘地偏慢" if (dj30_rsi < dj_rsi_min or (dj30_ct or 0) > dj_ct_max) else "触地反弹干脆",
+                })
+                if dj30_rsi < dj_rsi_min:
+                    penalties.append(48.0 + min(40.0, (dj_rsi_min - dj30_rsi) * 45.0))
+                    triggers["rebound"] = penalties[-1]
+                    evidence_notes.append(
+                        f"30 厘米跳下快速反弹表现偏低（{dj30_rsi:.2f}，低于 {dj_rsi_min:.2f} 标准线），落地后回弹不够清脆"
+                    )
+                elif has_strong_base and dj30_rsi < round(0.5 * (dj_reg + dj_eli), 2):
+                    penalties.append(44.0)
+                    triggers["rebound"] = penalties[-1]
+                    evidence_notes.append(f"深蹲与底盘力量不错，但 30 厘米跳下反弹（{dj30_rsi:.2f}）没有跟上力量水平")
+            else:
+                if dj30_ct is not None:
+                    sc_ct = _ruler_lower(dj30_ct, dj_ct_eli, dj_ct_reg, 380.0)
+                    meters.append({
+                        "label": "跳箱落地快速反弹",
+                        "current": f"反弹活力 {dj30_rsi:.2f}{ct_str}",
+                        "score": sc_ct,
+                        "zone": _zone_tag(sc_ct),
+                        "regular_ref": f"触地≤{dj_ct_reg/1000:.3g}秒（活力待补性别）",
+                        "elite_ref": f"触地≤{dj_ct_eli/1000:.3g}秒（活力待补性别）",
+                        "note": "落地粘地偏慢" if dj30_ct > dj_ct_max else "触地时长合格，反弹活力待补性别",
+                    })
+                else:
+                    meters.append({
+                        "label": "跳箱落地快速反弹",
+                        "current": f"反弹活力 {dj30_rsi:.2f}",
+                        "score": 50.0,
+                        "zone": "ungraded",
+                        "regular_ref": "待补充资料",
+                        "elite_ref": "待补充资料",
+                        "note": "未分级，需补充性别资料",
+                    })
             if dj30_ct is not None and dj30_ct > dj_ct_max:
                 penalties.append(46.0 + min(36.0, (dj30_ct - dj_ct_max) * 0.55))
                 triggers["contact"] = penalties[-1]
@@ -1159,32 +1270,43 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
                     f"30 厘米反弹跳的触地用时为 {dj30_ct:g} 毫秒，超过本档 {dj_ct_max:g} 毫秒上限。复测时同时记录跳高。"
                 )
         if rsi_mod is not None:
-            sc_mrsi = _ruler_higher(rsi_mod, mrsi_reg, mrsi_eli, mrsi_top)
             ttt_str = f" · 耗时 {ttt_ms/1000:.2f}秒" if ttt_ms else ""
-            slow_takeoff = rsi_mod < mrsi_min or (ttt_ms is not None and ttt_ms > (750 if is_elite_mode else 850))
-            if slow_takeoff and sc_mrsi >= 38.0 and not is_elite_mode:
-                sc_mrsi = min(sc_mrsi, 34.0)
-            meters.append({
-                "label": "原地起跳快慢效率",
-                "current": f"起跳效率 {rsi_mod:.2f}{ttt_str}",
-                "score": sc_mrsi,
-                "zone": _zone_tag(sc_mrsi),
-                "regular_ref": f"普通线 {mrsi_reg:.2f}（耗时≤0.85秒）",
-                "elite_ref": f"精英线 {mrsi_eli:.2f}（耗时≤0.75秒）",
-                "note": "下蹲蓄力拖太久" if slow_takeoff else "起跳节奏干脆",
-            })
-            if rsi_mod < mrsi_min:
-                penalties.append(48.0 + min(38.0, (mrsi_min - rsi_mod) * 150.0))
-                triggers["takeoff"] = penalties[-1]
-                evidence_notes.append(f"原地起跳节奏偏慢（起跳效率 {rsi_mod:.2f}{ttt_str}，低于 {mrsi_min:.2f} 标准线），下蹲到底后转换不够果断")
-            elif ttt_ms is not None and ttt_ms > (750 if is_elite_mode else 850):
-                penalties.append(43.0)
-                triggers["takeoff"] = penalties[-1]
-                evidence_notes.append(f"原地从下蹲到离地耗时 {ttt_ms/1000:.2f} 秒偏长，蹲到底转蹬地不够快")
+            if sex_known:
+                sc_mrsi = _ruler_higher(rsi_mod, mrsi_reg, mrsi_eli, mrsi_top)
+                slow_takeoff = rsi_mod < mrsi_min or (ttt_ms is not None and ttt_ms > (750 if is_elite_mode else 850))
+                if slow_takeoff and sc_mrsi >= 38.0 and not is_elite_mode:
+                    sc_mrsi = min(sc_mrsi, 34.0)
+                meters.append({
+                    "label": "原地起跳快慢效率",
+                    "current": f"起跳效率 {rsi_mod:.2f}{ttt_str}",
+                    "score": sc_mrsi,
+                    "zone": _zone_tag(sc_mrsi),
+                    "regular_ref": f"普通线 {mrsi_reg:.2f}（耗时≤0.85秒）",
+                    "elite_ref": f"精英线 {mrsi_eli:.2f}（耗时≤0.75秒）",
+                    "note": "下蹲蓄力拖太久" if slow_takeoff else "起跳节奏干脆",
+                })
+                if rsi_mod < mrsi_min:
+                    penalties.append(48.0 + min(38.0, (mrsi_min - rsi_mod) * 150.0))
+                    triggers["takeoff"] = penalties[-1]
+                    evidence_notes.append(f"原地起跳节奏偏慢（起跳效率 {rsi_mod:.2f}{ttt_str}，低于 {mrsi_min:.2f} 标准线），下蹲到底后转换不够果断")
+                elif ttt_ms is not None and ttt_ms > (750 if is_elite_mode else 850):
+                    penalties.append(43.0)
+                    triggers["takeoff"] = penalties[-1]
+                    evidence_notes.append(f"原地从下蹲到离地耗时 {ttt_ms/1000:.2f} 秒偏长，蹲到底转蹬地不够快")
+            else:
+                meters.append({
+                    "label": "原地起跳快慢效率",
+                    "current": f"起跳效率 {rsi_mod:.2f}{ttt_str}",
+                    "score": 50.0,
+                    "zone": "ungraded",
+                    "regular_ref": "待补充资料",
+                    "elite_ref": "待补充资料",
+                    "note": "未分级，需补充性别资料",
+                })
 
     # 4) Barbell speed conversion (BCR), Takeoff Power (MCP), High-box hold (Gamma) & 10-Hop Endurance (SDI)
     if bcr is not None or mcp is not None:
-        if bcr is not None and (sq_rel is None or sq_rel >= sq_reg):
+        if bcr is not None and (not sex_known or sq_rel is None or sq_rel >= sq_reg):
             sc_conv = _ruler_higher(bcr * 100.0, bcr_reg * 100.0, bcr_eli * 100.0, bcr_top * 100.0)
             mcp_tail = f" · 起跳爆发火力 {mcp:g}" if mcp else ""
             meters.append({
@@ -1204,20 +1326,31 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
                     f"高翻重量只占深蹲的 {bcr_pct_txt}（理想应达 {round(bcr_min*100)}% 以上），说明腿部慢力气没能顺畅转化成快速爆发"
                 )
         elif mcp is not None:
-            sc_mcp = _ruler_higher(mcp, mcp_reg, mcp_eli, mcp_top)
-            meters.append({
-                "label": "起跳瞬间爆发火力",
-                "current": f"{mcp:g} 瓦/公斤",
-                "score": sc_mcp,
-                "zone": _zone_tag(sc_mcp),
-                "regular_ref": f"普通线 {mcp_reg:g}",
-                "elite_ref": f"精英线 {mcp_eli:g}",
-                "note": "起跳蹬伸爆发偏弱" if mcp < mcp_min else "起跳爆发功率达标",
-            })
-            if mcp < mcp_min and has_strong_base:
-                penalties.append(45.0 + min(30.0, (mcp_min - mcp) * 1.8))
-                triggers["power"] = penalties[-1]
-                evidence_notes.append(f"虽然力量底子够，但起跳瞬间爆发功率偏低（{mcp:g}，低于 {mcp_min:g} 标准线）")
+            if sex_known:
+                sc_mcp = _ruler_higher(mcp, mcp_reg, mcp_eli, mcp_top)
+                meters.append({
+                    "label": "起跳瞬间爆发火力",
+                    "current": f"{mcp:g} 瓦/公斤",
+                    "score": sc_mcp,
+                    "zone": _zone_tag(sc_mcp),
+                    "regular_ref": f"普通线 {mcp_reg:g}",
+                    "elite_ref": f"精英线 {mcp_eli:g}",
+                    "note": "起跳蹬伸爆发偏弱" if mcp < mcp_min else "起跳爆发功率达标",
+                })
+                if mcp < mcp_min and has_strong_base:
+                    penalties.append(45.0 + min(30.0, (mcp_min - mcp) * 1.8))
+                    triggers["power"] = penalties[-1]
+                    evidence_notes.append(f"虽然力量底子够，但起跳瞬间爆发功率偏低（{mcp:g}，低于 {mcp_min:g} 标准线）")
+            else:
+                meters.append({
+                    "label": "起跳瞬间爆发火力",
+                    "current": f"{mcp:g} 瓦/公斤",
+                    "score": 50.0,
+                    "zone": "ungraded",
+                    "regular_ref": "待补充资料",
+                    "elite_ref": "待补充资料",
+                    "note": "未分级，需补充性别资料",
+                })
 
     if gamma is not None and gamma < gamma_min:
         penalties.append(44.0 + min(30.0, (gamma_min - gamma) * 210.0))
@@ -1244,7 +1377,9 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
                 f"叉腰连续快跳 10 次时，最后三跳比前几跳弹性衰减了 {sdi:g}%（超过 {sdi_max:g}% 上限），连续起跳后劲不足"
             )
 
-    measurable = bool(meters)
+    graded_meters = [m for m in meters if m["zone"] != "ungraded"]
+    ungraded_only = bool(meters) and not graded_meters and not penalties
+    measurable = bool(graded_meters) or bool(penalties)
     if not penalties:
         severity = 0 if not measurable else 9
     else:
@@ -1256,18 +1391,26 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
             raw_sev = min(98.0, raw_sev * 1.15 + 4.0)
         severity = int(round(_clamp(raw_sev, 0.0, 98.0)))
 
-    reached_elite = measurable and severity < 20 and all(m["score"] >= 70.0 for m in meters[:3]) if meters else False
-    level, level_label = _level_from_severity(severity, measurable, reached_elite)
+    reached_elite = measurable and severity < 20 and all(m["score"] >= 70.0 for m in graded_meters[:3]) if graded_meters else False
+    if ungraded_only:
+        level, level_label = "ungraded", "未分级 · 需补充资料"
+    else:
+        level, level_label = _level_from_severity(severity, measurable, reached_elite)
     is_shortcoming = measurable and severity >= 38
 
     base_tag = (
-        "底盘力量较强，但快速借力与地面回弹没有充分兑现"
-        if (has_strong_base and is_shortcoming)
-        else ("弹性借力与快速回弹转化偏弱" if is_shortcoming else "下蹲借力与地面快速回弹表现良好")
+        "未分级 · 需补充性别资料"
+        if ungraded_only
+        else (
+            "底盘力量较强，但快速借力与地面回弹没有充分兑现"
+            if (has_strong_base and is_shortcoming)
+            else ("弹性借力与快速回弹转化偏弱" if is_shortcoming else "下蹲借力与地面快速回弹表现良好")
+        )
     )
 
     sj_qc_status = n.get("sj_qc_status") or ""
     eur_ft_ref = d.get("eur_ft_ref")
+    eur_status = d.get("eur_status") or ""
     sj_qc_note = ""
     if eur is None and sj_qc_status == "all_pre_dip":
         sj_qc_note = "静蹲跳均存在明显预下沉，暂不评估弹性利用率，建议指导运动员蹲稳停顿 2 秒后直接发力重测。"
@@ -1277,8 +1420,20 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
         sj_qc_note = "静蹲跳起跳前静止停顿不足 0.8 秒最低要求，暂不评估弹性利用率，建议指导运动员蹲稳停顿满 2 秒后直接发力重测。"
         if eur_ft_ref is not None:
             sj_qc_note += f"（腾空时间估算参考借力比 {eur_ft_ref:.2f}，仅供动作回看，未纳入正式评分）"
+    elif eur is None and sj_qc_status == "device_adopted_local_predip_conflict":
+        sj_qc_note = "现场采用试次存在起跳前预下沉冲突，借力比暂挂起待人工复核。"
+    elif eur is None and eur_status == "HEIGHT_METHOD_MISMATCH":
+        sj_qc_note = "两种起跳采用了不同测高方式，暂不合并计算借力比，请使用同一种测高方式复测。"
+    elif eur is None and eur_status == "ONE_SIDE_METHOD_UNSPECIFIED":
+        sj_qc_note = "其中一项起跳未注明测高方式，借力比暂不参与正式分档评判。"
+    elif eur is None and eur_status == "reference_only_unspecified_methods":
+        sj_qc_note = "两种起跳均未注明测高方式，参考比值仅供留档，暂不参与正式短板评判。"
 
-    if not measurable:
+    if ungraded_only:
+        summary = "已保留本次起跳速度与反弹实测成绩；当前未注明性别资料，依赖性别的分档暂不判定。"
+        if sj_qc_note:
+            summary += sj_qc_note
+    elif not measurable:
         summary = sj_qc_note or "本次尚未录入停稳起跳、跳箱反弹或瞬间发力指标，补测后即可评估弹性借力效率。"
     elif is_shortcoming:
         prefix = "绝对力量底子不错，但存在“有劲使不出”：" if has_strong_base else "弹性与快速反弹偏弱："
@@ -1286,7 +1441,7 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
         if sj_qc_note:
             summary += "此外，" + sj_qc_note
     else:
-        summary = f"{meters[0]['label']}达到本档参考水平。" + (sj_qc_note if sj_qc_note else "其他能力还需结合对应测试。")
+        summary = f"{graded_meters[0]['label']}达到本档参考水平。" + (sj_qc_note if sj_qc_note else "其他能力还需结合对应测试。")
 
     why_lines = (evidence_notes[:2] + ([sj_qc_note] if sj_qc_note else [])) if evidence_notes else [summary]
     coaching_tips = [
@@ -1344,6 +1499,7 @@ def _eval_elasticity(d: dict[str, Any], n: dict[str, Any], tier_mode: str) -> di
         "title": "力量转化与弹性",
         "short_action": "补快速反弹与借力弹性",
         "measurable": measurable,
+        "ungraded_missing_sex": ungraded_only,
         "is_shortcoming": is_shortcoming,
         "severity_score": severity,
         "level": level,
@@ -1448,11 +1604,14 @@ def describe_conversion(d, n):
         if jump is None:
             missing.append("双脚下蹲跳高度")
         return {"grade": "待补测", "note": "补录" + "和".join(missing) + "后，再判断深蹲力量能否转成起跳表现。"}
-    result = conversion_check(strength, jump, height_method=n.get("cmj_height_method", "unspecified"), sex=n.get("sex", "male"))
+    sex_canon = normalize_sex(n.get("sex"))
+    evidence = f"深蹲达到体重的 {strength:.2f} 倍，双脚下蹲跳 {jump:g} 厘米。"
+    if sex_canon not in ("male", "female"):
+        return {"grade": "未分级，需补充资料", "note": evidence + "未注明性别资料，暂不套用男女分档转化线。"}
+    result = conversion_check(strength, jump, height_method=n.get("cmj_height_method", "unspecified"), sex=sex_canon)
     if result:
         return {"grade": result["grade"], "note": result["note"] + "。"}
-    evidence = f"深蹲达到体重的 {strength:.2f} 倍，双脚下蹲跳 {jump:g} 厘米。"
-    if strength < (1.65 if normalize_sex(n.get("sex", "male")) == "female" else STRONG_SQUAT_BW):
+    if strength < (1.65 if sex_canon == "female" else STRONG_SQUAT_BW):
         return {"grade": "暂不分档", "note": evidence + "还未达到这条队内规则的力量前提，结合实测力量和反弹表现分别判断。"}
     return {"grade": "达到转化目标", "note": evidence + "已达到队内的跳高目标。短触地回弹能力还要看反弹测试。"}
 

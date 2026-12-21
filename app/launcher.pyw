@@ -101,7 +101,9 @@ def start_backend_if_needed() -> None:
     env["PYTHONPATH"] = str(APP_DIR)
 
     subprocess.Popen(
-        [py_exe, "-m", "backend.server", str(PORT)] + ([] if "--gateway" in sys.argv else ["--research"]),
+        [py_exe, "-m", "backend.server", str(PORT)]
+        + ([] if "--gateway" in sys.argv else ["--research"])
+        + (["--demo"] if "--demo" in sys.argv else []),
         cwd=str(APP_DIR),
         env=env,
         stdout=subprocess.DEVNULL,

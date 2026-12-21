@@ -127,54 +127,71 @@ def _iso(n, raw, name):
 def build_overview(raw, n, d, framework, wave=None):
     """Keep nulls in storage/API. The renderer alone draws nulls at the origin."""
     benchmarks = {item["key"]: item for item in framework["tier_benchmarks"]}
-    sex = normalize_sex(n.get("sex", "male"))
-    female = sex == "female"
+    sex = normalize_sex(n.get("sex"))
+    sex_known = sex in ("male", "female")
+    ref_sex = sex if sex_known else "male"
     rows = []
 
-    def add(key, value, unit, limits, basis, source, *, provisional=False, protocol=""):
+    def add(key, value, unit, lims, basis, source, *, provisional=False, protocol="", ungraded_reason=None):
+        eff_reason = ungraded_reason or ("未分级，需补充性别资料" if lims is None and not sex_known else None)
         rows.append(dict(key=key, value=round(value, 5) if _positive(value) else None,
-                         unit=unit, limits=limits, basis=basis, source=source,
-                         provisional=provisional, protocol=protocol))
+                         unit=unit, limits=lims, basis=basis, source=source,
+                         provisional=provisional, protocol=protocol,
+                         **({"ungraded_reason": eff_reason} if eff_reason else {})))
 
     def limits(key):
         row = benchmarks[key]
+        if row.get("regular_bounds") is None or row.get("elite_bounds") is None:
+            return None
         i = 1 if row["polarity"] == "lower" else 0
         return [row[group + "_bounds"][i] for group in ("regular", "elite")]
+
+    def iso_limits(spec):
+        return list(spec[sex]) if sex_known else None
 
     add("imtp", None if d["imtp_is_proxy"] else d.get("imtp_rel"), "BW", limits("imtp_rel_measured"),
         "双腿等长大腿中段拉总峰值力 ÷ 体重力", benchmarks["imtp_rel_measured"]["source"])
     if not d.get("dj30_rsi_jh") and not d.get("dj30_rsi_ft") and n.get("pogo_selected_rsi"):
         pogo_spec = OVERVIEW_ISO_SPECS["pogo_rsi_jh"]
-        add("rsi", n["pogo_selected_rsi"], "m/s", list(pogo_spec[sex]), "选中直腿反弹的跳高 / 触地时间均值",
+        add("rsi", n["pogo_selected_rsi"], "m/s", iso_limits(pogo_spec), "选中直腿反弹的跳高 / 触地时间均值",
             pogo_spec["source"], provisional=True, protocol="pogo_free")
     elif d.get("dj30_rsi_ft") is not None:
-        # Prefer uniform fixed FT/CT scale across all athletes so radar radii stay strictly proportional
-        # to RSI without per-athlete contact-time shifting, matching Standards Table 1:1.
         add("rsi", d["dj30_rsi_ft"], "FT/CT", limits("dj30_rsi_ft"),
             "30 cm 跌落跳的腾空时间 ÷ 触地时间", benchmarks["dj30_rsi_ft"]["source"], protocol="ft")
     else:
-        jh_lims = dj30_rsi_jh_limits(None, sex=sex)
-        ft_reg, ft_eli = get_tier_pair("dj30_rsi_ft", sex)
+        jh_lims = dj30_rsi_jh_limits(None, sex=sex) if sex_known else None
+        ft_reg, ft_eli = get_tier_pair("dj30_rsi_ft", ref_sex)
         jh_src = f"VALD/冠能 30 cm 跌落跳高度法统一固定刻度（由 FT/CT {ft_reg:g}/{ft_eli:g} 换算）"
         add("rsi", d.get("dj30_rsi_jh"), "m/s", jh_lims, "30 cm 跌落跳的跳高（米）÷ 触地时间（秒）",
             jh_src, provisional=False, protocol="jh")
     sj_valid = n.get("sj_qc_status") in (None, "", "valid") and (n.get("sj_pre_dip_pct") or 0) <= 5
     akimbo = n.get("cmj_protocol") == "akimbo"
-    eur = d.get("eur") if akimbo and sj_valid else None
+    eur = d.get("eur")
     eur_ref = benchmarks["eur"]
+    eur_method_proto = (
+        f"eur_{n.get('cmj_height_method')}"
+        if eur is not None and n.get("cmj_height_method") in ("impulse", "ft")
+        else ""
+    )
+    eur_ungraded = None
+    if eur is None and d.get("eur_device_raw_ref") is not None:
+        eur_ungraded = "设备与本地波形质控冲突，挂起待复核"
+    elif eur is None and d.get("eur_legacy_ref") is not None:
+        eur_ungraded = "测高方法未注明，仅保留参考值不分级"
     add("eur", eur, "", [eur_ref["regular_bounds"], eur_ref["elite_bounds"]],
         "双脚叉腰下蹲跳 ÷ 同测高法静蹲跳（平衡区间指标，过高属静蹲跳偏弱而非更优）",
-        eur_ref["source"])
+        eur_ref["source"], protocol=eur_method_proto, ungraded_reason=eur_ungraded)
     hip, note, protocol = _iso(n, raw, "hip")
     support = n.get("hip_system_weight_n")
     weight_ratio = support / n["bw_n"] if _positive(support) else .25
     hip_spec = OVERVIEW_ISO_SPECS["hip_xsw"]
-    base = list(hip_spec[sex])
-    add("hip", hip, "BW", [round(x * weight_ratio, 4) for x in base], note,
+    hip_lims = [round(x * weight_ratio, 4) for x in list(hip_spec[sex])] if sex_known else None
+    add("hip", hip, "BW", hip_lims, note,
         hip_spec["source"] if support else "按支撑力约占体重 25% 示意，录入桥式起始支撑力或设定队内线后分级",
         provisional=not bool(support), protocol="hip")
+    sj_proto = n.get("sj_height_method") if n.get("sj_height_method") in ("impulse", "ft") else "sj"
     add("sj", n["sj_h_m"] * 100 if sj_valid and n.get("sj_h_m") else None, "cm", limits("sj_h_cm"),
-        "静止半蹲后直接起跳的高度", benchmarks["sj_h_cm"]["source"])
+        "静止半蹲后直接起跳的高度", benchmarks["sj_h_cm"]["source"], protocol=sj_proto)
     left, right = n.get("sl_cmj_l_h_cm"), n.get("sl_cmj_r_h_cm")
     legs = [v for v in (left, right) if _positive(v)]
     single = n.get("sl_dl_cmj_pct") if akimbo else None
@@ -187,17 +204,17 @@ def build_overview(raw, n, d, framework, wave=None):
     ankle, note, protocol = _iso(n, raw, "ankle")
     if protocol in ("calf_iso_bw", "seated_ankle"):
         seated_spec = OVERVIEW_ISO_SPECS["ankle_seated_bw"]
-        add("ankle", ankle, "BW", list(seated_spec[sex]), note, seated_spec["source"],
+        add("ankle", ankle, "BW", iso_limits(seated_spec), note, seated_spec["source"],
             provisional=True, protocol="seated")
     else:
         stand_spec = OVERVIEW_ISO_SPECS["ankle_standing_bw"]
-        add("ankle", ankle, "BW", list(stand_spec[sex]), note, stand_spec["source"],
+        add("ankle", ankle, "BW", iso_limits(stand_spec), note, stand_spec["source"],
             protocol="standing")
     shoulder_note = "俯卧单臂 I 位手压净峰值力，扣除静置臂重"
     if n.get("ash_i_l_n") and n.get("ash_i_r_n"):
         shoulder_note = f"左 {n['ash_i_l_n']:.2f} N / 右 {n['ash_i_r_n']:.2f} N，取较低侧"
     ash_spec = OVERVIEW_ISO_SPECS["ash_i_n"]
-    ash_lims = [float(ash_spec[sex][0]), float(ash_spec[sex][1])]
+    ash_lims = [float(ash_spec[sex][0]), float(ash_spec[sex][1])] if sex_known else None
     add("press", n.get("prone_press_peak_n"), "N", ash_lims, shoulder_note,
         ash_spec["source"], provisional=True)
 
@@ -211,9 +228,9 @@ def build_overview(raw, n, d, framework, wave=None):
     text = " / ".join(f"{side} {v:g} ms" for v, side in times)
     add("tts", tts, "ms", limits("tts_30_ms"), text or "30 cm 单腿落地至站稳",
         benchmarks["tts_30_ms"]["source"])
-    # Bilateral symmetry LSI = 100% - Asymmetry%, unified directly with TIER_SPECS!
-    con_reg, con_eli = get_tier_pair("cmj_asym_con_abs", sex)
-    sl_reg, sl_eli = get_tier_pair("sl_cmj_asym_pct", sex)
+    # Bilateral symmetry LSI = 100% - Asymmetry%, unified directly with TIER_SPECS (sex-independent)!
+    con_reg, con_eli = get_tier_pair("cmj_asym_con_abs", ref_sex)
+    sl_reg, sl_eli = get_tier_pair("sl_cmj_asym_pct", ref_sex)
     lsi_push = [round(100.0 - con_reg, 2), round(100.0 - con_eli, 2)]
     lsi_single = [round(100.0 - sl_reg, 2), round(100.0 - sl_eli, 2)]
     src_single = (
@@ -249,8 +266,9 @@ def build_overview(raw, n, d, framework, wave=None):
     extra_ability = []
     extra_warning = []
 
-    def add_pool(target_list, key, value, unit, lims, basis, source, *, provisional=False, protocol="", group="other", allow_zero=False):
+    def add_pool(target_list, key, value, unit, lims, basis, source, *, provisional=False, protocol="", group="other", allow_zero=False, ungraded_reason=None):
         ok_v = (isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) and (value >= 0 if allow_zero else value > 0))
+        eff_reason = ungraded_reason or ("未分级，需补充性别资料" if lims is None and not sex_known else None)
         target_list.append(dict(
             key=key,
             value=round(value, 5) if ok_v else None,
@@ -261,6 +279,7 @@ def build_overview(raw, n, d, framework, wave=None):
             provisional=provisional,
             protocol=protocol,
             group=group,
+            **({"ungraded_reason": eff_reason} if eff_reason else {}),
         ))
 
     dsi_val = None if d.get("imtp_is_proxy") else d.get("dsi")
@@ -272,17 +291,19 @@ def build_overview(raw, n, d, framework, wave=None):
         dsi_spec["source"],
         group="profile",
     )
+    cmj_proto_tag = f"cmj_{n.get('cmj_height_method')}" if n.get("cmj_height_method") in ("impulse", "ft") else "cmj"
     add_pool(
         extra_ability, "cmj", d.get("cmj_h_cm") if akimbo else None, "cm",
         limits("cmj_h_cm"),
         "双脚叉腰下蹲跳高度（作为 EUR 发力特征解读的高度前提）",
         benchmarks["cmj_h_cm"]["source"],
+        protocol=cmj_proto_tag,
         group="jump",
     )
     cmj_pf_spec = OVERVIEW_ISO_SPECS["cmj_pf_bw"]
     add_pool(
         extra_ability, "cmj_pf", d.get("cmj_pf_bw") if akimbo else None, "BW",
-        list(cmj_pf_spec[sex]),
+        iso_limits(cmj_pf_spec),
         "双脚 CMJ 推蹬峰值力 ÷ 静立体重力（可与相对峰值功率联合排查力量/发力率）",
         cmj_pf_spec["source"],
         group="jump",
@@ -300,6 +321,7 @@ def build_overview(raw, n, d, framework, wave=None):
         limits("rsi_mod"),
         "双脚 CMJ 跳高（米）÷ 起跳总耗时（秒）",
         benchmarks["rsi_mod"]["source"],
+        protocol=cmj_proto_tag,
         group="jump",
     )
     add_pool(
@@ -325,33 +347,44 @@ def build_overview(raw, n, d, framework, wave=None):
         )
         add_pool(
             extra_ability, pkey, rel_rfd, "N/s/kg",
-            list(spec[sex]), note_rfd, spec["source"],
+            iso_limits(spec), note_rfd, spec["source"],
+            protocol=f"imtp_0_{w_ms}ms",
             group="rfd",
         )
     con_rfd_spec = OVERVIEW_ISO_SPECS["cmj_con_rfd_100_kg"]
     add_pool(
         extra_ability, "con_rfd100", d.get("cmj_con_rfd_100_kg") if akimbo else None, "N/s/kg",
-        list(con_rfd_spec[sex]),
-        "CMJ 向心推进前 100 ms 相对发力率（适用于纯向心起动观察）",
+        iso_limits(con_rfd_spec),
+        "CMJ 向心推进前 100 ms 相对发力率（固定 0–100 ms 实测时窗）",
         con_rfd_spec["source"],
+        protocol="cmj_con_0_100ms",
         group="rfd",
     )
     ecc_rfd_spec = OVERVIEW_ISO_SPECS["cmj_ecc_rfd_100_kg"]
-    ecc_basis = (
-        "CMJ 离心制动前 100 ms 相对发力率"
-        if d.get("cmj_ecc_rfd_source") == "braking_100ms"
-        else "CMJ 离心减速阶段相对发力率 EDRFD"
-    )
+    ecc_unavail_reason = None
+    if akimbo and d.get("cmj_ecc_rfd_100_kg") is None and d.get("cmj_edrfd_n_s_kg") is not None:
+        ecc_unavail_reason = "仅提供整段制动发力率 EDRFD，不能代替固定 0–100 ms 时窗"
     add_pool(
         extra_ability, "ecc_rfd100", d.get("cmj_ecc_rfd_100_kg") if akimbo else None, "N/s/kg",
-        list(ecc_rfd_spec[sex]),
-        ecc_basis,
+        iso_limits(ecc_rfd_spec),
+        "CMJ 离心制动前 100 ms 相对发力率（仅固定 0–100 ms 完整时窗，不以整段 EDRFD 替代）",
         ecc_rfd_spec["source"],
+        protocol="cmj_ecc_0_100ms",
+        group="rfd",
+        ungraded_reason=ecc_unavail_reason,
+    )
+    edrfd_spec = OVERVIEW_ISO_SPECS["cmj_edrfd_kg"]
+    add_pool(
+        extra_ability, "edrfd", d.get("cmj_edrfd_n_s_kg") if akimbo else None, "N/s/kg",
+        iso_limits(edrfd_spec),
+        "CMJ 制动阶段平均发力率（整段减速斜率，与固定 0–100 ms RFD 独立展示）",
+        edrfd_spec["source"],
+        protocol="cmj_ecc_full_phase",
         group="rfd",
     )
 
-    # Extra selectable warning/asymmetry axes
-    ecc_reg, ecc_eli = get_tier_pair("cmj_asym_ecc_abs", sex)
+    # Extra selectable warning/asymmetry axes (sex-independent)
+    ecc_reg, ecc_eli = get_tier_pair("cmj_asym_ecc_abs", ref_sex)
     lsi_brake = [round(100.0 - ecc_reg, 2), round(100.0 - ecc_eli, 2)]
     brake_val = (100.0 - abs(d["cmj_asym_ecc"])) if d.get("cmj_asym_ecc") is not None and akimbo else None
     brake_side = (
@@ -360,8 +393,9 @@ def build_overview(raw, n, d, framework, wave=None):
     )
     add_pool(
         extra_warning, "brake_lsi", brake_val, "%", lsi_brake,
-        f"下蹲制动净冲量左右对称率（左右差 {abs(d['cmj_asym_ecc']):.1f}%，{brake_side}）" if d.get("cmj_asym_ecc") is not None else "下蹲制动净冲量对称率",
+        f"下蹲制动总冲量左右对称率（左右差 {abs(d['cmj_asym_ecc']):.1f}%，{brake_side}）" if d.get("cmj_asym_ecc") is not None else "下蹲制动总冲量对称率",
         benchmarks["cmj_asym_ecc_abs"]["source"],
+        protocol="gross_impulse",
         group="warning",
     )
     ila_val = (100.0 - abs(d["ila_rsi_pct"])) if d.get("ila_rsi_pct") is not None else None

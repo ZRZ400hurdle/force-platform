@@ -48,8 +48,34 @@ class TestUnifiedVALDStandardsConsistency(unittest.TestCase):
         """
         for sex in ("male", "female"):
             sj = 40.0 if sex == "male" else 30.0
-            res_120 = self._analyze({"bw_kg": 75.0 if sex == "male" else 60.0, "sex": sex, "cmj_h_cm": round(sj * 1.20, 2), "sj_h_cm": sj})
-            res_132 = self._analyze({"bw_kg": 75.0 if sex == "male" else 60.0, "sex": sex, "cmj_h_cm": round(sj * 1.32, 2), "sj_h_cm": sj})
+            res_120 = self._analyze({
+                "bw_kg": 75.0 if sex == "male" else 60.0,
+                "sex": sex,
+                "cmj_h_cm": round(sj * 1.20, 2),
+                "cmj_height_method": "impulse",
+                "sj_h_cm": sj,
+                "sj_height_method": "impulse",
+            })
+            res_132 = self._analyze({
+                "bw_kg": 75.0 if sex == "male" else 60.0,
+                "sex": sex,
+                "cmj_h_cm": round(sj * 1.32, 2),
+                "cmj_height_method": "impulse",
+                "sj_h_cm": sj,
+                "sj_height_method": "impulse",
+            })
+            res_mixed = self._analyze({
+                "bw_kg": 75.0 if sex == "male" else 60.0,
+                "sex": sex,
+                "cmj_h_cm": round(sj * 1.20, 2),
+                "cmj_height_method": "impulse",
+                "sj_h_cm": sj,
+                "sj_height_method": "ft",
+            })
+            tb_mixed = {r["key"]: r for r in res_mixed["diag"]["standards"]["tier_benchmarks"]}
+            self.assertEqual(tb_mixed["eur"]["grade"], "unmeasured")
+            self.assertIsNone(res_mixed["diag"]["derived"]["eur"])
+            self.assertEqual(res_mixed["diag"]["derived"]["eur_status"], "HEIGHT_METHOD_MISMATCH")
 
             for label, res, exp_tb, exp_row, exp_meets_reg, exp_meets_eli in (
                 ("EUR=1.20", res_120, "elite", "区间内", True, True),

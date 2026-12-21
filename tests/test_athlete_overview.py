@@ -41,10 +41,11 @@ class TestAthleteOverview(unittest.TestCase):
         self.assertIsNone(profile({"cmj_protocol": "arms", "cmj_h_cm": 43, "sl_cmj_l_h_cm": 23})["single"]["value"])
 
     def test_real_pairs_units_and_source(self):
-        m = profile(dict(hip_ext_iso_n=490.5, ankle_ext_iso_bw=3.2, prone_press_peak_n=141,
+        m = profile(dict(sex="male", hip_ext_iso_n=490.5, ankle_ext_iso_bw=3.2, prone_press_peak_n=141,
                          hip_system_weight_n=196.2, sl_imtp_l_n=1200, sl_imtp_r_n=1500,
                          cmj_pf_l_n=1200, cmj_pf_r_n=1080, sl_cmj_l_h_cm=19, sl_cmj_r_h_cm=20,
-                         cmj_h_cm=40, sj_h_cm=36, tts_l_ms=840, tts_r_ms=1120, imtp_pf_bw=4.6,
+                         cmj_h_cm=40, cmj_height_method="impulse", sj_h_cm=36, sj_height_method="impulse",
+                         tts_l_ms=840, tts_r_ms=1120, imtp_pf_bw=4.6,
                          dj30_rsi_jh=1.89))
         self.assertTrue(all(r["value"] is not None for r in m.values()))
         self.assertEqual([m[k]["value"] for k in ("pull", "push", "height", "single")], [80, 90, 95, 47.5])
@@ -56,11 +57,15 @@ class TestAthleteOverview(unittest.TestCase):
         self.assertIn("左侧较低", m["pull"]["basis"])
         self.assertEqual(m["press"]["unit"], "N")
         self.assertEqual(m["press"]["limits"], [118.0, 145.0])
-        # Heavier and lighter male athletes share the exact same Newton scale on ASH-I prone press
-        light = run_full_diagnosis({"bw_kg": 75.9, "prone_press_peak_n": 133.8})["overview"]
-        heavy = run_full_diagnosis({"bw_kg": 93.1, "prone_press_peak_n": 147.6})["overview"]
+        # Heavier and lighter male athletes share the exact same Newton scale on ASH-I prone press,
+        # while missing sex preserves value with limits=None (ungraded).
+        light = run_full_diagnosis({"sex": "male", "bw_kg": 75.9, "prone_press_peak_n": 133.8})["overview"]
+        heavy = run_full_diagnosis({"sex": "male", "bw_kg": 93.1, "prone_press_peak_n": 147.6})["overview"]
+        no_sex = run_full_diagnosis({"bw_kg": 75.9, "prone_press_peak_n": 133.8})["overview"]
         self.assertEqual(light["ability"][-1]["limits"], [118.0, 145.0])
         self.assertEqual(heavy["ability"][-1]["limits"], [118.0, 145.0])
+        self.assertIsNone(no_sex["ability"][-1]["limits"])
+        self.assertEqual(no_sex["ability"][-1]["ungraded_reason"], "未分级，需补充性别资料")
         self.assertEqual(m["rsi"]["unit"], "m/s")
         self.assertEqual(profile({"dj30_rsi_ft": 1.81})["rsi"]["unit"], "FT/CT")
         self.assertAlmostEqual(profile({"rtp_standing_ankle_l": 19.62})["ankle"]["value"], 2)

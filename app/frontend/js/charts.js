@@ -546,9 +546,9 @@ window.WorkbenchCharts = (function () {
     ctx.beginPath(); ctx.moveTo(splitX, 16); ctx.lineTo(splitX, h - 16); ctx.stroke();
 
     ctx.fillStyle = t.ink; ctx.font = `700 11.5px ${t.sans}`; ctx.textAlign = "center";
-    ctx.fillText("马氏距离风控仪", gx + gw / 2, 24);
+    ctx.fillText("单侧马氏偏离探索仪", gx + gw / 2, 24);
     ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`;
-    ctx.fillText("4D χ²(df=4) 联合分布", gx + gw / 2, 39);
+    ctx.fillText("4D 单侧联合偏离分数", gx + gw / 2, 39);
 
     const cx = gx + gw / 2;
     const cyGauge = h * 0.56;
@@ -565,7 +565,7 @@ window.WorkbenchCharts = (function () {
     drawArc(ang(13.28), ang(maxDm2), alpha(t.crimson, 0.45));
 
     const nAng = ang(valDm2);
-    const needleCol = gateA.d_m2 > 13.28 ? t.crimson : (gateA.d_m2 > 9.49 ? t.amber : t.teal);
+    const needleCol = gateA.veto ? t.crimson : (gateA.d_m2 > 9.49 ? t.amber : t.teal);
     ctx.beginPath(); ctx.moveTo(cx, cyGauge);
     ctx.lineTo(cx + (rad - 2) * Math.cos(nAng), cyGauge + (rad - 2) * Math.sin(nAng));
     ctx.strokeStyle = needleCol; ctx.lineWidth = 2.5; ctx.stroke();
@@ -574,9 +574,12 @@ window.WorkbenchCharts = (function () {
     ctx.fillStyle = needleCol; ctx.font = `700 18px ${t.mono}`; ctx.textAlign = "center";
     ctx.fillText(`D²=${gateA.d_m2.toFixed(1)}`, cx, cyGauge + 26);
     ctx.fillStyle = t.muted; ctx.font = `10.5px ${t.mono}`;
-    ctx.fillText(`红线 13.28 | p=${gateA.p_value}`, cx, cyGauge + 44);
-    ctx.fillStyle = gateA.veto ? t.crimson : t.teal; ctx.font = `700 11px ${t.sans}`;
-    ctx.fillText(gateA.mahalanobis_only_hidden ? "捕获隐性联合代偿!" : (gateA.veto ? "P0 熔断已锁" : "联合分布正常"), cx, cyGauge + 62);
+    ctx.fillText(gateA.p_value == null ? "参考线 13.28 · 未校准 p 值" : `参考线 13.28 | p=${gateA.p_value}`, cx, cyGauge + 44);
+    ctx.fillStyle = gateA.veto ? t.crimson : (gateA.warning ? t.amber : t.teal); ctx.font = `700 11px ${t.sans}`;
+    ctx.fillText(
+      gateA.veto ? "单项红线保护已启用" : (gateA.mahalanobis_only_hidden ? "多指标偏离 · 建议复核" : "已测项未超联合参考线"),
+      cx, cyGauge + 62
+    );
   }
 
   // =========================================================================
@@ -1443,16 +1446,18 @@ window.WorkbenchCharts = (function () {
     ctx.beginPath(); ctx.moveTo(sx(swcLine), pad.t); ctx.lineTo(sx(swcLine), pad.t + ph); ctx.stroke();
     ctx.setLineDash([]);
 
+    const probLabel = gateB.posterior_prob_pct == null ? "证据不足" : `${gateB.posterior_prob_pct}%`;
+    const histN = b.history_n || 3;
     ctx.fillStyle = t.crimson; ctx.font = `700 10.5px ${t.mono}`; ctx.textAlign = "right";
-    ctx.fillText(`SWC 红线 (${swcLine.toFixed(3)})`, sx(swcLine) - 5, pad.t + 16);
-    ctx.fillText(`P(真疲劳)=${gateB.posterior_prob_pct}%`, sx(swcLine) - 5, pad.t + 32);
+    ctx.fillText(`SWC 参考线 (${swcLine.toFixed(3)})`, sx(swcLine) - 5, pad.t + 16);
+    ctx.fillText(`波动探索分=${probLabel}`, sx(swcLine) - 5, pad.t + 32);
 
     // Today observation pin
     ctx.beginPath(); ctx.arc(sx(cur), sy(0) - 5, 5, 0, Math.PI * 2);
     ctx.fillStyle = t.cobalt; ctx.fill();
     hits.push({
       x: sx(muPost), y: sy(gauss(muPost, muPost, sdPost) * 0.5), r: 30,
-      html: `<b>共轭正态贝叶斯后验诊断</b><br>4周先验均值 μ₀: ${mu0} (σ₀=${s0})<br>今日实测 RSImod: <b>${cur}</b> (测量噪声 TE=${te})<br>后验真值均值 μ_post: <b>${muPost}</b><br>真疲劳概率 P(θ < μ₀-SWC): <b>${gateB.posterior_prob_pct}%</b> (阈值 >85%)`,
+      html: `<b>参数化近期波动探索分布</b><br>同协议历史 (${histN} 场) 均值 μ₀: ${mu0} (σ₀=${s0})<br>今日实测 RSImod: <b>${cur}</b> (预设测量误差 TE=${te})<br>平滑估计均值 μ_post: <b>${muPost}</b><br>近期下降探索分: <b>${probLabel}</b>（不替代个人实测监测）`,
     });
 
     ctx.strokeStyle = t.axis; ctx.lineWidth = 1;
@@ -1464,9 +1469,9 @@ window.WorkbenchCharts = (function () {
     }
 
     ctx.font = `600 10px ${t.sans}`; ctx.textAlign = "left";
-    ctx.fillStyle = t.slate; ctx.fillText("-- 4周先验 N(μ₀,σ₀²)", pad.l + 8, 15);
-    ctx.fillStyle = t.sky; ctx.fillText("·· 当日测量噪声 TE", pad.l + 135, 15);
-    ctx.fillStyle = t.cobalt; ctx.fillText("— 贝叶斯后验真值分布", pad.l + 255, 15);
+    ctx.fillStyle = t.slate; ctx.fillText(`-- 近 ${histN} 场同协议基线`, pad.l + 8, 15);
+    ctx.fillStyle = t.sky; ctx.fillText("·· 预设测量误差 TE", pad.l + 138, 15);
+    ctx.fillStyle = t.cobalt; ctx.fillText("— 平滑探索分布", pad.l + 258, 15);
   }
 
   // =========================================================================
@@ -1707,16 +1712,20 @@ window.WorkbenchCharts = (function () {
     });
 
     const [w1, w2] = ode.optimal_window_days;
-    ctx.fillStyle = alpha(t.teal, 0.14);
+    const formalOk = Boolean(ode.formal_recommendation_eligible);
+    ctx.fillStyle = alpha(formalOk ? t.teal : t.amber, 0.14);
     ctx.fillRect(sx(w1), pad.t, sx(w2) - sx(w1), ph);
-    ctx.fillStyle = t.teal; ctx.font = `700 10.5px ${t.sans}`; ctx.textAlign = "center";
-    ctx.fillText(`最佳赛前减量窗 (+${w1} 至 +${w2} 天)`, (sx(w1) + sx(w2)) / 2, pad.t + 14);
+    ctx.fillStyle = formalOk ? t.teal : t.amber; ctx.font = `700 10.5px ${t.sans}`; ctx.textAlign = "center";
+    ctx.fillText(
+      formalOk ? `模型减量观察窗 (+${w1} 至 +${w2} 天)` : `预设负荷探索峰区 (+${w1} 至 +${w2} 天 · 不作正式推荐)`,
+      (sx(w1) + sx(w2)) / 2, pad.t + 14
+    );
 
     ctx.strokeStyle = t.axis; ctx.setLineDash([4, 4]);
     ctx.beginPath(); ctx.moveTo(sx(0), pad.t); ctx.lineTo(sx(0), pad.t + ph); ctx.stroke();
     ctx.setLineDash([]);
     ctx.fillStyle = t.muted; ctx.font = `10px ${t.mono}`; ctx.textAlign = "left";
-    ctx.fillText("今日(0d) → 14天减量预测", sx(0) + 5, pad.t + ph - 8);
+    ctx.fillText(formalOk ? "今日(0d) → 14天模型推演" : "今日(0d) → 预设负荷曲线（非实测日负荷）", sx(0) + 5, pad.t + ph - 8);
 
     const plotArr = (arr, yFn, col, lw, dash = []) => {
       ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.setLineDash(dash);
@@ -1735,16 +1744,16 @@ window.WorkbenchCharts = (function () {
       ctx.strokeStyle = t.bg; ctx.lineWidth = 1.5; ctx.stroke();
       hits.push({
         x, y, r: 9,
-        html: `<b>模型输入 (${pt.rel_day}d)</b><br>CMJ-RSImod: <b>${pt.rsimod}</b>`,
+        html: `<b>实测场次观测点 (${pt.rel_day}d${pt.date ? " · " + tooltipText(pt.date) : ""})</b><br>实测 CMJ-RSImod: <b>${pt.rsimod}</b>`,
       });
     });
 
     const pkX = sx(ode.optimal_taper_day), pkY = syP(ode.peak_predicted_rsimod);
     ctx.beginPath(); ctx.arc(pkX, pkY, 6.5, 0, Math.PI * 2);
-    ctx.fillStyle = t.teal; ctx.fill();
+    ctx.fillStyle = formalOk ? t.teal : t.amber; ctx.fill();
     hits.push({
       x: pkX, y: pkY, r: 10,
-      html: `<b>预测巅峰日 (+${ode.optimal_taper_day} 天)</b><br>预测 CMJ-RSImod: <b>${ode.peak_predicted_rsimod}</b> (+${Math.max(0, ode.predicted_gain_pct)}%)`,
+      html: `<b>${formalOk ? "模型峰值日" : "探索模型峰值（缺实测日负荷，不作比赛日推荐）"} (+${ode.optimal_taper_day} 天)</b><br>模型 CMJ-RSImod: <b>${ode.peak_predicted_rsimod}</b> (+${Math.max(0, ode.predicted_gain_pct)}%)`,
     });
 
     ctx.strokeStyle = t.axis; ctx.lineWidth = 1;

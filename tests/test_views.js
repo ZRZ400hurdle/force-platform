@@ -93,4 +93,18 @@ test("visual and lab show available results from the same session", async () => 
   get("btn-role-visual").click();
   assert(!get("team-workspace").classList.contains("hidden"));
   assert.match(get("coach-name").textContent, /模拟队员 A/);
+
+  // Verify partial failure during batch accept (#btn-accept-all-diff) reports failed rule IDs honestly
+  window.WorkbenchAPI.offline = false;
+  let callIdx = 0;
+  window.WorkbenchAPI.saveDecision = async ({ rule_id }) => {
+    callIdx += 1;
+    if (callIdx === 1) return { ok: false, status: 500, data: { error: "数据库锁冲突" } };
+    return { ok: true, status: 200, data: { ok: true, rule_id } };
+  };
+  await choose("ATH_B"); // ATH_B has >= 2 pending actionable prescription diff rules
+  await get("btn-accept-all-diff").click({});
+  assert.ok(callIdx >= 2, `expected >=2 pending actionable rules on ATH_B, got ${callIdx}`);
+  assert.match(get("toast").textContent, /已采纳 [1-9]\d* 项，以下规则未保存成功：/);
+  assert.match(get("toast").className, /is-error/);
 });

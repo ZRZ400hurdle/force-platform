@@ -96,7 +96,7 @@ class NewAthlete(unittest.TestCase):
             self.assertIn("1.5 秒", tier["headline"])
             self.assertTrue(all(not c["plan"]["days"] for c in tier["choices"]))
         self.assertTrue(all(row["sets"] == 0 for row in rec["prescription"]["final_weekly_plan"]))
-        rec = self.save(cmj_asym_ecc=19, sq_1rm=160, cmj_h_cm=42, sj_h_cm=40)
+        rec = self.save(sex="male", cmj_asym_ecc=19, sq_1rm=160, cmj_h_cm=42, cmj_height_method="impulse", sj_h_cm=40, sj_height_method="impulse")
         for tier in rec["coach_brief"]["tiers"].values():
             self.assertGreater(len(tier["choices"]), 1)
             self.assertTrue(all("暂停" in c["action"] and not c["plan"]["days"] for c in tier["choices"]))
@@ -154,11 +154,13 @@ class NewAthlete(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Canvas contract checks")
     def test_all_charts_with_partial_inputs(self):
+        from tests.fixtures_demo import seed_full_test_squad
+        seed_full_test_squad(self.service.db)
         tests = [{}, dict(cmj_h_cm=42), dict(sq_1rm=120), dict(dj30_rsi_ft=1.2), dict(cmj_asym_ecc=0),
                  dict(tts_30_ms=1600), dict(sl_cmj_l_h_cm=22, sl_cmj_r_h_cm=16), dict(sdi_10_pct=17),
                  dict(cmj_h_cm=47, sj_h_cm=41, sq_1rm=165), dict(imtp_pf_bw=4.2, cmj_pf_bw=2.7)]
         records = [self.save(str(i), **fields) for i, fields in enumerate(tests)]
-        records += [self.service.get_athlete_analysis(a) for a in ("ATH_A", "ATH_F", "ATH_XIONG")]
+        records += [self.service.get_athlete_analysis(a) for a in ("ATH_A", "ATH_F", "ATH_SINGLE")]
         for seed in (2, 3):
             sample = generate_synthetic_cmj_waveform(bw_kg=75, cmj_h_cm=48, cmj_pf_bw=3.25, cmj_ttt_ms=740, seed=seed)
             self.service.ingest_waveform(dict(athlete_id="0", save_to_session=True, **sample))

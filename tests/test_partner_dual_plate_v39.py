@@ -543,7 +543,8 @@ class TestPartnerDualPlateUpgrade(unittest.TestCase):
                 m = FORBIDDEN_JARGON.search(text)
                 self.assertIsNone(m, f"Forbidden jargon {m.group(0) if m else ''} leaked in coach_brief: {text}")
 
-            # 5) Also test CMJ-only partial upload (zero SJ trials)
+            # 5) Also test CMJ-only partial upload (zero SJ trials): missing sex stays ungraded on sex-dependent elasticity,
+            #    then recalculates to a graded tier once coach confirms sex on the profile!
             csv_cmj_only = _to_csv_lines([
                 ("ATH_CMJ_ONLY", "仅测反向跳队员", "2026-12-16", "16:00:00", "CMJ", 1, "", "叉腰", "", "", "true", t_c, fl_c, t_c, fr_c),
             ])
@@ -553,10 +554,14 @@ class TestPartnerDualPlateUpgrade(unittest.TestCase):
             b2 = an2["coach_brief"]
             dims2 = {d["key"]: d for d in b2["tiers"]["regular"]["dimensions"]}
             self.assertIn(dims2["asymmetry"]["level"], valid_levels)
-            self.assertIn(dims2["elasticity"]["level"], valid_levels)
+            self.assertEqual(dims2["elasticity"]["level"], "ungraded")
             self.assertIn("蹬地峰值力", dims2["strength"]["summary"])
             for text in _walk_strings(b2):
                 self.assertIsNone(FORBIDDEN_JARGON.search(text))
+            svc.db.upsert_athlete({"id": "ATH_CMJ_ONLY", "sex": "male"})
+            an2_confirmed = svc.get_athlete_analysis("ATH_CMJ_ONLY")
+            dims2_conf = {d["key"]: d for d in an2_confirmed["coach_brief"]["tiers"]["regular"]["dimensions"]}
+            self.assertIn(dims2_conf["elasticity"]["level"], valid_levels)
 
     def test_standardized_templates_and_http_api_end_to_end(self):
         tpl_empty = ROOT / "sample_data" / "template_empty.csv"

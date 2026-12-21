@@ -90,6 +90,23 @@ def standard_lines(diagnosis):
         yield "本次只有汇总成绩，没有原始双板曲线，不作波形或 MBDI 判读。"
 
 
+def _decision_label_cn(card: dict[str, Any]) -> str:
+    kind = card.get("card_kind", "actionable")
+    if kind == "mandatory_hold":
+        return "强制保护"
+    if kind == "informational":
+        return "状态告知"
+    st = str(card.get("coach_decision") or "pending").lower()
+    if card.get("stale_prior_decision"):
+        return "过期需重审"
+    return {
+        "pending": "待确认 (PENDING)",
+        "accepted": "已采纳 (ACCEPTED)",
+        "modified": "修改后采用 (MODIFIED)",
+        "rejected": "已驳回 (REJECTED)",
+    }.get(st, "待确认 (PENDING)")
+
+
 def _fmt_metric_tex(val: Any, suffix: str = "") -> str:
     if val is None or val == "-":
         return "未测"
@@ -138,7 +155,7 @@ def generate_latex_report(
         tr = card["trace"]
         diff_rows.append(
             f"    \\textbf{{{_tex_escape(card['level'])}}} & {_tex_escape(card['title'])} & "
-            f"{_tex_escape(tr['override_action'])} & {_tex_escape(card['coach_decision'].upper())} \\\\"
+            f"{_tex_escape(tr['override_action'])} & {_tex_escape(_decision_label_cn(card))} \\\\"
         )
 
     mf_section = ""
@@ -156,6 +173,14 @@ def generate_latex_report(
     standards_text = "\n".join(_tex_escape(line) + r"\par" for line in standard_lines(diagnosis))
     plan_text = "\n".join(_tex_escape(slot["day"] + " · " + _plan_exercise(slot) + " · " + slot["prescription"]) + r"\par"
                           for slot in prescription["final_weekly_plan"])
+    gate_a_p_tex = "未校准 p 值（单侧探索分）" if diagnosis["gates"]["safety_mahalanobis"].get("p_value") is None else f"$p = {gate_a['p_value']}$"
+    gate_b_prob = gate_b.get("posterior_prob_pct")
+    gate_b_tex = (
+        "历史不足 3 场，暂不计算探索分"
+        if gate_b_prob is None
+        else f"近期波动探索分 = {gate_b_prob}\\%"
+    )
+    rule_ver = _tex_escape(diagnosis.get("standards", {}).get("version", "fp-rules-2026.12.20"))
     return f"""% !TEX program = xelatex
 \\documentclass[10pt,a4paper]{{article}}
 \\usepackage{{ctex}}
@@ -167,7 +192,7 @@ def generate_latex_report(
 \\definecolor{{tealok}}{{HTML}}{{0F766E}}
 
 \\title{{\\textbf{{力台神经肌肉生物力学诊断与确定性处方报告}} \\\\ \\large Force Plate Neuromuscular Diagnostics \\& Deterministic Prescription Report}}
-\\author{{跃力维度 · 力台数据工作台}}
+\\author{{跃力维度 · 力台数据工作台（规则版本 {rule_ver}）}}
 \\date{{{now_str}}}
 
 \\begin{{document}}
@@ -192,10 +217,10 @@ def generate_latex_report(
 \\begin{{itemize}}
     \\item \\textbf{{主耦合画像 (Primary Archetype):}} {_tex_escape(arch['code'])} · {_tex_escape(arch['name'])} \\\\
           \\emph{{生理瓶颈:}} {_tex_escape(arch['bottleneck'])}
-    \\item \\textbf{{门控 A · 安全与马氏距离隐性代偿 (Safety \\& Mahalanobis Gate):}} \\textbf{{{_tex_escape(gate_a['status'])}}} ---
-          $D_M^2 = {gate_a['d_m2']}$ ($\\chi^2_{{4,0.99}} = {gate_a['critical_99']}$, $p = {gate_a['p_value']}$)
-    \\item \\textbf{{门控 B · 贝叶斯下降概率（模型参考）:}} \\textbf{{{_tex_escape(gate_b['status'])}}} ---
-          $P(\\Delta_{{\\text{{true}}}} < -\\text{{SWC}}) = {gate_b['posterior_prob_pct']}\\%$ (容量系数 $\\times {diagnosis['readiness']['volume_coeff']}$ / 强度系数 $\\times {diagnosis['readiness']['intensity_coeff']}$)
+    \\item \\textbf{{门控 A · 安全保护与单侧马氏偏离探索 (Safety \\& Exploratory Mahalanobis Gate):}} \\textbf{{{_tex_escape(gate_a['status'])}}} ---
+          $D_M^2 = {gate_a['d_m2']}$ (参考阈值 ${gate_a['critical_99']}$，{gate_a_p_tex})
+    \\item \\textbf{{门控 B · 同协议近期波动探索分（不替代个人实测监测）:}} \\textbf{{{_tex_escape(gate_b['status'])}}} ---
+          {gate_b_tex} (容量系数 $\\times {diagnosis['readiness']['volume_coeff']}$ / 强度系数 $\\times {diagnosis['readiness']['intensity_coeff']}$)
 \\end{{itemize}}
 
 \\section*{{二、12项核心派生生物力学指标 / Derived Biomechanical Metrics}}
@@ -271,7 +296,7 @@ def generate_printable_html_report(
         f"<tr><td><b>{esc(c['level'])}</b></td><td>{esc(c['title'])}<br><small>{esc(c['trace']['trigger_metric'])}</small></td>"
         f"<td style='color:#64748b;text-decoration:line-through'>{esc(c['trace']['original_action'])}</td>"
         f"<td><b>{esc(c['trace']['override_action'])}</b><br><small>{esc(c['trace']['params_badge'])}</small></td>"
-        f"<td>{esc(c['coach_decision'].upper())}</td></tr>"
+        f"<td>{esc(_decision_label_cn(c))}</td></tr>"
         for c in prescription["diff_cards"]
     )
 
@@ -338,9 +363,9 @@ def generate_printable_html_report(
 <ul>{''.join('<li>' + esc(line) + '</li>' for line in standard_lines(diagnosis))}</ul>
 <h2>1. 顶层双门控与主耦合画像 (Top-Level Dual Gates &amp; Archetype)</h2>
 <p>
-  <span class="badge {'veto' if gate_a['veto'] else 'pass'}">门控 A · 安全/马氏距离: {esc(gate_a['status'])} (D_M²={esc(gate_a['d_m2'])}, p={esc(gate_a['p_value'])})</span>
+  <span class="badge {'veto' if gate_a['veto'] else 'pass'}">门控 A · 安全/单侧马氏偏离: {esc(gate_a['status'])} (D_M²={esc(gate_a['d_m2'])}, {'未校准 p 值' if gate_a.get('p_value') is None else 'p=' + esc(gate_a['p_value'])})</span>
   &nbsp;
-  <span class="badge {'veto' if gate_b['triggered'] else 'pass'}">门控 B · 贝叶斯模型参考: {esc(gate_b['status'])} (P={gate_b['posterior_prob_pct']}%)</span>
+  <span class="badge {'veto' if gate_b['triggered'] else 'pass'}">门控 B · 近期波动探索: {esc(gate_b['status'])} ({'历史不足 3 场' if gate_b.get('posterior_prob_pct') is None else f"探索分={gate_b['posterior_prob_pct']}%"})</span>
 </p>
 <p><b>主耦合画像:</b> <code>{esc(arch['code'])}</code> {esc(arch['name'])} — {esc(arch['bottleneck'])}</p>
 
@@ -391,8 +416,16 @@ def _render_report_svg_panel(diagnosis: dict[str, Any], waveform: dict[str, Any]
         for idx, r in enumerate(measured):
             y = 26 + idx * 28
             grade = r.get("grade", "")
-            color = "#0f766e" if grade == "elite" else ("#1d4ed8" if grade == "regular" else ("#b91c1c" if grade == "severe" else "#d97706"))
-            pct = 90 if grade == "elite" else (64 if grade == "regular" else (28 if grade == "severe" else 42))
+            color = (
+                "#64748b" if grade == "ungraded"
+                else "#0f766e" if grade == "elite"
+                else ("#1d4ed8" if grade == "regular" else ("#b91c1c" if grade == "severe" else "#d97706"))
+            )
+            pct = (
+                50 if grade == "ungraded"
+                else 90 if grade == "elite"
+                else (64 if grade == "regular" else (28 if grade == "severe" else 42))
+            )
             w_bar = round(170 * pct / 100.0, 1)
             lbl = html.escape(str(r.get("plain_label") or r.get("label"))[:11])
             val_txt = html.escape(f"{r['value']:g} {r.get('unit','')} ({r.get('grade_label','')})".strip())

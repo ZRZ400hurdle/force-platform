@@ -39,10 +39,23 @@ class StandardCases(unittest.TestCase):
                 self.assertNotIn("None", report)
                 self.assertIn("未测", report)
             a = s.get_athlete_analysis("DEMO_G")
-            slots = a["prescription"]["final_weekly_plan"]
+            self.assertEqual(a["prescription"]["summary_counts"]["accepted"], 0)
+            prop_slots = a["prescription"]["proposed_weekly_plan"]
+            self.assertEqual(sum(i["sets"] for i in prop_slots if i["is_high_neural"]), 10)
+            unconfirmed_slots = a["prescription"]["final_weekly_plan"]
+            self.assertEqual(sum(i["sets"] for i in unconfirmed_slots if i["is_high_neural"]), 12)
+            s.record_prescription_decision({
+                "athlete_id": "DEMO_G",
+                "session_id": a["session_id"],
+                "rule_id": "CMJ_FRAMEWORK",
+                "status": "accepted",
+                "reason": "确认按0.85容量执行",
+            })
+            a_confirmed = s.get_athlete_analysis("DEMO_G")
+            slots = a_confirmed["prescription"]["final_weekly_plan"]
             self.assertEqual(sum(i["sets"] for i in slots if i["is_high_neural"]), 10)
             for fn in (generate_latex_report, generate_printable_html_report):
-                rep = fn(a["athlete"], a["diagnosis"], a["prescription"])
+                rep = fn(a_confirmed["athlete"], a_confirmed["diagnosis"], a_confirmed["prescription"])
                 for token in ("YELLOW", "前段偏低", "金组", "0.85", "当日调整后的训练计划"):
                     self.assertIn(token, rep)
                 self.assertNotIn("None", rep)
@@ -135,7 +148,11 @@ class StandardCases(unittest.TestCase):
 
     def test_eur_dsi_and_jump_cohorts(self):
         for height, expected in [(43.19, "偏低"), (43.2, "区间内"), (52, "区间内"), (52.01, "偏高")]:
-            self.assertEqual(row(assess(cmj_h_cm=height, sj_h_cm=40), "eur")["result"], expected)
+            self.assertEqual(
+                row(assess(cmj_h_cm=height, cmj_height_method="impulse", sj_h_cm=40, sj_height_method="impulse"), "eur")["result"],
+                expected,
+            )
+        self.assertEqual(row(assess(cmj_h_cm=48, cmj_height_method="unspecified", sj_h_cm=40, sj_height_method="unspecified"), "eur")["result"], "未测")
         for pf in (3,4):
             self.assertEqual(row(assess(cmj_pf_bw=pf, imtp_pf_bw=5), "dsi")["result"], "区间内")
         diag = assess(floor_clean_kg=116, pc_1rm=106, straight10_rsi_ft=2.15,
@@ -187,7 +204,7 @@ class StandardCases(unittest.TestCase):
 
     def test_waveform_signed_integral_and_persistence(self):
         with tempfile.TemporaryDirectory() as tmp:
-            s = WorkbenchService(Path(tmp)/"test.db")
+            s = WorkbenchService(Path(tmp)/"test.db", seed_demo=True)
             data = (ROOT/"sample_data/raw_waveform_1000hz_demo.csv").read_text(encoding="utf-8-sig")
             res = s.ingest_waveform(dict(csv_text=data, athlete_id="ATH_A", save_to_session=True,test_date="2027-01-01"))
             self.assertIsNotNone(res["saved_session_id"])

@@ -1,4 +1,4 @@
-"""Local-only Windows partner build. No cloud credentials, no pre-existing team database."""
+"""Local-only Windows partner build. Formal DB starts empty; --demo uses isolated demo DB."""
 from __future__ import annotations
 
 import ctypes
@@ -11,27 +11,46 @@ import webbrowser
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
+if (ROOT / "app").is_dir() and str(ROOT / "app") not in sys.path:
+    sys.path.insert(0, str(ROOT / "app"))
+
 from backend import APP_VERSION
-from backend.server import FRONTEND_DIR, WorkbenchService, make_handler
 from backend.report_exporter import generate_latex_report, generate_printable_html_report
+from backend.server import FRONTEND_DIR, WorkbenchService, make_handler
 
 TITLE = "力台数据解读工作台  ·  " + APP_VERSION
 LOCAL = "127.0.0.1"
 
 
-def self_test():
+def self_test() -> str:
     """Exercise the shipped runtime and assets without opening a port, window or user database."""
     assert "btn-role-visual" in (FRONTEND_DIR / "index.html").read_text("utf8")
-    for asset in ("styles.css", "coach.css", "coach.ico", "js/api.js", "js/app.js", "js/charts.js", "js/athlete-overview.js", "js/progress-report.js", "js/coach-guidance.js", "js/coach-tools.js", "js/offline.js"):
+    for asset in (
+        "styles.css", "coach.css", "coach.ico", "js/api.js", "js/app.js",
+        "js/charts.js", "js/athlete-overview.js", "js/progress-report.js",
+        "js/coach-guidance.js", "js/coach-tools.js", "js/offline.js",
+    ):
         assert (FRONTEND_DIR / asset).stat().st_size
     with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "验证" / "workbench.db"
-        work = WorkbenchService(path)
+        # 1. Formal database defaults to 0 athletes and 0 reference candidates
+        formal_path = Path(folder) / "正式" / "workbench.db"
+        formal = WorkbenchService(formal_path)
+        assert len(formal.db.list_athletes()) == 0
+        assert len(formal._collect_team_healthy_matrix()) == 0
+
+        # 2. Demo database is strictly isolated and explicitly seeded with 6 fictional athletes
+        demo_path = Path(folder) / "演示" / "demo_workbench.db"
+        work = WorkbenchService(demo_path, seed_demo=True)
         roster = work.get_squad_overview()["roster"]
         assert len(roster) == 6 and all(r["athlete"]["id"] != "ATH_XIONG" for r in roster)
-        assert work.ingest_summary(dict(athlete_id="demo7", athlete_name="模拟七", bw_kg=80,
-                                       sq_1rm=164, cmj_h_cm=52, sj_h_cm=45))["accepted"]
-        check = WorkbenchService(path).get_athlete_analysis("demo7")
+        assert len(formal.db.list_athletes()) == 0
+
+        assert work.ingest_summary(dict(
+            athlete_id="demo7", athlete_name="模拟七", sex="male", bw_kg=80,
+            sq_1rm=164, cmj_h_cm=52, cmj_height_method="ft", sj_h_cm=45, sj_height_method="ft",
+        ))["accepted"]
+        check = WorkbenchService(demo_path).get_athlete_analysis("demo7")
         assert check["coach_brief"]["tiers"]["regular"]["conversion"]["grade"] == "力量转化一般"
         for export in (generate_printable_html_report, generate_latex_report):
             report = export(check["athlete"], check["diagnosis"], check["prescription"])
@@ -43,7 +62,7 @@ def self_test():
     return "OK " + APP_VERSION
 
 
-def control_panel(url):
+def control_panel(url: str) -> None:
     import tkinter as tk
     root = tk.Tk()
     root.title(TITLE)
@@ -69,12 +88,14 @@ def control_panel(url):
     root.mainloop()
 
 
-def main():
-    # Never inherit the cloud demo's wildcard CORS setting on a workstation.
+def main() -> None:
     os.environ.pop("FP_ORIGIN", None)
     os.environ.pop("FP_ADMIN_TOKEN", None)
+    os.environ.pop("FP_ACCESS_TOKEN", None)
+    is_demo = "--demo" in sys.argv
     base = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ForcePlatformPartner"
-    service = WorkbenchService(base / "workbench.db")
+    db_file = base / ("demo_workbench.db" if is_demo else "workbench.db")
+    service = WorkbenchService(db_file, seed_demo=is_demo)
     with ThreadingHTTPServer((LOCAL, 0), make_handler(service)) as server:
         url = f"http://{LOCAL}:{server.server_port}/"
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -84,7 +105,9 @@ def main():
                 control_panel(url)
             except (ImportError, RuntimeError, OSError):
                 webbrowser.open(url)
-                ctypes.windll.user32.MessageBoxW(None, f"工作台已启动\n{url}\n使用期间请保留此窗口。点击确定退出工作台。", TITLE, 0x40)
+                ctypes.windll.user32.MessageBoxW(
+                    None, f"工作台已启动\n{url}\n使用期间请保留此窗口。点击确定退出工作台。", TITLE, 0x40
+                )
         finally:
             server.shutdown()
             thread.join()

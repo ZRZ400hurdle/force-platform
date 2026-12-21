@@ -772,6 +772,71 @@
 
 .pr-stale-card { border-top:2px solid var(--amber); background:var(--amber-soft); }
 
+/* Collapsible On-Site Coach Review Checklist (Modern Web Guidance container-query responsive table) */
+.review-empty { margin:4px 0 0; font-size:13px; color:var(--ink-secondary); }
+.review-checklist-details { border-top:1px solid var(--border-hairline); padding-top:8px; }
+.review-checklist-summary {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;
+  cursor:pointer; padding:6px 4px; font-size:13px; color:var(--ink-primary);
+}
+.review-checklist-summary small { color:var(--ink-muted); font-size:11.5px; }
+.review-table-wrap {
+  container-type:inline-size; overflow:auto; max-inline-size:100%; margin-top:8px;
+  --label-who:"谁 · 哪次 · 动作"; --label-why:"为什么复核"; --label-ev:"依据与曲线";
+  --label-todo:"现在做什么"; --label-trace:"处理后留痕";
+}
+.review-table { width:100%; border-collapse:collapse; font-size:12.5px; }
+.review-table th, .review-table td { vertical-align:top; padding:9px 10px; }
+.review-col-who button[data-team-athlete] {
+  background:none; border:none; padding:0; color:var(--cobalt); font-weight:700; font-size:13.5px; cursor:pointer; text-align:left;
+}
+.review-col-who button[data-team-athlete]:hover { text-decoration:underline; }
+.review-col-who small { display:block; color:var(--ink-muted); font-size:11.5px; margin-top:2px; }
+.review-tags { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+.review-chip {
+  display:inline-flex; align-items:center; padding:1px 6px; border-radius:3px; font-size:11px;
+  background:var(--bg-subtle); border:1px solid var(--border-hairline); color:var(--ink-secondary); font-weight:500;
+}
+.review-chip.is-high { background:#fef2f2; border-color:#fecaca; color:#b0352a; font-weight:700; }
+.review-chip.is-medium { background:var(--amber-soft); border-color:#fcd34d; color:#92400e; font-weight:600; }
+.review-chip.is-tier { background:var(--cobalt-soft); border-color:var(--border-hairline); color:var(--cobalt); }
+.review-list { margin:0; padding-left:16px; display:flex; flex-direction:column; gap:4px; line-height:1.45; }
+.review-col-evidence p { margin:0 0 3px; font-size:12px; color:var(--ink-primary); }
+.review-col-evidence small { display:block; font-size:11px; color:var(--ink-muted); margin-bottom:4px; }
+.review-wave-note { color:var(--ink-secondary) !important; }
+.review-trace-box {
+  display:flex; flex-direction:column; gap:2px; padding:6px 8px; border-radius:3px;
+  background:var(--bg-subtle); border:1px solid var(--border-hairline); font-size:11.5px; margin-bottom:6px;
+}
+.review-trace-box.is-resolved { border-left:3px solid var(--teal); }
+.review-trace-box small { color:var(--ink-muted); font-size:10.5px; }
+.review-readonly-note { display:block; font-size:11px; color:var(--ink-muted); }
+.review-resolve-form { display:flex; flex-direction:column; gap:5px; }
+.review-resolve-form select, .review-resolve-form input[type="text"], .review-resolve-form input[type="number"] {
+  width:100%; padding:4px 7px; font-size:12px; border:1px solid var(--border-hairline);
+  border-radius:3px; background:var(--bg-panel); color:var(--ink-primary);
+}
+.review-form-inline { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.review-form-inline label { display:inline-flex; align-items:center; gap:4px; font-size:11.5px; white-space:nowrap; }
+.review-form-inline input[type="number"] { flex:1 1 110px; min-width:96px; }
+
+@container (width < 680px) {
+  .review-table thead {
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
+  }
+  .review-table, .review-table tbody, .review-table tr, .review-table th, .review-table td { display:block; width:100%; }
+  .review-table tr {
+    border:1px solid var(--border-hairline); border-radius:4px; margin-bottom:10px; background:var(--bg-panel);
+  }
+  .review-table tbody th, .review-table tbody td { border-bottom:1px solid var(--border-hairline); }
+  .review-table tbody td:last-child { border-bottom:none; }
+  .review-col-who::before { content:var(--label-who); display:block; font-size:11px; color:var(--ink-muted); margin-bottom:4px; }
+  .review-col-why::before { content:var(--label-why); display:block; font-size:11px; font-weight:700; color:var(--ink-muted); margin-bottom:4px; }
+  .review-col-evidence::before { content:var(--label-ev); display:block; font-size:11px; font-weight:700; color:var(--ink-muted); margin-bottom:4px; }
+  .review-col-todo::before { content:var(--label-todo); display:block; font-size:11px; font-weight:700; color:var(--ink-muted); margin-bottom:4px; }
+  .review-col-trace::before { content:var(--label-trace); display:block; font-size:11px; font-weight:700; color:var(--ink-muted); margin-bottom:4px; }
+}
+
 @media (max-width:960px) {
   .pr-hi-grid { grid-template-columns:1fr; }
   .pr-kpi-strip { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); }

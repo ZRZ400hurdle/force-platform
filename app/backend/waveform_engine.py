@@ -19,10 +19,17 @@ from scipy.integrate import trapezoid
 
 from .constants import G_ACCEL
 from .signal_core import (
+    SIGNAL_ALGORITHM_VERSION,
+    auto_segment_jump,
     auto_tare_dual_plate,
     compute_bilateral_asymmetry,
+    compute_fixed_window_rfd,
     compute_tts_stability,
+    compute_window_impulses,
+    cumulative_integrate,
     detect_cmj_action_cues,
+    detect_timestamp_gaps,
+    integrate_series,
     runs_bool,
 )
 
@@ -190,17 +197,19 @@ def generate_synthetic_cmj_waveform(
 def analyze_cmj_waveform(
     fz_l: np.ndarray,
     fz_r: np.ndarray,
-    fs: int = 1000,
+    fs: int | float = 1000,
     test_type: str = "CMJ",
     is_prefiltered: bool = True,
+    t_s: np.ndarray | None = None,
+    clock_sync_verified: bool = False,
 ) -> dict[str, Any]:
     """
-    Channel B deterministic signal processing on 1000Hz dual-plate vertical GRF:
+    Channel B deterministic signal processing on dual-plate vertical GRF:
     - Quiet-standing baseline calibration (first 350ms or auto-quietest 300ms window)
-    - Onset detection (first sustained deviation > 5 * sigma_quiet from BW)
+    - Unified onset detection (first sustained 20ms deviation > max(5*sigma_quiet, 15N) + 25ms backtrack)
     - Center-of-mass acceleration a(t) = (Fz - BW)/m -> trapezoidal v(t) & displacement s(t)
     - Exact phase slicing: Quiet, Unweighting, Eccentric Braking, Concentric Propulsive, Flight, Landing/TTS
-    - Bilateral phase-specific impulse asymmetry & SJ pre-dip dirty data check
+    - Bilateral phase-specific impulse asymmetry (gross primary + explicit net equal-BW & plate-quiet)
     - RB-YMFDXA / MBDI bilateral multifractal cross-correlation diagnostics
     """
     fz_l = np.asarray(fz_l, dtype=np.float64)
@@ -217,122 +226,85 @@ def analyze_cmj_waveform(
     else:
         raise ValueError(f"通道 B 跳跃波形解析不支持动作类型 {test_type!r}。")
 
-    fz_tot = fz_l + fz_r
-    n = fz_tot.size
-    dt = 1.0 / fs
-    t = np.arange(n, dtype=np.float64) * dt
+    n = fz_l.size
+    dt = 1.0 / float(fs)
+    if t_s is not None:
+        t = np.asarray(t_s, dtype=np.float64).ravel()
+        if t.size != n or not np.isfinite(t).all() or np.any(np.diff(t) <= 0.0):
+            raise ValueError("波形时间轴长度不匹配或未严格递增。")
+        has_explicit_t = True
+    else:
+        t = np.arange(n, dtype=np.float64) * dt
+        has_explicit_t = False
 
-    # #8: Auto-tare flight floor if small hardware zero-offset drift (-35N..+65N) shifted flight above 20N
-    # Only closed flight intervals (landing recorded before EOF, i < n) are eligible so terminal step-off never steals flight.
-    def _find_flight(sig: np.ndarray) -> tuple[int, int]:
-        mask = sig < 20.0
-        bs, be, cs = -1, -1, -1
-        for i, fl in enumerate(mask):
-            if fl and cs == -1:
-                cs = i
-            elif not fl and cs != -1:
-                if (i - cs) > (be - bs):
-                    bs, be = cs, i
-                cs = -1
-        return bs, be
-
-    min_fl_samples = int(0.12 * fs)
+    min_fl_samples = int(round(0.12 * fs))
     fz_l, fz_r, fz_tot, zero_offset_n, zero_offset_l_n, zero_offset_r_n = auto_tare_dual_plate(
-        fz_l, fz_r, fs, min_unloaded_s=0.12, min_corr_n=1.5
+        fz_l, fz_r, float(fs), min_unloaded_s=0.12, min_corr_n=1.5
     )
-    best_fl_start, best_fl_end = _find_flight(fz_tot)
 
-    # #9: Quiet-standing calibration (first 350ms if steady, otherwise auto-quietest 300ms window before takeoff)
-    quiet_n = min(int(0.35 * fs), max(50, n // 6))
-    q_start, q_end = 0, quiet_n
-    first_seg = fz_tot[:quiet_n]
-    first_sd = float(np.std(first_seg, ddof=1)) if quiet_n > 1 else 1.5
-    if first_sd > 12.0 and best_fl_start > quiet_n + 20:
-        win_q = min(int(0.30 * fs), max(50, best_fl_start // 3))
-        stride_q = max(1, int(0.01 * fs))
-        best_sd = float("inf")
-        for s in range(0, best_fl_start - win_q + 1, stride_q):
-            seg = fz_tot[s : s + win_q]
-            if float(np.mean(seg)) < 180.0:
-                continue
-            sd = float(np.std(seg, ddof=1))
-            if sd < best_sd:
-                best_sd = sd
-                q_start, q_end = s, s + win_q
-        quiet_n = q_end - q_start
-
-    quiet_seg = fz_tot[q_start:q_end]
-    bw_n = float(np.mean(quiet_seg))
-    sigma_quiet = float(np.std(quiet_seg, ddof=1)) if quiet_seg.size > 1 else 1.5
+    seg = auto_segment_jump(
+        fz_tot,
+        float(fs),
+        t_s=t if has_explicit_t else None,
+        proto_kind=proto_kind,
+        min_flight_s=0.12,
+        g_accel=G_ACCEL,
+    )
+    q_start, q_end = seg["q_start"], seg["q_end"]
+    bw_n = seg["bw_n"]
+    sigma_quiet = seg["sigma_quiet_n"]
+    thresh = seg["onset_threshold_n"]
     bw_kg = bw_n / G_ACCEL
     if bw_kg < 18.0 or bw_kg > 190.0:
         raise ValueError(f"静立基线校准体重异常 ({bw_kg:.1f} kg)，请检查传感器归零或单位是否为牛顿(N)。")
 
-    if best_fl_start < q_start + quiet_n // 2 or (best_fl_end - best_fl_start) < min_fl_samples:
+    idx_to = seg["idx_to"]
+    idx_land = seg["idx_land"]
+    quiet_n = q_end - q_start
+    if not seg["flight_found"] or idx_to < q_start + quiet_n // 2 or (idx_land - idx_to) < min_fl_samples:
         raise ValueError("未检测到有效腾空阶段（连续 Fz < 20N 时长需 ≥ 120ms）。")
-
-    idx_to = best_fl_start
-    idx_land = best_fl_end
-    flight_time_s = (idx_land - idx_to) * dt
-
-    # 3. Movement onset detection starting from the calibrated quiet window
-    thresh = max(5.0 * sigma_quiet, 15.0)
-    search_start = q_end if q_start == 0 else (q_start + quiet_n // 2)
-    idx_onset = search_start
-    found_onset = False
-    search_end = max(search_start + 1, idx_to - int(0.08 * fs))
-    win_sus = max(5, int(0.020 * fs))
-    for i in range(search_start, max(search_start, search_end - win_sus + 1)):
-        if np.all(np.abs(fz_tot[i : i + win_sus] - bw_n) > thresh):
-            idx_onset = i
-            found_onset = True
-            break
-    if not found_onset:
-        soft_thresh = max(3.0 * sigma_quiet, 10.0)
-        for i in range(search_start, max(search_start, idx_to - win_sus + 1)):
-            if np.all(np.abs(fz_tot[i : i + win_sus] - bw_n) > soft_thresh):
-                idx_onset = i
-                found_onset = True
-                break
-    if not found_onset:
+    if not seg["found_onset"]:
         raise ValueError("未检测到有效起跳发力起点，请核对静立基线与起跳段。")
 
-    # Backtrack 25ms before threshold crossing to capture true mechanical start
-    idx_onset = max(q_start + quiet_n // 2, idx_onset - int(0.025 * fs))
+    idx_onset = seg["idx_onset"]
+    flight_time_s = float(t[idx_land] - t[idx_to])
 
     # SJ Pre-Dip Dirty Data Check
-    # The fall in force immediately before take-off is not a pre-dip.
     initial = fz_tot[idx_onset:idx_to]
     drive = np.flatnonzero(initial > bw_n + thresh)
     pre_dip_slice = initial[: int(drive[0]) + 1] if drive.size else initial
-    # Require >=8ms sustained below-BW dip to avoid single-sample noise false-flagging clean SJ
     dip_runs = runs_bool(pre_dip_slice < (bw_n - max(5.0 * sigma_quiet, 0.05 * bw_n)), max(3, int(round(0.008 * fs))))
     pre_dip_n = float(bw_n - np.min(pre_dip_slice)) if pre_dip_slice.size else 0.0
     pre_dip_pct_bw = max(0.0, (pre_dip_n / bw_n) * 100.0)
     sj_cheat_flag = (proto_kind == "SJ") and (pre_dip_pct_bw > 5.0 or bool(dip_runs))
 
-    # 4. Impulse-Momentum integration from idx_onset to idx_to
+    # 4. Impulse-Momentum integration from idx_onset to idx_to using real timestamps
     seg_fz = fz_tot[idx_onset : idx_to + 1]
+    seg_t = t[idx_onset : idx_to + 1]
     acc = (seg_fz - bw_n) / bw_kg
-    vel = np.zeros_like(acc)
-    if acc.size > 1:
-        vel[1:] = np.cumsum(0.5 * (acc[:-1] + acc[1:]) * dt)
-    disp = np.zeros_like(vel)
-    if vel.size > 1:
-        disp[1:] = np.cumsum(0.5 * (vel[:-1] + vel[1:]) * dt)
+    vel = cumulative_integrate(acc, t_s=seg_t if has_explicit_t else None, dt=dt)
+    disp = cumulative_integrate(vel, t_s=seg_t if has_explicit_t else None, dt=dt)
 
     v_takeoff = float(vel[-1])
     h_imp_m = max(0.0, (v_takeoff ** 2) / (2.0 * G_ACCEL)) if v_takeoff > 0 else 0.0
     h_ft_m = (G_ACCEL * (flight_time_s ** 2)) / 8.0
-    # Use impulse-momentum primarily when physically consistent; guard drift
-    h_cmj_m = h_imp_m if (0.5 * h_ft_m <= h_imp_m <= 1.35 * h_ft_m) else h_ft_m
+    gap_info = seg["gap_info"]
+    if gap_info["has_gap"]:
+        primary_h_method = "ft"
+        height_fallback_reason = "TIMESTAMP_GAP_IN_CONTACT"
+        h_cmj_m = h_ft_m
+    elif 0.5 * h_ft_m <= h_imp_m <= 1.35 * h_ft_m:
+        primary_h_method = "impulse"
+        height_fallback_reason = None
+        h_cmj_m = h_imp_m
+    else:
+        primary_h_method = "ft"
+        height_fallback_reason = "IMPULSE_DRIFT_OUTSIDE_FLIGHT_BOUNDS"
+        h_cmj_m = h_ft_m
 
     # 5. Exact biomechanical phase boundaries
-    # Min velocity marks transition from Unweighting -> Eccentric Braking
     rel_min_v = int(np.argmin(vel))
     idx_unw_end = idx_onset + rel_min_v
-
-    # Zero-crossing of velocity after min_v (or lowest displacement) marks Braking -> Propulsive
     rel_brake_end = int(np.argmin(disp))
     if proto_kind == "CMJ" and (rel_min_v == 0 or rel_brake_end <= rel_min_v or rel_brake_end >= len(vel) - 1):
         raise ValueError("无法确定 CMJ 减速与向心分界，检查静立基线和动作类型。")
@@ -343,10 +315,10 @@ def analyze_cmj_waveform(
     if idx_brake_end >= idx_to:
         raise ValueError("向心推进阶段为空，请核对动作波形。")
 
-    ttt_s = (idx_to - idx_onset) * dt
-    unw_ms = (idx_unw_end - idx_onset) * dt * 1000.0
-    brake_ms = (idx_brake_end - idx_unw_end) * dt * 1000.0
-    prop_ms = (idx_to - idx_brake_end) * dt * 1000.0
+    ttt_s = float(t[idx_to] - t[idx_onset])
+    unw_ms = float(t[idx_unw_end] - t[idx_onset]) * 1000.0
+    brake_ms = float(t[idx_brake_end] - t[idx_unw_end]) * 1000.0
+    prop_ms = float(t[idx_to] - t[idx_brake_end]) * 1000.0
 
     # Peak force & Eccentric braking mean power
     pf_total = float(np.max(fz_tot[idx_brake_end:idx_to]))
@@ -356,74 +328,100 @@ def analyze_cmj_waveform(
     ecc_mean_power_w_kg = float(np.mean(ecc_power_w) / bw_kg) if ecc_power_w.size else 0.0
     cmj_depth_cm = abs(float(np.min(disp))) * 100.0
 
-    # Braking & Propulsive impulses (Left vs Right) using total per-plate impulse (no 0.5*BW bias)
-    # and unified max-normalized asymmetry (|L-R|/max(L,R)*100%, strictly complementary to LSI).
-    def side_net(force, start, end):
-        return float(trapezoid(force[start:end + 1] - np.mean(force[q_start:q_end]), dx=dt))
-
-    imp_brake_net_l = side_net(fz_l, idx_unw_end, idx_brake_end)
-    imp_brake_net_r = side_net(fz_r, idx_unw_end, idx_brake_end)
-    imp_brake_tot_l = float(trapezoid(fz_l[idx_unw_end:idx_brake_end + 1], dx=dt))
-    imp_brake_tot_r = float(trapezoid(fz_r[idx_unw_end:idx_brake_end + 1], dx=dt))
-    imp_prop_l = float(trapezoid(fz_l[idx_brake_end:idx_to + 1], dx=dt))
-    imp_prop_r = float(trapezoid(fz_r[idx_brake_end:idx_to + 1], dx=dt))
+    # Braking & Propulsive impulses (Gross primary + explicit Net Equal-BW & Net Plate-Quiet)
+    t_opt = t if has_explicit_t else None
+    brake_imp = (
+        compute_window_impulses(
+            fz_l, fz_r, idx_unw_end, idx_brake_end, t_s=t_opt, dt=dt, bw_n=bw_n, q_start=q_start, q_end=q_end
+        )
+        if proto_kind == "CMJ"
+        else compute_window_impulses(None, None, 0, 0)
+    )
+    prop_imp = compute_window_impulses(
+        fz_l, fz_r, idx_brake_end, idx_to, t_s=t_opt, dt=dt, bw_n=bw_n, q_start=q_start, q_end=q_end
+    )
+    imp_brake_net_q_l = brake_imp["net_plate_quiet_mean"]["left"] or 0.0
+    imp_brake_net_q_r = brake_imp["net_plate_quiet_mean"]["right"] or 0.0
 
     # Signed integrals include the sub-BW force just before takeoff. Interpolate
     # fractional sample boundaries to keep P1 + P2 equal to the whole phase.
     concentric = seg_fz[rel_brake_end:] - bw_n
+    con_t_rel = t[idx_brake_end : idx_to + 1] - t[idx_brake_end]
     power = seg_fz * vel / bw_kg
     con_power = power[rel_brake_end:]
-    samples = np.arange(len(concentric))
-    def impulse_to(end):
-        indices = np.append(np.arange(0, end), end)
-        return float(trapezoid(np.interp(indices, samples, concentric), x=indices * dt))
 
-    total = float(trapezoid(concentric, dx=dt))
-    p1 = impulse_to(samples[-1] / 2)
+    def impulse_to_s(end_s: float) -> float:
+        if con_t_rel.size < 2 or end_s <= 0.0:
+            return 0.0
+        mask_in = con_t_rel < end_s
+        ts_sub = np.append(con_t_rel[mask_in], end_s)
+        ys_sub = np.interp(ts_sub, con_t_rel, concentric)
+        return float(trapezoid(ys_sub, x=ts_sub))
+
+    total = integrate_series(concentric, t_s=t[idx_brake_end : idx_to + 1] if has_explicit_t else None, dt=dt)
+    p1 = impulse_to_s(float(con_t_rel[-1]) / 2.0) if con_t_rel.size >= 2 else total * 0.5
     fv0 = float(seg_fz[rel_brake_end])
-    ecc = seg_fz[:rel_brake_end + 1]
-    net_brake = imp_brake_net_l + imp_brake_net_r
+    ecc = seg_fz[: rel_brake_end + 1]
+    net_brake = imp_brake_net_q_l + imp_brake_net_q_r
+
+    rfd_br = compute_fixed_window_rfd(fz_tot, idx_unw_end, idx_brake_end, float(fs), windows_ms=(50, 100, 150), t_s=t_opt)
+    rfd_pr = compute_fixed_window_rfd(fz_tot, idx_brake_end, idx_to, float(fs), windows_ms=(50, 100, 150), t_s=t_opt)
+
     cmj_metrics = {}
-    if test_type.upper() == "CMJ":
+    if proto_kind == "CMJ":
+        con_100_ok = (prop_ms + 1e-9 >= 100.0) and (rfd_pr["reasons"].get("rfd_0_100_n_s") != "TIMESTAMP_GAP_IN_WINDOW")
         cmj_metrics = {
-            "cmj_p1_ns": round(p1, 5), "cmj_p2_ns": round(total - p1, 5),
-            "cmj_con_impulse_ns": round(total, 5), "cmj_braking_net_ns": round(net_brake, 5),
-            "cmj_con_impulse_100ms_ns": round(impulse_to(fs * .1), 5) if prop_ms >= 100 else None,
-            "cmj_con_rpd_100ms_w_s_kg": float((np.interp(fs * .1, samples, con_power) - con_power[0]) / .1)
-            if prop_ms >= 100 else None,
-            "cmj_fv0_n": fv0, "cmj_fv0_n_kg": fv0 / bw_kg,
+            "cmj_p1_ns": round(p1, 5),
+            "cmj_p2_ns": round(total - p1, 5),
+            "cmj_con_impulse_ns": round(total, 5),
+            "cmj_braking_net_ns": round(net_brake, 5),
+            "cmj_con_impulse_100ms_ns": round(impulse_to_s(0.10), 5) if con_100_ok else None,
+            "cmj_con_rpd_100ms_w_s_kg": (
+                float((np.interp(0.10, con_t_rel, con_power) - con_power[0]) / 0.10)
+                if con_100_ok and con_t_rel.size >= 2
+                else None
+            ),
+            "cmj_fv0_n": fv0,
+            "cmj_fv0_n_kg": fv0 / bw_kg,
             "cmj_epf_bw": float(np.max(ecc)) / bw_n,
             "cmj_peak_power_w_kg": float(np.max(con_power)),
-            "cmj_ecc_peak_power_w_kg": float(np.max(np.abs(power[:rel_brake_end + 1]))),
-            "cmj_edrfd_n_s_kg": float((fv0 - seg_fz[rel_min_v]) / (brake_ms / 1000) / bw_kg),
-            "cmj_ecc_rfd_100_n_s": (
-                round(float(fz_tot[idx_unw_end + int(round(0.10 * fs))] - fz_tot[idx_unw_end]) / 0.10, 1)
-                if (idx_brake_end - idx_unw_end) >= int(round(0.10 * fs)) and (idx_unw_end + int(round(0.10 * fs))) < n
-                else None
-            ),
-            "cmj_con_rfd_100_n_s": (
-                round(float(fz_tot[idx_brake_end + int(round(0.10 * fs))] - fz_tot[idx_brake_end]) / 0.10, 1)
-                if (idx_to - idx_brake_end) >= int(round(0.10 * fs)) and (idx_brake_end + int(round(0.10 * fs))) < n
-                else None
-            ),
-            "cmj_ecc_duration_s": rel_brake_end * dt,
+            "cmj_ecc_peak_power_w_kg": float(np.max(np.abs(power[: rel_brake_end + 1]))),
+            "cmj_edrfd_n_s_kg": float((fv0 - seg_fz[rel_min_v]) / (brake_ms / 1000.0) / bw_kg) if brake_ms > 0 else None,
+            "cmj_ecc_rfd_100_n_s": round(rfd_br["rfd_0_100_n_s"], 1) if rfd_br["rfd_0_100_n_s"] is not None else None,
+            "cmj_con_rfd_100_n_s": round(rfd_pr["rfd_0_100_n_s"], 1) if rfd_pr["rfd_0_100_n_s"] is not None else None,
+            "cmj_ecc_rfd_100_reason": rfd_br["reasons"].get("rfd_0_100_n_s"),
+            "cmj_con_rfd_100_reason": rfd_pr["reasons"].get("rfd_0_100_n_s"),
+            "cmj_ecc_duration_s": float(t[idx_brake_end] - t[idx_onset]),
             "cmj_ecc_peak_velocity_m_s": abs(float(vel[rel_min_v])),
             "cmj_ecc_mean_force_n": float(np.mean(ecc)),
-            "cmj_stiffness_n_m": float(np.ptp(ecc)) / (cmj_depth_cm / 100) if cmj_depth_cm else None,
+            "cmj_stiffness_n_m": float(np.ptp(ecc)) / (cmj_depth_cm / 100.0) if cmj_depth_cm else None,
         }
 
-    brake_asym_obj = compute_bilateral_asymmetry(imp_brake_tot_l, imp_brake_tot_r)
-    prop_asym_obj = compute_bilateral_asymmetry(imp_prop_l, imp_prop_r)
-    asym_ecc_signed = float(brake_asym_obj["signed_asym_pct"] or 0.0)
-    asym_con_signed = float(prop_asym_obj["signed_asym_pct"] or 0.0)
+    brake_asym_obj = brake_imp["gross"]
+    prop_asym_obj = prop_imp["gross"]
+    brake_net_eq_obj = brake_imp["net_equal_half_bw"]
+    brake_net_q_obj = brake_imp["net_plate_quiet_mean"]
+    prop_net_eq_obj = prop_imp["net_equal_half_bw"]
+    prop_net_q_obj = prop_imp["net_plate_quiet_mean"]
 
-    def _fmt_bil(obj: dict[str, float | None]) -> dict[str, float | None]:
+    asym_ecc_signed = float(brake_asym_obj["signed_asym_pct"]) if brake_asym_obj["signed_asym_pct"] is not None else None
+    asym_con_signed = float(prop_asym_obj["signed_asym_pct"]) if prop_asym_obj["signed_asym_pct"] is not None else None
+    asym_ecc_net_eq = float(brake_net_eq_obj["signed_asym_pct"]) if brake_net_eq_obj["signed_asym_pct"] is not None else None
+    asym_ecc_net_q = float(brake_net_q_obj["signed_asym_pct"]) if brake_net_q_obj["signed_asym_pct"] is not None else None
+    asym_con_net_eq = float(prop_net_eq_obj["signed_asym_pct"]) if prop_net_eq_obj["signed_asym_pct"] is not None else None
+
+    def _fmt_bil(obj: dict[str, Any]) -> dict[str, Any]:
         return {
-            "left_pct": round(obj["left_pct"], 1) if obj["left_pct"] is not None else None,
-            "right_pct": round(obj["right_pct"], 1) if obj["right_pct"] is not None else None,
-            "asym_pct": round(obj["asym_pct"], 1) if obj["asym_pct"] is not None else None,
-            "signed_asym_pct": round(obj["signed_asym_pct"], 2) if obj["signed_asym_pct"] is not None else None,
-            "lsi_pct": round(obj["lsi_pct"], 1) if obj["lsi_pct"] is not None else None,
+            "left": round(obj["left"], 4) if obj.get("left") is not None else None,
+            "right": round(obj["right"], 4) if obj.get("right") is not None else None,
+            "left_pct": round(obj["left_pct"], 1) if obj.get("left_pct") is not None else None,
+            "right_pct": round(obj["right_pct"], 1) if obj.get("right_pct") is not None else None,
+            "asym_pct": round(obj["asym_pct"], 1) if obj.get("asym_pct") is not None else None,
+            "signed_asym_pct": round(obj["signed_asym_pct"], 2) if obj.get("signed_asym_pct") is not None else None,
+            "lsi_pct": round(obj["lsi_pct"], 1) if obj.get("lsi_pct") is not None else None,
+            "baseline_mode": obj.get("baseline_mode"),
+            "status": obj.get("status", "valid"),
+            "reason": obj.get("reason"),
         }
 
     # Independent per-plate peaks in braking & propulsion (immune to 5-15 ms micro phase lag)
@@ -436,10 +434,13 @@ def analyze_cmj_waveform(
 
     bilateral_partner = {
         "braking_impulse": _fmt_bil(brake_asym_obj),
+        "braking_net_impulse": _fmt_bil(brake_net_eq_obj),
+        "braking_net_plate_quiet_impulse": _fmt_bil(brake_net_q_obj),
         "braking_peak_force": _fmt_bil(compute_bilateral_asymmetry(bpf_l, bpf_r)),
         "propulsive_peak_power": _fmt_bil(compute_bilateral_asymmetry(pp_l, pp_r)),
         "concentric_impulse": _fmt_bil(prop_asym_obj),
-        "concentric_net_impulse": _fmt_bil(prop_asym_obj),
+        "concentric_net_impulse": _fmt_bil(prop_net_eq_obj),
+        "concentric_net_plate_quiet_impulse": _fmt_bil(prop_net_q_obj),
         "quiet_standing": _fmt_bil(quiet_bal),
     }
 
@@ -479,7 +480,7 @@ def analyze_cmj_waveform(
     # 7. Lab Pro: Bilateral Multifractal Detrended Cross-Correlation (RB-YMFDXA / MBDI)
     active_l = fz_l[idx_onset:idx_to]
     active_r = fz_r[idx_onset:idx_to]
-    mf_result = compute_bilateral_mfdxa(active_l, active_r, fs=fs)
+    mf_result = compute_bilateral_mfdxa(active_l, active_r, fs=int(round(fs)), clock_sync_verified=clock_sync_verified)
 
     # Downsample aligned waveform to ~220 points for fast crisp frontend rendering
     t_aligned_ms = (t - t[idx_onset]) * 1000.0
@@ -493,12 +494,24 @@ def analyze_cmj_waveform(
     vel_full = np.zeros(n, dtype=np.float64)
     vel_full[idx_onset : idx_to + 1] = vel
     if idx_land > idx_to:
-        fl_t = (np.arange(idx_land - idx_to) * dt)
+        fl_t = t[idx_to:idx_land] - t[idx_to]
         vel_full[idx_to:idx_land] = v_takeoff - G_ACCEL * fl_t
 
     return {
         "fs": fs,
         "is_prefiltered": bool(is_prefiltered),
+        "algorithm_version": SIGNAL_ALGORITHM_VERSION,
+        "segmentation": {
+            "source": "auto",
+            "has_explicit_timestamps": has_explicit_t,
+            "quiet_indices": [int(q_start), int(q_end)],
+            "onset_idx": int(idx_onset),
+            "braking_start_idx": int(idx_unw_end),
+            "braking_end_idx": int(idx_brake_end),
+            "takeoff_idx": int(idx_to),
+            "landing_idx": int(idx_land),
+            "gap_info": gap_info,
+        },
         "bilateral_partner": bilateral_partner,
         "calibration": {
             "bw_kg": round(bw_kg, 2),
@@ -517,19 +530,21 @@ def analyze_cmj_waveform(
             "unweighting_end": round(unw_ms, 1),
             "braking_end": round(unw_ms + brake_ms, 1),
             "takeoff": round(ttt_s * 1000.0, 1),
-            "landing": round((idx_land - idx_onset) * dt * 1000.0, 1),
+            "landing": round(float(t[idx_land] - t[idx_onset]) * 1000.0, 1),
             "unweighting_dur": round(unw_ms, 1),
             "braking_dur": round(brake_ms, 1),
             "propulsive_dur": round(prop_ms, 1),
             "flight_dur": round(flight_time_s * 1000.0, 1),
         },
         "extracted_metrics": {
+            "cmj_height_method": primary_h_method,
+            "cmj_height_fallback_reason": height_fallback_reason,
             "cmj_h_cm": round(h_cmj_m * 100.0, 2),
             "cmj_h_imp_cm": round(h_imp_m * 100.0, 2),
             "cmj_h_ft_cm": h_ft_m * 100.0,
             "cmj_pf_n": round(pf_total, 1),
-            "cmj_pf_l_n": round(float(np.max(fz_l[idx_brake_end:idx_to + 1])), 2),
-            "cmj_pf_r_n": round(float(np.max(fz_r[idx_brake_end:idx_to + 1])), 2),
+            "cmj_pf_l_n": round(float(np.max(fz_l[idx_brake_end : idx_to + 1])), 2),
+            "cmj_pf_r_n": round(float(np.max(fz_r[idx_brake_end : idx_to + 1])), 2),
             "cmj_pf_bw": round(pf_rel_bw, 2),
             "cmj_ttt_ms": ttt_s * 1000.0,
             **cmj_metrics,
@@ -540,13 +555,46 @@ def analyze_cmj_waveform(
             "cmj_depth_cm": cmj_depth_cm,
             "cmj_ecc_power_w_kg": round(ecc_mean_power_w_kg, 2),
             "cmj_asym_ecc_pct": asym_ecc_signed,
-            "cmj_asym_con_pct": round(asym_con_signed, 2),
+            "cmj_asym_ecc_net_equal_bw_pct": asym_ecc_net_eq,
+            "cmj_asym_ecc_net_plate_quiet_pct": asym_ecc_net_q,
+            "cmj_asym_con_pct": round(asym_con_signed, 2) if asym_con_signed is not None else None,
+            "cmj_asym_con_net_equal_bw_pct": round(asym_con_net_eq, 2) if asym_con_net_eq is not None else None,
             "land_asym_pct": round(asym_land_signed, 2) if asym_land_signed is not None else None,
             "land_pf_bw": round(land_pf_bw, 2) if land_pf_bw is not None else None,
             "tts_30_ms": round(tts_ms, 1) if tts_ms is not None else None,
             "tts_stable_end": tts_stable_end,
             "braking_impulse_ns": round(net_brake, 5),
             "propulsive_impulse_ns": round(total, 5),
+        },
+        "metric_meta": {
+            "cmj_h_cm": {
+                "unit": "cm",
+                "method": primary_h_method,
+                "fallback_reason": height_fallback_reason,
+                "source": "waveform",
+                "status": "valid" if not gap_info["has_gap"] else "degraded_flight_time",
+                "algorithm_version": SIGNAL_ALGORITHM_VERSION,
+            },
+            "cmj_asym_ecc_pct": {
+                "unit": "%",
+                "method": "gross_impulse",
+                "baseline_mode": "zero",
+                "phase": "braking",
+                "source": "waveform",
+                "status": brake_asym_obj.get("status", "valid"),
+                "reason": brake_asym_obj.get("reason"),
+                "algorithm_version": SIGNAL_ALGORITHM_VERSION,
+            },
+            "cmj_asym_ecc_net_equal_bw_pct": {
+                "unit": "%",
+                "method": "net_impulse",
+                "baseline_mode": "equal_half_bw",
+                "phase": "braking",
+                "source": "waveform",
+                "status": brake_net_eq_obj.get("status", "valid"),
+                "reason": brake_net_eq_obj.get("reason"),
+                "algorithm_version": SIGNAL_ALGORITHM_VERSION,
+            },
         },
         "dirty_data_checks": {
             "sj_pre_dip_pct_bw": round(pre_dip_pct_bw, 2),
@@ -564,7 +612,14 @@ def analyze_cmj_waveform(
     }
 
 
-def compute_bilateral_mfdxa(fz_l: np.ndarray, fz_r: np.ndarray, fs: int = 1000) -> dict[str, Any]:
+def compute_bilateral_mfdxa(
+    fz_l: np.ndarray,
+    fz_r: np.ndarray,
+    fs: int = 1000,
+    *,
+    clock_sync_verified: bool = False,
+    preprocessing: str = "first_diff_cumsum_linear_detrend",
+) -> dict[str, Any]:
     """
     Lab Pro Mathematical Moat:
     Bilateral Multifractal Detrended Cross-Correlation Analysis (RB-YMFDXA / MBDI)
@@ -746,8 +801,26 @@ def compute_bilateral_mfdxa(fz_l: np.ndarray, fz_r: np.ndarray, fs: int = 1000) 
     )
     risk_level = "HIGH" if mbdi >= 42.0 else ("MODERATE" if mbdi >= 24.0 else "LOW")
 
+    sync_status = "clock_sync_verified" if clock_sync_verified else "clock_sync_unverified"
+    if clock_sync_verified:
+        summary_txt = (
+            f"微尺度(<45ms)双侧去趋势互相关 ρ_DCCA={rho_micro:.2f}，已核实双板同步下双侧发力微时序差 {abs(best_lag_ms)}ms，"
+            f"多重分形谱宽 Δα={delta_alpha:.2f}，多尺度非对称探索分 MBDI={mbdi:.1f}/100 ({risk_level})。"
+        )
+    else:
+        summary_txt = (
+            f"微尺度(<45ms)双侧去趋势互相关 ρ_DCCA={rho_micro:.2f}，两路信号观测时差 {abs(best_lag_ms)}ms，"
+            f"多重分形谱宽 Δα={delta_alpha:.2f}，多尺度非对称探索分 MBDI={mbdi:.1f}/100。"
+            "时间差来源待核对（未提供双板独立硬件时钟同步证据，保留原始时差，不作病因推断）。"
+        )
+
     return {
         "available": True,
+        "algorithm_version": "rb-ymfdxa-v2",
+        "fs_hz": int(fs),
+        "preprocessing": preprocessing,
+        "clock_sync_verified": bool(clock_sync_verified),
+        "sync_attribution_status": sync_status,
         "scales_ms": [int(s * 1000 / fs) for s in scales],
         "rho_dcca": [round(float(r), 3) for r in rho_dcca],
         "q_values": [float(q) for q in q_vals],
@@ -759,9 +832,7 @@ def compute_bilateral_mfdxa(fz_l: np.ndarray, fz_r: np.ndarray, fs: int = 1000) 
         "rho_macro": round(rho_macro, 3),
         "micro_lag_ms": int(best_lag_ms),
         "mbdi_score": round(mbdi, 1),
-        "risk_level": risk_level,
-        "summary": (
-            f"微尺度(<45ms)双侧去趋势互相关 ρ_DCCA={rho_micro:.2f}，双侧发力微时序延迟 {abs(best_lag_ms)}ms，"
-            f"多重分形谱宽 Δα={delta_alpha:.2f}，综合非对称协同风险 MBDI={mbdi:.1f}/100 ({risk_level})。"
-        ),
+        "risk_level": risk_level if clock_sync_verified else "UNVERIFIED_SYNC",
+        "exploratory_risk_level": risk_level,
+        "summary": summary_txt,
     }

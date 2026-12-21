@@ -15,6 +15,7 @@ from datetime import date
 import math
 from typing import Any, Callable
 
+from .history_filter import describe_sampling_strategies, is_metric_history_comparable
 from .standards import get_tier_pair, get_tier_spec, normalize_sex
 
 _EUR_IDEAL_LO, _EUR_IDEAL_HI = get_tier_spec("eur")["elite"]
@@ -52,7 +53,14 @@ def _benchmark_hint(metric_key: str, sex: str, unit: str, digits: int) -> str | 
     tier_key = _PROGRESS_TO_TIER_KEY.get(metric_key)
     if not tier_key:
         return None
-    spec = get_tier_spec(tier_key, sex)
+    has_sex_diff = tier_key in (
+        "cmj_h_cm", "rsi_mod", "sj_h_cm", "imtp_rel_measured", "mcp_w_kg",
+        "sq_rel", "dl_rel", "pc_rel", "dj30_rsi_ft",
+    )
+    if has_sex_diff and sex not in ("male", "female"):
+        return "未分级，需补充性别资料"
+    ref_sex = sex if sex in ("male", "female") else "male"
+    spec = get_tier_spec(tier_key, ref_sex)
     if not spec:
         return None
     pol = spec["polarity"]
@@ -60,7 +68,6 @@ def _benchmark_hint(metric_key: str, sex: str, unit: str, digits: int) -> str | 
     eli = spec["elite"]
     u = _unit_display(unit)
     sex_tag = "女参考" if sex == "female" else "男参考"
-    has_sex_diff = "female_regular" in spec or "female_elite" in spec
     prefix = f"{sex_tag}：" if has_sex_diff else "统一参考："
     if pol == "window":
         return f"{prefix}理想 {_fmt_num(eli[0], digits)}–{_fmt_num(eli[1], digits)}{u} · 合理 {_fmt_num(reg[0], digits)}–{_fmt_num(reg[1], digits)}{u}"
@@ -844,7 +851,10 @@ def _compute_trend_label(points: list[dict[str, Any]], spec: dict[str, Any]) -> 
     return "有升有降"
 
 
-def _protocol_matches(row: dict[str, Any], current: dict[str, Any], scope: str) -> bool:
+def _protocol_matches(row: dict[str, Any], current: dict[str, Any], scope: str, metric_key: str = "") -> bool:
+    if metric_key:
+        ok, _ = is_metric_history_comparable(metric_key, row, current)
+        return ok
     if scope == "none":
         return True
     if row.get("cmj_protocol", "akimbo") != current.get("cmj_protocol", "akimbo"):
@@ -1035,8 +1045,8 @@ def build_progress_report(
 
     current = history_rows[-1]
     resolved_sex = normalize_sex(current.get("sex") or athlete.get("sex"))
-    # Resolve CMJ protocol reference from the latest session that actually measured CMJ
-    # (so a weights-only or iso-only follow-up never wipes out prior CMJ curves).
+    # Resolve per-family protocol references from the latest session that actually measured that family
+    # (so a weights-only or iso-only follow-up never wipes out prior CMJ or SJ curves).
     cmj_ref = next(
         (
             r for r in reversed(history_rows)
@@ -1044,6 +1054,17 @@ def build_progress_report(
         ),
         current,
     )
+    sj_ref = next(
+        (r for r in reversed(history_rows) if _finite(r.get("sj_h_cm")) is not None),
+        current,
+    )
+    target_proto_ctx = {
+        **current,
+        "cmj_protocol": cmj_ref.get("cmj_protocol", current.get("cmj_protocol", "akimbo")),
+        "cmj_height_method": cmj_ref.get("cmj_height_method", current.get("cmj_height_method", "unspecified")),
+        "sj_height_method": sj_ref.get("sj_height_method", current.get("sj_height_method", "unspecified")),
+        "sj_qc_status": sj_ref.get("sj_qc_status", current.get("sj_qc_status", "valid")),
+    }
     first_date = str(history_rows[0].get("test_date") or "")
     last_date = str(current.get("test_date") or "")
     span_days = _span_days(first_date, last_date)
@@ -1101,7 +1122,7 @@ def build_progress_report(
             val, side_note = extractor(row)
             if val is None:
                 continue
-            if not _protocol_matches(row, cmj_ref, scope):
+            if not _protocol_matches(row, target_proto_ctx, scope, spec["key"]):
                 excluded_proto += 1
                 continue
             tdate = str(row.get("test_date") or "")
@@ -1216,6 +1237,8 @@ def build_progress_report(
         "sessions": sessions_meta,
         "categories": CATEGORIES,
         "series": series_list,
+        "metrics": series_list,
+        "sampling_strategies": describe_sampling_strategies(),
         "default_metric_key": default_key,
         "comparisons": {
             "first": comp_first,

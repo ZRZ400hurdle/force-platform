@@ -50,11 +50,21 @@ license: other
 
 开发验证可执行 `python -m unittest discover -s tests -q` 和 `node --test tests/test_offline.js`。安装 Node 后，Python 测试还会调用 Canvas 模拟绘图检查，覆盖窄屏、宽屏和多个训练重点的图片导出流程。
 
-## 可选的联合分析版
+## 运行模式与交付边界
 
-- 用 python app/launcher.pyw --gateway --web 单独打开商业联调入口。默认体验额度 20 次。
-- 客户端仅发布 app/client 和图标。云端部署、授权接口、调点字段及训练筛查依据见 [GATEWAY.md](GATEWAY.md)。不要向客户打包服务端代码、数据库或内部科研站。
-- 需要查看原历史队员、原始波形图、完整专业报告或导出便携版时，双击「科研工作台.lnk」进入单独的内部站。旧的只读 HTML 是已导出的静态文件，不能追溯上锁。
+- **四种显式运行模式**（通过 `--mode` 或环境变量 `FP_MODE` 指定）：
+  1. `local_research`（本机科研与队内工作台）：仅在本机回环地址（`127.0.0.1` / `localhost`）免令牌启动；正式新数据库**默认空白（0 人）**，如需加载 6 名虚构演示样本需显式传入 `--demo`（或 `FP_DEMO_SEED=1`），使用独立的演示数据库。
+  2. `production_readonly`（受控只读回看模式）：开放本地或受控机构只读查询与报告导出，拦截全部新建、导入、删除与处方修改写接口（`HTTP 403`）。
+  3. `public_demo`（对外公开演示模式，Docker 默认）：仅开放无状态计算与内置演示曲线接口，**物理隔离关闭团队档案库、读写、审计与内部报表接口**（`HTTP 404`）。
+  4. `gateway`（独立客户页联调入口）：使用 `python app/launcher.pyw --gateway --web` 启动。**当前采用无配额设计（不设体验次数上限、无本地付费墙）**；客户端仅发布 `app/client` 静态资源与图标，详见 [GATEWAY.md](GATEWAY.md)。
+- **对外监听安全校验**：若在非回环地址（如 `0.0.0.0`）开启 `local_research` 或 `production_readonly`，服务端强制要求同时配置非通配符的 `FP_ORIGIN` 与长度不少于 16 位的 `FP_ACCESS_TOKEN`，否则启动直接拒绝。
+- **离线交付边界**：Windows 离线 EXE 随程序交付本地计算逻辑，不承诺防逆向能力；真实队员数据库、密钥与未脱敏 CSV 不得打包进公开演示包。原有用户已导出的静态只读 HTML 属于独立离线快照，不会自动连网更新。
+
+## 第三方导出适配与试点评估（P2，本地合成样本）
+
+- **单模板导出适配**：`POST /api/v1/ingest/vendor_export`（`save_to_db=false` 仅校验）。仅支持一种长表模板 `fd_style_long_csv_v1`，字段与规则见 [PARTNER_CSV_SPEC.md](PARTNER_CSV_SPEC.md#第三方长表导出适配p2-12)，合成样例为 `sample_data/synthetic_vendor_export_fd_style.csv`。响应与入库负载均带 `validation_status=synthetic_only_not_validated_with_real_export`、`production_api_status=not_connected`：**尚未用真实导出验证，未接入任何厂商生产 API，也未做真实租户授权联调。**
+- **试点评估导出**：`POST /api/v1/pilot/review` 记录两位教练独立复核与裁决（含复核起止时间、是否补测）；`POST /api/v1/pilot/export` 生成本地去标识化评估包（HMAC 假名、相对日序号，不含姓名、号码、联系方式与波形，不自动上传）。漏报只有在复核了未报警样本时才计算；采纳率与判断正确率分开报告；“复核时间下降 30%”只是可选观察目标，导出中 `is_claim=false`，20–30 人两轮试点仅作可行性评估。
+- 状态区分：代码回归已由 `tests/test_p2_remediations.py` 覆盖；**真实设备一致性、科学预测有效性均未验证**。
 
 ## 内部工作台断网使用
 

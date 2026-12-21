@@ -47,6 +47,9 @@
   let settings = {};
   let profiles = Object.create(null);
   let showToast;
+  let apiClient = null;
+  let refreshSquadFn = null;
+  let loadAthleteFn = null;
   let offline = false;
   function persist(key, value) {
     try { localStorage.setItem(key, JSON.stringify(value)); return true; }
@@ -303,7 +306,7 @@
       ${rest.length ? `<details class="insight-more"><summary>展开其余 ${rest.length} 项实测解读</summary>${evidenceList(rest, rows)}</details>` : ""}
       <details class="insight-more"><summary>指标定义与判断依据</summary>
         <p>动作与指标名称参考 VALD ForceDecks。分组、观察线和减量幅度来自工作台或队内设置。单次数据用于调整训练，连续同协议记录才用于判断个人变化。侧差大不等于高值侧受伤。</p>
-        <p>站稳用时超过 1150 毫秒、制动左右差超过 9% 即提示观察。训练保护线和分组目标统一按 VALD / 冠能性别标准执行。</p>
+        <p>站稳用时超过 1150 毫秒、制动左右差超过 9% 即提示观察。动作定义参考设备说明，训练保护线和分组区间为工作台项目参考线（待本队校准）。</p>
         <div class="insight-links">${Object.values(guidance.sources).map(([title, url]) => link(url, title)).join("")}</div>
       </details></section>`;
   }
@@ -434,6 +437,122 @@
     }).sort((a, b) => order[a.light] - order[b.light] || a.name.localeCompare(b.name, "zh-CN"));
   }
 
+  const reviewHeadings = ["谁 · 哪次 · 哪个动作", "为什么复核", "依据与曲线", "现在做什么", "处理后留痕"];
+
+  function reviewChecklistPanel(checklist, isOffline = offline, tier = "regular") {
+    const items = Array.isArray(checklist?.items) ? checklist.items : [];
+    const isResolved = it => it.resolution?.status === "resolved";
+    const pendingCount = Number(checklist?.pending_count ?? items.filter(it => !isResolved(it)).length);
+    const resolvedCount = Number(checklist?.resolved_count ?? items.filter(isResolved).length);
+    if (!items.length) {
+      return `<p class="review-empty">当前全队最近实测无待复核试次或缺项冲突。有效、达标队员可直接点击上方全队看板进入详情。</p>`;
+    }
+    const rowsHtml = items.map(item => {
+      const tgt = item.target || {};
+      const aid = tgt.athlete_id || item.athlete_id || "";
+      const aname = tgt.athlete_name || item.athlete_name || aid;
+      const sid = Number(tgt.session_id ?? item.session_id ?? 0);
+      const tdate = tgt.test_date || item.test_date || "—";
+      const mvLabel = tgt.movement_label || tgt.movement || item.movement || "测试项";
+      const sideLabel = tgt.side || item.side || "双侧/未分侧";
+      const trialList = Array.isArray(tgt.trial_indices) ? tgt.trial_indices : (item.trial_numbers || []);
+      const trialsTxt = trialList.length ? `试次 #${trialList.join(", #")}` : "汇总记录";
+      const origStatus = tgt.original_status || item.raw_adoption_status || "汇总记录";
+      const prioCls = item.review_priority === "high" ? "is-high" : "is-medium";
+      const prioTxt = item.review_priority_label || (item.review_priority === "high" ? "优先现场核对" : "常规动作/方法核对");
+      const tierTxt = typeof item.ability_tier === "object" && item.ability_tier !== null
+        ? (item.ability_tier[tier] || item.ability_tier.regular || "待评估")
+        : (item.ability_tier_label || "待评估");
+
+      const reasonsArr = Array.isArray(item.why_review?.reasons)
+        ? item.why_review.reasons
+        : (Array.isArray(item.why_review) ? item.why_review : []);
+      const reasonsHtml = reasonsArr.map(r => {
+        const txt = r.text || r.summary || "";
+        const tTag = r.trial_index != null ? `（试次 #${Number(r.trial_index)}）` : "";
+        return `<li>${escape(txt)}${escape(tTag)}</li>`;
+      }).join("");
+
+      const ev = item.evidence || {};
+      const unitSuffix = ev.unit ? ` ${ev.unit}` : "";
+      const rawLine = ev.original_score != null ? `原始成绩：${ev.original_score}${unitSuffix}` : "";
+      const recLine = ev.recomputed_value != null ? `本地复算：${ev.recomputed_value}${unitSuffix}` : "";
+      const metaLine = [ev.unit ? `单位 ${ev.unit}` : "", ev.method ? `方法 ${ev.method}` : "", ev.source ? `来源 ${ev.source}` : ""].filter(Boolean).join(" · ");
+      const hasWave = Boolean(ev.has_waveform_curve || ev.waveform_jump_available);
+      const waveJumpBtn = hasWave
+        ? `<button type="button" class="btn btn-sm" data-review-wave="${escape(aid)}" data-review-session="${sid}">跳转双板曲线</button>`
+        : "";
+      const actionsArr = Array.isArray(item.what_to_do)
+        ? item.what_to_do
+        : String(item.action_now || "").split("；").map(s => s.trim()).filter(Boolean);
+      const actionsHtml = actionsArr.map(act => `<li>${escape(act)}</li>`).join("");
+
+      const res = item.resolution && item.resolution.status === "resolved" ? item.resolution : null;
+      const traceSummary = res
+        ? `<div class="review-trace-box is-resolved">
+             <strong>${escape(res.action_taken || "已记录处理")}</strong>
+             <span>处理人：${escape(res.reviewer || "现场教练")} · ${escape(String(res.resolved_at || "").replace("T", " "))}</span>
+             ${res.reason ? `<span>理由：${escape(res.reason)}</span>` : ""}
+             <span>${res.retested ? "已安排补测" : "未补测"}${res.linked_trial_index != null ? ` · 关联新试次 #${Number(res.linked_trial_index)}` : ""}</span>
+             <small>原始记录已保留，未被静默改写</small>
+           </div>`
+        : `<div class="review-trace-box"><span>待现场确认（原始记录保留不变）</span></div>`;
+      const curAction = res?.action_taken || "确认保留原分";
+      const formHtml = isOffline
+        ? `<small class="review-readonly-note">只读副本仅供核对，处理留痕请回本机工作台操作。</small>`
+        : `<form class="review-resolve-form" data-review-form data-athlete-id="${escape(aid)}" data-session-id="${sid}" data-item-key="${escape(item.item_key)}">
+             <select name="action_taken" aria-label="复核处理决定">
+               <option value="确认保留原分" ${curAction === "确认保留原分" ? "selected" : ""}>确认保留原分</option>
+               <option value="按原协议补测" ${curAction === "按原协议补测" ? "selected" : ""}>按原协议补测</option>
+               <option value="核对站位或归零后复测" ${curAction === "核对站位或归零后复测" ? "selected" : ""}>核对站位或归零后复测</option>
+               <option value="已补齐测法或性别资料" ${curAction === "已补齐测法或性别资料" ? "selected" : ""}>已补齐测法或性别资料</option>
+             </select>
+             <input type="text" name="reviewer" placeholder="处理人（如主教练）" value="${escape(res?.reviewer || "")}" aria-label="处理人">
+             <input type="text" name="reason" placeholder="处理理由或现场观察" value="${escape(res?.reason || "")}" aria-label="处理理由">
+             <div class="review-form-inline">
+               <label><input type="checkbox" name="retested" ${res?.retested ? "checked" : ""}> 已补测</label>
+               <input type="number" min="1" step="1" name="linked_trial_index" placeholder="新试次号（选填）" value="${res?.linked_trial_index != null ? Number(res.linked_trial_index) : ""}" aria-label="关联新试次号">
+               <button type="submit" class="btn btn-sm">${res ? "更新留痕" : "记录处理"}</button>
+             </div>
+           </form>`;
+      return `<tr data-review-priority="${escape(item.review_priority)}" data-resolved="${Boolean(res)}">
+        <th scope="row" class="review-col-who">
+          <button type="button" data-team-athlete="${escape(aid)}" data-team-session="${sid}">${escape(aname)}</button>
+          <small>${escape(tdate)}${sid ? ` · 场次 #${sid}` : ""}</small>
+          <div class="review-tags">
+            <span class="review-chip">${escape(mvLabel)} · ${escape(sideLabel)}</span>
+            <span class="review-chip">${escape(trialsTxt)} · ${escape(origStatus)}</span>
+            <span class="review-chip ${prioCls}">${escape(prioTxt)}</span>
+            <span class="review-chip is-tier">能力档：${escape(tierTxt)}</span>
+          </div>
+        </th>
+        <td class="review-col-why"><ul class="review-list">${reasonsHtml}</ul></td>
+        <td class="review-col-evidence">
+          ${rawLine ? `<p>${escape(rawLine)}</p>` : ""}
+          ${recLine ? `<p>${escape(recLine)}</p>` : ""}
+          ${metaLine ? `<small>${escape(metaLine)}</small>` : ""}
+          <small class="review-wave-note">${escape(ev.curve_note || ev.waveform_note || "无原始力曲线，仅可核对汇总成绩与试次索引")}</small>
+          ${waveJumpBtn}
+        </td>
+        <td class="review-col-todo"><ol class="review-list">${actionsHtml}</ol></td>
+        <td class="review-col-trace">${traceSummary}${formHtml}</td>
+      </tr>`;
+    }).join("");
+
+    return `<details class="review-checklist-details" ${pendingCount > 0 ? "open" : ""}>
+      <summary class="review-checklist-summary">
+        <span>待复核 <b>${pendingCount}</b> 项 · 已留痕 <b>${resolvedCount}</b> 项（共 ${items.length} 项，按人+动作合并原因）</span>
+        <small>队内复核优先级与运动员能力等级分开统计</small>
+      </summary>
+      <div class="table-wrap review-table-wrap" tabindex="0" role="region" aria-labelledby="review-checklist-heading">
+        <table class="data-table review-table">
+          <thead><tr>${reviewHeadings.map(h => `<th scope="col">${h}</th>`).join("")}</tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    </details>`;
+  }
+
   const headings = ["姓名", "状态灯", "风险点", "第一短板", "负荷建议"];
   function teamTable(rows) {
     return `<div class="table-wrap"><table class="data-table insight-table">
@@ -529,6 +648,14 @@
       $("advisor-plan").innerHTML = planPanel(record, analysis, status);
       $("advisor-priorities").innerHTML = priorityPanel(record, analysis, status);
       $("advisor-team").innerHTML = teamTable(teamRows(state.squad?.roster, state.coachTier, settings, profiles));
+      const checklist = state.squad?.review_checklist || { items: Array.isArray(record.review_checklist) ? record.review_checklist : (record.review_checklist?.items || []) };
+      if ($("advisor-review-checklist")) {
+        $("advisor-review-checklist").innerHTML = reviewChecklistPanel(checklist, offline, state.coachTier);
+      }
+      if ($("review-checklist-badge")) {
+        const pCnt = Number(checklist.pending_count ?? (checklist.items || []).filter(i => i.resolution?.status !== "resolved").length);
+        $("review-checklist-badge").textContent = pCnt > 0 ? `待复核 ${pCnt} 项` : "当前无待复核项";
+      }
     }
   }
 
@@ -536,6 +663,9 @@
     settings = deps.offline ? {} : sanitizeSettings(readStorage(settingsKey));
     profiles = Object.assign(Object.create(null), deps.offline ? {} : readStorage(profilesKey));
     showToast = deps.showToast;
+    apiClient = deps.api || (typeof window !== "undefined" ? window.WorkbenchAPI : null);
+    refreshSquadFn = deps.refreshSquad || null;
+    loadAthleteFn = deps.loadAthlete || null;
     offline = Boolean(deps.offline);
     const form = $("advisor-settings-form");
     $("advisor-settings").hidden = offline;
@@ -580,16 +710,72 @@
     $("view-advisor").addEventListener("click", event => {
       const button = event.target.closest("[data-team-export]");
       if (button) exportTeam(button.dataset.teamExport, state).catch(() => showToast("导出失败，请重试或存为 PDF。", true));
+      const waveBtn = event.target.closest("[data-review-wave]");
+      if (waveBtn) {
+        const aid = waveBtn.dataset.reviewWave;
+        const sid = Number(waveBtn.dataset.reviewSession) || null;
+        state.coachFilter = "all";
+        $("coach-search").value = "";
+        Promise.resolve(deps.loadAthlete(aid, sid)).then(() => {
+          $("btn-role-radar")?.click();
+        });
+        return;
+      }
       const athlete = event.target.closest("[data-team-athlete]");
       if (athlete) {
         state.coachFilter = "all";
         $("coach-search").value = "";
-        deps.loadAthlete(athlete.dataset.teamAthlete);
+        const sid = Number(athlete.dataset.teamSession) || null;
+        deps.loadAthlete(athlete.dataset.teamAthlete, sid);
+      }
+    });
+    $("view-advisor").addEventListener("submit", async event => {
+      const reviewForm = event.target.closest("[data-review-form]");
+      if (!reviewForm) return;
+      event.preventDefault();
+      if (offline || !apiClient?.resolveReviewItem) {
+        showToast?.("只读模式下不能写入复核记录。", true);
+        return;
+      }
+      const fd = new FormData(reviewForm);
+      const sessionId = Number(reviewForm.dataset.sessionId || 0);
+      const athleteId = reviewForm.dataset.athleteId || "";
+      const itemKey = reviewForm.dataset.itemKey || "";
+      if (!sessionId || !itemKey) {
+        showToast?.("缺少场次编号，无法保存复核留痕。", true);
+        return;
+      }
+      const submitBtn = reviewForm.querySelector('button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const rawLinked = String(fd.get("linked_trial_index") || "").trim();
+        const res = await apiClient.resolveReviewItem({
+          session_id: sessionId,
+          athlete_id: athleteId,
+          item_key: itemKey,
+          action_taken: String(fd.get("action_taken") || "确认保留原分"),
+          reviewer: String(fd.get("reviewer") || "").trim() || "现场教练",
+          reason: String(fd.get("reason") || "").trim(),
+          retested: fd.get("retested") !== null,
+          linked_trial_index: rawLinked ? Number(rawLinked) : null,
+        });
+        if (!res.ok) {
+          showToast?.(res.data?.error || "保存复核处理失败，请检查权限或本机服务。", true);
+          return;
+        }
+        if (refreshSquadFn) await refreshSquadFn();
+        if (loadAthleteFn && state.activeAthleteId) await loadAthleteFn(state.activeAthleteId, state.activeSessionId);
+        else render(state);
+        showToast?.("已记录现场复核处理（原始测试成绩未改写）。");
+      } catch {
+        showToast?.("网络或本机服务异常，复核留痕未保存。", true);
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
   }
 
-  const api = { bind, render, statusFor, injuryPanel, planPanel, priorityPanel, recoveryRows, teamRows, matrixSVG, waveformSVG };
+  const api = { bind, render, statusFor, injuryPanel, planPanel, priorityPanel, recoveryRows, teamRows, reviewChecklistPanel, matrixSVG, waveformSVG };
   if (typeof module === "object" && module.exports) module.exports = api;
   else window.WorkbenchCoachTools = api;
 })();

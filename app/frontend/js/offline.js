@@ -48,12 +48,16 @@
       if (record.athlete.id !== row.athlete.id || record.session_id !== (selected ?? row.session_id)) {
         throw new Error("导出期间测试记录有变化，请刷新后重试。");
       }
-      const { session_id, test_date, trajectory_3, diagnosis, prescription, waveforms, coach_brief, risk_radar, rtp_history, progress_report } = record;
+      const {
+        session_id, test_date, trajectory_3, diagnosis, prescription, waveforms,
+        coach_brief, risk_radar, rtp_history, progress_report,
+        rule_version, rule_snapshot, review_checklist, session_metadata, view_mode,
+      } = record;
       if (single && record.session_id !== row.session_id) {
         historical = true;
         // Do not include a future session's scores or team classification in a historical copy.
         roster[0] = { athlete:row.athlete, session_id, test_date, risk_radar, key_metrics:diagnosis.derived || {}, tier:diagnosis.tier || {},
-          readiness:diagnosis.readiness, gates:diagnosis.gates };
+          readiness:diagnosis.readiness, gates:diagnosis.gates, review_checklist };
       }
       if (diagnosis?.overview && typeof window !== "undefined" && window.AthleteOverview) {
         diagnosis.overview.overrides = window.AthleteOverview.snapshot(diagnosis.overview);
@@ -61,13 +65,30 @@
           diagnosis.overview.selected_axes = window.AthleteOverview.getSelection();
         }
       }
-      records.push({ athlete: row.athlete, session_id, test_date, trajectory_3, diagnosis,
-                     prescription, waveforms, coach_brief, risk_radar, rtp_history, progress_report });
+      records.push({
+        athlete: row.athlete, session_id, test_date, trajectory_3, diagnosis,
+        prescription, waveforms, coach_brief, risk_radar, rtp_history, progress_report,
+        rule_version, rule_snapshot, review_checklist, session_metadata, view_mode,
+      });
     }
+    const singleItems = single
+      ? (Array.isArray(records[0]?.review_checklist) ? records[0].review_checklist : (records[0]?.review_checklist?.items || []))
+      : [];
+    const singleReview = single ? {
+      total_items: singleItems.length,
+      pending_count: singleItems.filter(it => it.resolution?.status !== "resolved").length,
+      resolved_count: singleItems.filter(it => it.resolution?.status === "resolved").length,
+      items: singleItems,
+    } : null;
     return {
-      created: new Date().toISOString(), records,
+      created: new Date().toISOString(),
+      rule_version: source.data.rule_version || records[0]?.rule_version || null,
+      rule_snapshot: source.data.rule_snapshot || records[0]?.rule_snapshot || null,
+      records,
       squad: {
         roster,
+        rule_version: source.data.rule_version || records[0]?.rule_version || null,
+        review_checklist: single ? singleReview : (source.data.review_checklist || null),
         squad_dsi_points: historical ? [] : source.data.squad_dsi_points.filter(p => !single || p.athlete_id === selectedId),
         squad_confidence_ellipse: single ? null : source.data.squad_confidence_ellipse,
       },

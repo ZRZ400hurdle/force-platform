@@ -9,7 +9,10 @@
 - 标准与扩展波形按队员和日期合并后对齐。索引按 `athlete_id`、`日期`、`test_type`、`trial_index`、`腿侧` 匹配。若提供文件名、开始时间、波形行数或左右板点数，会逐项核对。只有索引时需要同日参考体重。只导入波形时沿用本地质控。
 - `原组测状态` 为「已采用」的 `原合格成绩` 用于主分析。合格备选与未计分试次留在明细。配有索引时，现场合格与本地波形判定分别记录，若静蹲跳判定不同会提示。未计分文件不能单独导入正式成绩。
 - `diagnosis.csv_results.trials` 保留试次来源、原单位、原成绩、统一复算值、未计分原因和本地指标。`diagnosis.ratios` 给出各项比值的分子、分母和结果。仅按同一人、同一天的有效成对数值计算，缺少分母或分母非正时不计算。
-- 主 EUR 取双脚叉腰 CMJ / SJ。`统一复算冲量跳高 (cm)` 对应的 EUR 单列。摆臂 CMJA / SJA、左右侧单腿 CMJ / SJ 分开计算。摆臂增益为（摆臂高度 / 叉腰高度 − 1）× 100%。左右侧对称率为低值 / 高值 × 100%。单脚 / 双脚跳高比按侧显示，雷达用有数据的较低侧。
+- 主 EUR 取同协议、同测高方法（同为冲量法 `impulse` 或同为腾空法 `ft`）的双脚叉腰 CMJ / SJ。若 CMJ 与 SJ 测高方法不一致（`HEIGHT_METHOD_MISMATCH`）、任一未注明测高方法（`HEIGHT_METHOD_UNSPECIFIED`），或设备采用的 SJ 被本地波形检出起跳前预下沉冲突（`SJ_LOCAL_WAVEFORM_PREDIP_CONFLICT`），**正式 `eur` 自动置空挂起**，不跨方法强行配对；同口径波形统一复算值 `uniform_eur` / `eur_legacy_ref` 与设备原报告值 `eur_device_raw_ref` 独立单列供核对。
+- 场次标识与同日多场隔离：支持传入 `source_org`（来源机构）、`external_session_id`（外部测评场次 ID）、`batch_id`（组测批次 ID）与 `session_time` / `test_time`（`HH:MM:SS`）。同一机构同一外部场次同内容重导保持幂等，同 ID 内容变更返回冲突提醒；无显式场次 ID 但同日早晚采集时间间隔 `≥ 180 分钟` 时自动拆分为独立场次并标记现场复核。
+- 双侧制动冲量口径分离：总冲量侧差（`cmj_asym_ecc_gross_pct`，不扣除 `0.5 BW`，反映双板实际总受力分担）与净冲量侧差（`cmj_asym_ecc_net_pct`，各板扣除各自静站基线力）分开命名输出；不同口径不混填。
+- 发力率口径分离：整段制动平均减速 RFD（`cmj_edrfd_n_s_kg`）与固定 `0–100 ms` 时间窗发力率（`cmj_ecc_rfd_100_n_s` / `cmj_ecc_rfd_100_kg`、`cmj_con_rfd_100_n_s` / `cmj_con_rfd_100_kg`、`imtp_rfd_100..250`）严格分列。固定时间窗仅在阶段实际持续时长达到完整窗口（如 `≥ 100 ms`）且无采样断流缺口时通过精确端点插值计算，绝不拿整段斜率或短窗外推代填。
 - `SL_SJ` 为单腿静蹲跳，`SJA` 为双脚摆臂静蹲跳。`ASH_I_L`、`ASH_I_R` 表示人体侧别，允许两侧都使用同一块力板。原肩等长评分时间从该条波形首点起算，本地计算使用该原点之后的支撑力与峰力。30 cm 落地稳定时间统一转为毫秒。
 - `POGO_FREE` 是自由次数直腿跳。剥离启动跳，按 `直腿跳现场选中序号` 选择完整反弹。现场 RSR、按 20 N 识别的逐跳腾空时间 / 触地时间均值、逐跳跳高（米）/ 触地时间（秒）均值分别记录。选中跳未全部匹配时只保留原评分，不代替跌落跳。
 - 汇总表另支持 `sja_h_cm`、`sl_sj_l_h_cm`、`sl_sj_r_h_cm`、`ash_i_l_n`、`ash_i_r_n`、`pogo_free_rsr`。
@@ -100,3 +103,29 @@
 | `ASH_I` | 俯卧单臂手压净峰值力，扣除静置段中位力 |
 
 单次数字波形也可经 `POST /api/v1/ingest/waveform` 发送 JSON。提供 `test_type`、`fz_l`、`fz_r`、`fs` 和 `bw_kg`，单腿测试附 `leg`。默认预览，`waveform.extracted_metrics` 返回计算结果。保存至已有运动员时传 `athlete_id` 和 `save_to_session=true`，保存为独立汇总场次，不覆盖历史。需要将两个单腿试次合并计算比值时，请使用同日双板 CSV 或在一行汇总记录中传入两侧成绩。
+
+## 第三方长表导出适配（P2-12）
+
+> 状态：**未用真实导出验证（仅本地合成样本）**。`validation_status=synthetic_only_not_validated_with_real_export`，`production_api_status=not_connected`。真实租户授权、厂商 API 联调与生产部署另列，未在本仓库实施。
+
+- 接口：`POST /api/v1/ingest/vendor_export`，JSON `{"files": [{"name", "text"}], "save_to_db": true, "default_tz": "+08:00"}`。`save_to_db=false` 只做解析与脏数据校验，不写库。公开演示模式返回 404，只读模式拒绝写入（403）。
+- 模块：`app/backend/vendor_export_adapter.py`（`parse_export`、`field_catalog`、`deidentified_records`）；合成样例 `sample_data/synthetic_vendor_export_fd_style.csv`。
+- 单一模板 `fd_style_long_csv_v1`：每行一个（测试、试次、重复、侧别、指标）。必需列 `tenant_id, profile_id, test_id, test_type, recorded_utc, metric_id, value, unit`；可选列 `source_system, group_name, profile_name, sex, session_id, trial_id, repetition, result_limb, action_limb, plate_side, recorded_tz, scale, force_caliber, modified_utc`。
+- 三层输入：`trial_id` 为空的测试级汇总、带 `trial_id` 的试次结果、以 `# fp_waveform_v1` 开头的原始波形文件。只有声明 `sample_rate_hz` 与通道定义的波形才启用波形质控；只有概要指标时返回 `NO_RAW_WAVEFORM`，不生成任何“实测”曲线。多个试次且无测试级汇总时不自动取均值或最佳值（`TRIAL_SELECTION_REQUIRED`）。
+- 身份：`athlete_id = source_system:tenant_id:profile_id`，`source_org = source_system:tenant_id`，外部场次编号在来源机构范围内幂等；同名不同编号的队员分开建档，不用姓名或日期替代外部唯一标识。多个动作测试归入同一场次：优先 `session_id`，缺失时按本地日期合并，同日间隔超过 3 小时拆分并标记 `SAME_DAY_AMBIGUOUS_SESSIONS`。
+- 单位与缩放：先乘 `scale`，再按单位族换算一次（cm/m/mm/in、ms/s、kg/lb、N/kN/lbf、%），输出到带单位后缀的标准字段（如 `cmj_h_imp_cm`、`cmj_ttt_ms`、`imtp_pf_n`），下游不会再次按量级猜测。
+- 力值口径：`force_caliber=net` 按同场次体重 ×9.81 加回一次（80 kg、净力 2000 N → 2784.8 N）；`total/gross` 不再加体重；空白或其他值不进入计算并提示 `FORCE_CALIBER_UNKNOWN`，不按品牌或来源系统猜测。输出负载固定 `imtp_is_net_force=false`，避免二次加体重。分侧 CMJ 峰值力只接受明确的总力。
+- 侧别：`result_limb`（结果侧）、`action_limb`（单腿动作执行腿，决定 `sl_cmj_l/r_h_cm`）、`plate_side`（物理板侧，仅记录）分别保存。左右侧与每个重复序号的原始行全部保留。
+- 缺测与零值：空白为缺测（`VALUE_MISSING`），`0` 保留为零值；只允许正数的指标遇 0 时原值保留、不进入计算（`ZERO_INVALID_FOR_METRIC`）；厂商侧差 0.0% 为有效值，并标注 `VENDOR_ASYM_METHOD_UNVERIFIED`（与本地波形复算侧差不可互换）。
+- 测高方法：冲量法、腾空法分别进入 `cmj_h_imp_cm` / `cmj_h_ft_cm`，SJ 带 `sj_height_method`。混合方法由既有 EUR 配对规则挂起正式比值。
+- 时区：`recorded_utc` + `recorded_tz`（`+08:00` 或 IANA 名）换算本地日期；缺失时按 UTC 并提示 `TIMEZONE_UNKNOWN`，或按调用方 `default_tz` 换算并提示 `TIMEZONE_ASSUMED`。
+- 重复与更新：同一导入内完全重复的行跳过；同一结果键更新标识更新时保留最新版本并列出旧版本；更新标识相同但内容不同时整项不采用。入库层同一外部场次再次导入相同内容为幂等重复，内容变化返回 `revision_conflict`，原记录不被覆盖。
+- 未映射指标：原始键与数值保留，提示 `UNKNOWN_METRIC_RETAINED`，不进入标准化计算。
+- 脱敏：`deidentified_records(parsed, salt)` 以 HMAC 假名替换机构、队员、测试、试次编号，不含姓名、联系方式、性别与波形。
+
+## 试点评估导出（P2-13）
+
+- `POST /api/v1/pilot/review`：记录 `pilot_id, athlete_id, session_id, arm(baseline_workflow|assisted_workflow), reviewer_role(coach_a|coach_b|adjudicator), sample_frame(alerted|full_sample|spot_check_unalerted), review_started_at, review_ended_at, needs_review, conclusion_code, reason_codes, retest_performed, retest_linked_trial_index`。校验场次归属，结束时间不得早于开始时间。数据库 schema v3 新增 `pilot_review_records`，增量迁移前自动做 SQLite 一致性备份。
+- `POST /api/v1/pilot/export`：`{"pilot_id", "salt"}`，本地生成去标识化评估包（`app/backend/pilot_eval.py`）。不自动上传，不含姓名、号码、队名、联系方式、原始负载与波形；自由文本理由会替换本人姓名、编号、号码、队名及电话/邮箱。
+- 指标：每 20 人复核耗时、报警场次与条目、真阳性、误报、漏报（仅在复核了未报警样本时计算，否则 `not_estimable`；部分抽查标记 `spot_check_sample_only`）、PPV、整体判断正确率、灵敏度、教练采纳率与已处理率（与正确率分开）、两位教练一致率与 Cohen κ、缺失计数及全部分母。
+- “复核时间下降 30%”只作可选观察目标（`is_claim=false`），20–30 人两轮试点仅为可行性评估（`evidence_level=feasibility_only`）。

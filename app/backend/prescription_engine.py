@@ -6,17 +6,27 @@ Strict architectural law:
 - Zero LLM-generated training loads, sets, reps, or periodization.
 - Every prescription override is generated deterministically from biomechanical rules,
   producing a JSON Diff patch over the Baseline Weekly Template with full evidence trace.
-- Supports coach accept / reject overrides persisted to SQLite for rule tuning audit.
+- Strict separation between:
+    1) System proposals (`proposed_weekly_plan` / `proposed_ratios`, default card state `pending`)
+    2) Coach-confirmed overrides (`confirmed_weekly_plan` / `confirmed_ratios`, only `accepted` rules
+       plus non-overridable mandatory safety / QC holds; `final_weekly_plan` aliases `confirmed_weekly_plan`)
+    3) Structured `modified` state (explicitly marked `modified_supported=False` until structured
+       slot editing is enabled — never faked via free-text rejection reasons).
 """
 
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import re
 from typing import Any
 
 from . import standards
 from .constants import BASELINE_TEMPLATE
+
+PRESCRIPTION_RULE_VERSION = "fp-rx-v2"
+ALLOWED_DECISION_STATUSES = ("pending", "accepted", "rejected")
 
 
 def _scale_weekly_sets(slots, coeff):
@@ -36,37 +46,149 @@ def _scale_weekly_sets(slots, coeff):
         slot["override_note"] = f"周容量目标 ×{coeff:.2f} · {old}→{count} 组"
 
 
+def compute_prescription_fingerprint(diagnosis: dict[str, Any]) -> str:
+    """Compute a deterministic fingerprint of rule version + substantive diagnosis inputs."""
+    d = diagnosis.get("derived") or {}
+    n = diagnosis.get("normalized_input") or {}
+    f = diagnosis.get("standards") or {}
+    mon = f.get("monitoring") or {}
+    phase = f.get("phase") or {}
+    rd = diagnosis.get("readiness") or {}
+    ga = (diagnosis.get("gates") or {}).get("safety_mahalanobis") or {}
+    gb = (diagnosis.get("gates") or {}).get("bayesian_fatigue") or {}
+    bc = diagnosis.get("box_curve") or {}
+    sub = diagnosis.get("subtypes") or {}
+
+    def _r(val: Any) -> Any:
+        if isinstance(val, float):
+            return round(val, 4)
+        return val
+
+    core_keys = (
+        "dsi", "imtp_rel", "imtp_is_proxy", "sq_rel", "dl_rel", "bcr", "eta_250",
+        "apr", "hk_ratio", "eur", "sdi_10_pct", "rfi_10_pct", "hop10_inflection_k",
+        "ila_rsi_pct", "weak_side", "cmj_h_cm", "rsi_mod", "dj30_rsi_ft",
+    )
+    material = {
+        "rule_version": PRESCRIPTION_RULE_VERSION,
+        "dirty_passed": bool((diagnosis.get("dirty_data_gate") or {}).get("passed")),
+        "tier": (diagnosis.get("tier") or {}).get("tier"),
+        "sex": standards.normalize_sex(n.get("sex")),
+        "cmj_protocol": n.get("cmj_protocol"),
+        "cmj_height_method": n.get("cmj_height_method"),
+        "sj_height_method": n.get("sj_height_method"),
+        "sj_qc_status": n.get("sj_qc_status"),
+        "readiness_light": rd.get("light"),
+        "volume_coeff": _r(rd.get("volume_coeff")),
+        "intensity_coeff": _r(rd.get("intensity_coeff")),
+        "std_group": f.get("group"),
+        "std_today": f.get("today"),
+        "mon_flag": mon.get("flag"),
+        "mon_baseline": _r(mon.get("baseline")),
+        "mon_asym_alert": bool(mon.get("asym_alert")),
+        "phase_quadrant": phase.get("quadrant"),
+        "gate_a_veto": bool(ga.get("veto")),
+        "gate_a_complete": bool(ga.get("complete")),
+        "gate_b_triggered": bool(gb.get("triggered")),
+        "optimal_box_cm": bc.get("optimal_box_cm"),
+        "triggered_codes": sorted(sub.get("triggered_codes") or []),
+        "derived": {k: _r(d.get(k)) for k in core_keys},
+    }
+    encoded = json.dumps(material, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:16]
+
+
+def _resolve_decision(
+    coach_decisions: dict[str, dict[str, Any]],
+    rule_id: str,
+    input_fingerprint: str,
+    *,
+    overridable: bool = True,
+) -> dict[str, Any]:
+    raw = coach_decisions.get(rule_id)
+    if not isinstance(raw, dict):
+        return {
+            "status": "pending",
+            "reason": "",
+            "updated_at": None,
+            "actor": None,
+            "stale": False,
+            "prior_status": None,
+        }
+    stored_fp = raw.get("input_fingerprint")
+    stored_ver = raw.get("rule_version")
+    is_stale = bool(raw.get("stale")) or (
+        bool(stored_fp) and stored_fp != input_fingerprint
+    ) or (
+        bool(stored_ver) and stored_ver != PRESCRIPTION_RULE_VERSION
+    )
+    raw_status = str(raw.get("status") or "pending").strip().lower()
+    if raw_status not in ALLOWED_DECISION_STATUSES:
+        raw_status = "pending"
+    if not overridable and raw_status == "rejected":
+        # Mandatory safety/QC holds cannot be bypassed by a rejection record.
+        return {
+            "status": "pending",
+            "reason": raw.get("reason", ""),
+            "updated_at": raw.get("updated_at"),
+            "actor": raw.get("actor"),
+            "stale": is_stale,
+            "prior_status": raw_status,
+        }
+    if is_stale and raw_status in ("accepted", "rejected"):
+        return {
+            "status": "pending",
+            "reason": raw.get("reason", ""),
+            "updated_at": raw.get("updated_at"),
+            "actor": raw.get("actor"),
+            "stale": True,
+            "prior_status": raw_status,
+        }
+    return {
+        "status": raw_status,
+        "reason": raw.get("reason", ""),
+        "updated_at": raw.get("updated_at"),
+        "actor": raw.get("actor"),
+        "stale": False,
+        "prior_status": None,
+    }
+
+
 def generate_prescription_diff(
     diagnosis: dict[str, Any],
     coach_decisions: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     Applies P0 -> P1 -> P2 -> P3 conflict-arbitrated operators onto BASELINE_TEMPLATE.
-    Returns:
-      - ratio_shift: before/after bilateral:unilateral, squat:hinge, module weights
-      - diff_cards: ordered list of White-Box Attribution Trace Diff Cards
-      - final_weekly_plan: concrete weekly sessions with applied patches (honoring coach rejections)
-      - l3_readiness_mode: volume/intensity multiplier output when in L3 tier
+    Separates system recommendation preview (`proposed_weekly_plan`) from coach-confirmed
+    execution plan (`confirmed_weekly_plan` / `final_weekly_plan`).
     """
     coach_decisions = coach_decisions or {}
+    input_fingerprint = compute_prescription_fingerprint(diagnosis)
     d = diagnosis["derived"]
-    sex = standards.normalize_sex((diagnosis.get("normalized_input") or {}).get("sex", "male"))
+    sex = standards.normalize_sex((diagnosis.get("normalized_input") or {}).get("sex"))
+    sex_known = sex in ("male", "female")
+    ref_sex = sex if sex_known else "male"
     tier = diagnosis["tier"]["tier"]
     gate_a = diagnosis["gates"]["safety_mahalanobis"]
     gate_b = diagnosis["gates"]["bayesian_fatigue"]
     box_curve = diagnosis["box_curve"]
     triggered_codes = set(diagnosis["subtypes"]["triggered_codes"])
 
-    # Mutable state initialized from canonical baseline template
-    ratios = {
-        "bilateral": BASELINE_TEMPLATE["bilateral_ratio"],
-        "unilateral": BASELINE_TEMPLATE["unilateral_ratio"],
-        "squat": BASELINE_TEMPLATE["squat_ratio"],
-        "hinge": BASELINE_TEMPLATE["hinge_ratio"],
-        "weights": dict(BASELINE_TEMPLATE["module_weights"]),
-    }
-    plan_slots = {s["id"]: copy.deepcopy(s) for s in BASELINE_TEMPLATE["weekly_sessions"]}
     diff_cards: list[dict[str, Any]] = []
+    decision_map: dict[str, dict[str, Any]] = {}
+
+    def _base_ratios() -> dict[str, Any]:
+        return {
+            "bilateral": BASELINE_TEMPLATE["bilateral_ratio"],
+            "unilateral": BASELINE_TEMPLATE["unilateral_ratio"],
+            "squat": BASELINE_TEMPLATE["squat_ratio"],
+            "hinge": BASELINE_TEMPLATE["hinge_ratio"],
+            "weights": dict(BASELINE_TEMPLATE["module_weights"]),
+        }
+
+    def _base_slots() -> dict[str, dict[str, Any]]:
+        return {s["id"]: copy.deepcopy(s) for s in BASELINE_TEMPLATE["weekly_sessions"]}
 
     def add_card(
         rule_id: str,
@@ -81,14 +203,24 @@ def generate_prescription_diff(
         override_action: str,
         params_badge: str,
         severity: str = "normal",
-    ) -> None:
-        decision = coach_decisions.get(rule_id, {"status": "accepted", "reason": ""})
+        *,
+        card_kind: str = "actionable",
+    ) -> str:
+        overridable = card_kind == "actionable"
+        actionable = card_kind == "actionable"
+        dec = _resolve_decision(coach_decisions, rule_id, input_fingerprint, overridable=overridable)
+        decision_map[rule_id] = dec
         diff_cards.append({
             "rule_id": rule_id,
+            "rule_version": PRESCRIPTION_RULE_VERSION,
+            "input_fingerprint": input_fingerprint,
             "level": level,
             "title": title,
             "status_tag": status_tag,
             "severity": severity,
+            "card_kind": card_kind,
+            "actionable": actionable,
+            "overridable": overridable,
             "trace": {
                 "trigger_metric": trigger_metric.replace("None", "—"),
                 "deviation_expr": deviation_expr.replace("None", "—"),
@@ -98,85 +230,165 @@ def generate_prescription_diff(
                 "params_badge": params_badge.replace("None", "—"),
             },
             "slot_id": slot_id,
-            "coach_decision": decision["status"],
-            "coach_reason": decision.get("reason", ""),
+            "coach_decision": dec["status"],
+            "coach_reason": dec["reason"],
+            "decision_updated_at": dec["updated_at"],
+            "decision_actor": dec["actor"],
+            "stale_prior_decision": dec["stale"],
+            "prior_decision_status": dec["prior_status"],
         })
+        return dec["status"]
 
     f = diagnosis["standards"]
     monitor = f["monitoring"]
     rd = diagnosis["readiness"]
     has_base = monitor["baseline"] is not None
     protected = rd["light"] == "RED" or gate_a["veto"] or f["today"] == "WHITE"
+
     if not diagnosis["dirty_data_gate"]["passed"]:
-        add_card("P0_INVALID", "P0", "请核对数据后复测", "INVALID", "输入校验",
-                 " / ".join(e["message"] for e in diagnosis["dirty_data_gate"]["errors"]),
-                 "当前数据不适合生成训练计划。", None, "原模板", "暂不排课", "复核", "veto")
-        return _finalize_prescription(ratios, {}, diff_cards, tier, rd)
+        add_card(
+            "P0_INVALID", "P0", "请核对数据后复测", "INVALID", "输入校验",
+            " / ".join(e["message"] for e in diagnosis["dirty_data_gate"]["errors"]),
+            "当前数据不适合生成训练计划。", None, "原模板", "暂不排课", "复核", "veto",
+            card_kind="mandatory_hold",
+        )
+        return _finalize_prescription(
+            _base_ratios(), {}, _base_ratios(), {}, diff_cards, tier, rd, input_fingerprint
+        )
 
     if f["basketball"] or monitor["flag"] != "INSUFFICIENT" or monitor["asym_alert"]:
         phase = f["phase"]
-        add_card("CMJ_FRAMEWORK", "P0" if protected or monitor["flag"] in ("ORANGE", "YELLOW") else "P2",
-                 f"CMJ 分组 · {f['label']} / 当日 {f['today_label']}", monitor["flag"],
-                 f"mRSI {d['rsi_mod']} · EPF {d['cmj_epf_bw']} BW · 峰功率 {d['cmj_peak_power_w_kg']} W/kg",
-                 "。".join(f["trace"]), f"{monitor['note']}。{phase['quartile'] or ''} {phase['quadrant'] or phase['note']}",
-                 None, "按原周期计划", " ".join(f["actions"]) or monitor["note"],
-                 f"个人基线 {monitor['baseline'] or '待测'} · {monitor['flag']}", "veto" if protected else "warn" if rd["light"] != "GREEN" else "pass")
+        cmj_has_effect = bool(
+            f["today"] == "PURPLE"
+            or rd["volume_coeff"] != 1
+            or (f["phase"]["quadrant"] and f["today"] in ("PURPLE", "GOLD"))
+        )
+        cmj_kind = (
+            "mandatory_hold" if protected
+            else ("actionable" if cmj_has_effect else "informational")
+        )
+        add_card(
+            "CMJ_FRAMEWORK",
+            "P0" if protected or monitor["flag"] in ("ORANGE", "YELLOW") else "P2",
+            f"CMJ 分组 · {f['label']} / 当日 {f['today_label']}",
+            monitor["flag"],
+            f"mRSI {d['rsi_mod']} · EPF {d['cmj_epf_bw']} BW · 峰功率 {d['cmj_peak_power_w_kg']} W/kg",
+            "。".join(f["trace"]),
+            f"{monitor['note']}。{phase['quartile'] or ''} {phase['quadrant'] or phase['note']}",
+            None,
+            "按原周期计划",
+            " ".join(f["actions"]) or monitor["note"],
+            f"个人基线 {monitor['baseline'] or '待测'} · {monitor['flag']}",
+            "veto" if protected else "warn" if rd["light"] != "GREEN" else "pass",
+            card_kind=cmj_kind,
+        )
 
-    def finish():
-        # Resolve the daily restriction last, including L3. A lower-priority
-        # strength/plyometric suggestion must never restore a protected slot.
+    # Record rule mutations as deterministic closures so proposed vs confirmed plans use the exact same logic
+    rule_mutations: list[tuple[str, Any]] = []
+
+    def _compile_plan(mode: str) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+        """mode='proposed' applies non-rejected rules; mode='confirmed' applies ONLY accepted rules + mandatory holds."""
+        ratios = _base_ratios()
+        plan_slots = _base_slots()
+
+        def _active(rid: str) -> bool:
+            st = decision_map.get(rid, {}).get("status", "pending")
+            if mode == "proposed":
+                return st != "rejected"
+            return st == "accepted"
+
+        p0_veto_local = protected or gate_a["veto"]
+        if p0_veto_local:
+            ratios["bilateral"], ratios["unilateral"] = 30, 70
+            ratios["weights"] = {"max_strength": 30, "ballistic_olympic": 15, "plyometric": 15, "stability_aux": 40}
+
+        for rid, fn in rule_mutations:
+            if _active(rid):
+                fn(ratios, plan_slots, p0_veto_local)
+
         if protected:
             for slot in plan_slots.values():
-                slot.update(exercise="暂缓原负荷 · 复核后安排", sets=0,
-                            prescription="暂停高冲击和双侧大负荷，复测后由教练与专业人员确认。",
-                            override_note="当日保护优先")
-            for card in diff_cards:
-                if card["level"] != "P0":
-                    card["trace"]["override_action"] = "暂缓。解除保护后再评估该方向。"
-                    card["trace"]["params_badge"] = "未执行"
-                    card["status_tag"] = "HOLD"
+                slot.update(
+                    exercise="暂缓原负荷 · 复核后安排",
+                    sets=0,
+                    prescription="暂停高冲击和双侧大负荷，复测后由教练与专业人员确认。",
+                    override_note="当日保护优先",
+                )
         else:
-            use_cmj = coach_decisions.get("CMJ_FRAMEWORK", {}).get("status") != "rejected"
+            use_cmj = _active("CMJ_FRAMEWORK")
             if f["today"] == "PURPLE" and use_cmj:
                 for key in ("S1_PLYO_HIGH", "S3_SSC_CONT"):
-                    plan_slots[key].update(exercise="低冲击制动控制", prescription="分腿蹲等长停顿，复测后再提高速度。",
-                                           override_note="紫组 · 离心控制", is_high_neural=False)
+                    plan_slots[key].update(
+                        exercise="低冲击制动控制",
+                        prescription="分腿蹲等长停顿，复测后再提高速度。",
+                        override_note="紫组 · 离心控制",
+                        is_high_neural=False,
+                    )
             else:
                 for key in ("S1_PLYO_HIGH", "S3_SSC_CONT"):
                     needs_review = f["today"] == "PENDING" or not gate_a["complete"]
                     if needs_review or (key == "S1_PLYO_HIGH" and not box_curve["optimal_box_cm"]):
-                        plan_slots[key].update(exercise="待复核", prescription="补测制动、落地控制及相应箱高后再安排高冲击。",
-                                               sets=0, override_note="测试不完整")
-            # Keep the main exercise count consistent even without a volume adjustment.
+                        plan_slots[key].update(
+                            exercise="待复核",
+                            prescription="补测制动、落地控制及相应箱高后再安排高冲击。",
+                            sets=0,
+                            override_note="测试不完整",
+                        )
             for slot in plan_slots.values():
                 match = re.search(r"(?<![\d.])(\d+)×", slot["prescription"])
                 if match and slot["sets"]:
                     slot["sets"] = int(match[1])
             scaling_rule = "CMJ_FRAMEWORK" if has_base else "L3_READINESS_SCALE" if tier == "L3" else "P0_BAYES_FATIGUE"
-            if rd["volume_coeff"] != 1 and coach_decisions.get(scaling_rule, {}).get("status") != "rejected":
+            if rd["volume_coeff"] != 1 and scaling_rule in decision_map and _active(scaling_rule):
                 _scale_weekly_sets(plan_slots.values(), rd["volume_coeff"])
             if use_cmj and f["phase"]["quadrant"] and f["today"] in ("PURPLE", "GOLD"):
                 slot = plan_slots["S1_MAIN_STR"]
                 slot["prescription"] += f" · 分段重点（{f['phase']['quadrant']}）{f['actions'][-1]}"
-        # Do not turn an isolated result into a full default lifting week.
-        # The existing monitored-baseline protocol keeps its own scaling rules.
+
         strength = any(d.get(k) is not None for k in ("sq_rel", "dl_rel", "pc_rel", "floor_clean_rel", "imtp_rel"))
         jump = any(d.get(k) is not None for k in ("rsi_mod", "dj30_rsi_ft", "eur", "sdi_10_pct", "cmj_h_cm"))
         if not protected and not has_base and not (strength and jump):
             plan_slots.clear()
+        return ratios, plan_slots
+
+    def finish() -> dict[str, Any]:
+        if protected:
+            for card in diff_cards:
+                if card["level"] != "P0":
+                    card["trace"]["override_action"] = "暂缓。解除保护后再评估该方向。"
+                    card["trace"]["params_badge"] = "未执行"
+                    card["status_tag"] = "HOLD"
+        strength = any(d.get(k) is not None for k in ("sq_rel", "dl_rel", "pc_rel", "floor_clean_rel", "imtp_rel"))
+        jump = any(d.get(k) is not None for k in ("rsi_mod", "dj30_rsi_ft", "eur", "sdi_10_pct", "cmj_h_cm"))
+        if not protected and not has_base and not (strength and jump):
             for card in diff_cards:
                 card["trace"]["override_action"] = "只记录已测表现，补齐力量和跳跃测试后再排课。"
                 card["trace"]["params_badge"] = "待补测"
                 card["status_tag"] = "HOLD"
-        return _finalize_prescription(ratios, plan_slots, diff_cards, tier, rd)
+
+        prop_ratios, prop_slots = _compile_plan("proposed")
+        conf_ratios, conf_slots = _compile_plan("confirmed")
+        return _finalize_prescription(
+            prop_ratios, prop_slots, conf_ratios, conf_slots, diff_cards, tier, rd, input_fingerprint
+        )
 
     if tier == "L3":
-        add_card("L3_READINESS_SCALE", "P0" if protected or rd["light"] == "RED" else "P2",
-                 "L3 · 保留原周期分型", "READINESS", f"CMJ mRSI={d['rsi_mod']}",
-                 monitor["note"] if has_base else "无固定基线，贝叶斯模型仅供辅助",
-                 "单次测量不能用于伤病诊断。", None, "当周原计划",
-                 "暂停高负荷，先复核" if protected else f"容量 ×{rd['volume_coeff']:.2f}，强度 ×{rd['intensity_coeff']:.2f}",
-                 rd["light_label"], "veto" if rd["light"] == "RED" else "normal")
+        l3_is_hold = bool(protected or rd["light"] == "RED")
+        add_card(
+            "L3_READINESS_SCALE",
+            "P0" if l3_is_hold else "P2",
+            "L3 · 保留原周期分型",
+            "READINESS",
+            f"CMJ mRSI={d['rsi_mod']}",
+            monitor["note"] if has_base else "无固定基线，贝叶斯模型仅供辅助",
+            "单次测量不能用于伤病诊断。",
+            None,
+            "当周原计划",
+            "暂停高负荷，先复核" if protected else f"容量 ×{rd['volume_coeff']:.2f}，强度 ×{rd['intensity_coeff']:.2f}",
+            rd["light_label"],
+            "veto" if rd["light"] == "RED" else "normal",
+            card_kind="mandatory_hold" if l3_is_hold else "actionable",
+        )
         return finish()
 
     # -----------------------------------------------------------------------
@@ -184,9 +396,6 @@ def generate_prescription_diff(
     # -----------------------------------------------------------------------
     p0_veto = protected
     if p0_veto:
-        ratios["bilateral"], ratios["unilateral"] = 30, 70
-        ratios["weights"] = {"max_strength": 30, "ballistic_olympic": 15, "plyometric": 15, "stability_aux": 40}
-
         trigger_str = "；".join(gate_a["reasons"][:2]) or f["today_label"]
         dev_str = " / ".join(f["trace"]) if f["today"] == "WHITE" else trigger_str
         add_card(
@@ -197,8 +406,12 @@ def generate_prescription_diff(
             trigger_metric=trigger_str or "CMJ 当日保护",
             deviation_expr=dev_str,
             mechanism="异常结果需同协议复测，结合当前状况专业评估。",
-            slot_id=None, original_action="原周模板", override_action="暂停高负荷及高冲击，复核后再安排。",
-            params_badge="当日保护", severity="veto",
+            slot_id=None,
+            original_action="原周模板",
+            override_action="暂停高负荷及高冲击，复核后再安排。",
+            params_badge="当日保护",
+            severity="veto",
+            card_kind="mandatory_hold",
         )
     elif gate_a["complete"] and not gate_a["warning"]:
         add_card(
@@ -214,25 +427,27 @@ def generate_prescription_diff(
             override_action="按个人趋势和当前分组安排后续训练",
             params_badge="继续复核",
             severity="pass",
+            card_kind="informational",
         )
 
     # -----------------------------------------------------------------------
-    # P0-2: Bayesian True-Fatigue Gate
+    # P0-2: Bayesian Fatigue Gate
     # -----------------------------------------------------------------------
     if gate_b["triggered"] and not has_base and not protected:
         add_card(
             rule_id="P0_BAYES_FATIGUE",
             level="P0",
-            title="P0-2 贝叶斯真疲劳熔断（高神经负荷砍量 30%）",
+            title="P0-2 贝叶斯疲劳降量建议（高神经负荷减量 30%）",
             status_tag="FATIGUE CUT -30%",
-            trigger_metric=f"模型概率 {gate_b['posterior_prob_pct']}% · Z 降幅 {gate_b['max_z_drop']:.2f}",
-            deviation_expr="模型概率 >85% 或 Z 降幅 >1.5，使用项目原有经验参数。",
-            mechanism="需要结合复测和主观状态验证。",
+            trigger_metric=f"模型分数 {gate_b['posterior_prob_pct']}% · Z 降幅 {gate_b['max_z_drop']:.2f}",
+            deviation_expr="模型分数 >85% 或 Z 降幅 >1.5，使用项目原有经验参数。",
+            mechanism="需要结合复测和主观状态由教练确认后执行。",
             slot_id=None,
             original_action="全周高神经负荷动作原定组数，VBT 掉速停组阈值 20%",
             override_action="全局高神经负荷动作（深蹲/高翻/跳深）总组数 ×0.70（削减 30%），VBT 掉速停组阈值收紧至 10%",
             params_badge="容量 ×0.70 · VBT 掉速≤10%即停",
-            severity="veto",
+            severity="warn",
+            card_kind="actionable",
         )
 
     # -----------------------------------------------------------------------
@@ -248,14 +463,13 @@ def generate_prescription_diff(
     hk = d.get("hk_ratio")
     snatch_kg = d.get("snatch_equiv_kg")
 
-    _, imtp_eli_cut = standards.get_tier_pair("imtp_rel_measured", sex)
-    _, rfdi_eli_cut = standards.get_tier_pair("rfdi_pct", sex)
-    sdi_reg_cut, _ = standards.get_tier_pair("sdi_10_pct", sex)
-    ila_reg_cut, ila_eli_cut = standards.get_tier_pair("ila_rsi_pct", sex)
+    _, imtp_eli_cut = standards.get_tier_pair("imtp_rel_measured", ref_sex)
+    _, rfdi_eli_cut = standards.get_tier_pair("rfdi_pct", ref_sex)
+    sdi_reg_cut, _ = standards.get_tier_pair("sdi_10_pct", ref_sex)
+    ila_reg_cut, ila_eli_cut = standards.get_tier_pair("ila_rsi_pct", ref_sex)
     p0_veto = protected or gate_a["veto"]
 
     if (dsi is not None and dsi > .80) or (dsi is None and "TYPE_01" in triggered_codes):
-        # P1-1: Expand Maximum Strength Ceiling
         is_quad_weak = (hk is not None and hk > 1.30) or ("TYPE_13" in triggered_codes)
         main_ex = "前蹲 / 高杠深蹲 (Front/High-Bar Squat，补膝伸展链)" if is_quad_weak else "大重量后深蹲 + 1/4 超负荷蹲 (Cluster 簇组)"
         add_card(
@@ -275,15 +489,19 @@ def generate_prescription_diff(
             params_badge="最大力量权重→50% · 85–92% 1RM · 休240s",
             severity="add",
         )
-        if coach_decisions.get("P1_MAX_FORCE", {}).get("status") != "rejected":
-            if not p0_veto:
-                ratios["weights"] = {"max_strength": 50, "ballistic_olympic": 20, "plyometric": 15, "stability_aux": 15}
-            plan_slots["S1_MAIN_STR"]["exercise"] = main_ex
-            plan_slots["S1_MAIN_STR"]["prescription"] = "85%–92% 1RM · 5×3 (Cluster 1+1+1) · 休 240s"
-            plan_slots["S1_MAIN_STR"]["override_note"] = "P1-1 最大力量底盘扩容"
 
-    elif (dsi is not None and dsi < .60) or (dsi is None and imtp is not None and imtp >= imtp_eli_cut and eta250 is not None and eta250 < rfdi_eli_cut):
-        # P1-2: 250ms Ignition & Ballistic Velocity Conversion
+        def _mut_p1_max(ratios_m, slots_m, veto_m, _ex=main_ex):
+            if not veto_m:
+                ratios_m["weights"] = {"max_strength": 50, "ballistic_olympic": 20, "plyometric": 15, "stability_aux": 15}
+            slots_m["S1_MAIN_STR"]["exercise"] = _ex
+            slots_m["S1_MAIN_STR"]["prescription"] = "85%–92% 1RM · 5×3 (Cluster 1+1+1) · 休 240s"
+            slots_m["S1_MAIN_STR"]["override_note"] = "P1-1 最大力量底盘扩容"
+
+        rule_mutations.append(("P1_MAX_FORCE", _mut_p1_max))
+
+    elif (dsi is not None and dsi < .60) or (
+        dsi is None and sex_known and imtp is not None and imtp >= imtp_eli_cut and eta250 is not None and eta250 < rfdi_eli_cut
+    ):
         snatch_str = f"（高抓按 60% 折算≈{snatch_kg:.0f}kg 速度组）" if snatch_kg else ""
         add_card(
             rule_id="P1_IGNITION_RFD",
@@ -303,19 +521,25 @@ def generate_prescription_diff(
             params_badge="弹道/奥举权重→45% · VBT≥0.85m/s · 掉速10%停",
             severity="add",
         )
-        if coach_decisions.get("P1_IGNITION_RFD", {}).get("status") != "rejected":
-            if not p0_veto:
-                ratios["weights"] = {"max_strength": 15, "ballistic_olympic": 45, "plyometric": 25, "stability_aux": 15}
-            plan_slots["S1_MAIN_STR"]["exercise"] = "VBT 快速向心深蹲 / 负重蹲跳 (Ballistic VBT)"
-            plan_slots["S1_MAIN_STR"]["prescription"] = "45%–60% 1RM · 5×3 · 锚定 VBT ≥ 0.85 m/s · 掉速 10% 即停"
-            plan_slots["S1_MAIN_STR"]["override_note"] = "P1-2 点火与速度转化覆写"
-            plan_slots["S1_BALLISTIC"]["exercise"] = "悬挂式高翻 + 克服式等长拉 (Overcoming IMTP)"
-            plan_slots["S1_BALLISTIC"]["prescription"] = f"高翻 75%–82% 1RM 5×3{snatch_str} + 等长炸拉 4×3s"
-            plan_slots["S1_BALLISTIC"]["override_note"] = "P1-2 神经募集提速"
+
+        def _mut_p1_ign(ratios_m, slots_m, veto_m, _sn=snatch_str):
+            if not veto_m:
+                ratios_m["weights"] = {"max_strength": 15, "ballistic_olympic": 45, "plyometric": 25, "stability_aux": 15}
+            slots_m["S1_MAIN_STR"]["exercise"] = "VBT 快速向心深蹲 / 负重蹲跳 (Ballistic VBT)"
+            slots_m["S1_MAIN_STR"]["prescription"] = "45%–60% 1RM · 5×3 · 锚定 VBT ≥ 0.85 m/s · 掉速 10% 即停"
+            slots_m["S1_MAIN_STR"]["override_note"] = "P1-2 点火与速度转化覆写"
+            slots_m["S1_BALLISTIC"]["exercise"] = "悬挂式高翻 + 克服式等长拉 (Overcoming IMTP)"
+            slots_m["S1_BALLISTIC"]["prescription"] = f"高翻 75%–82% 1RM 5×3{_sn} + 等长炸拉 4×3s"
+            slots_m["S1_BALLISTIC"]["override_note"] = "P1-2 神经募集提速"
+
+        rule_mutations.append(("P1_IGNITION_RFD", _mut_p1_ign))
     elif dsi is not None:
-        add_card("P1_MAINTAIN", "P1", "DSI 区间内", "MAINTAIN", f"DSI={dsi}",
-                 "0.60 ≤ DSI ≤ 0.80", "结合分组及个人监测结果安排。", None, "本周期主项",
-                 "保留当前力量与速度训练比例", "维持", "pass")
+        add_card(
+            "P1_MAINTAIN", "P1", "DSI 区间内", "MAINTAIN", f"DSI={dsi}",
+            "0.60 ≤ DSI ≤ 0.80", "结合分组及个人监测结果安排。", None, "本周期主项",
+            "保留当前力量与速度训练比例", "维持", "pass",
+            card_kind="informational",
+        )
 
     # P1-3: External Load Force Transfer (High DSI but low BCR)
     if (dsi is not None and dsi >= 0.72) and (bcr is not None and bcr < 0.58):
@@ -333,10 +557,13 @@ def generate_prescription_diff(
             params_badge="挂膝高翻 + 重农夫行走 · 打通躯干传力",
             severity="warn",
         )
-        if coach_decisions.get("P1_BCR_TRANSFER", {}).get("status") != "rejected":
-            plan_slots["S1_BALLISTIC"]["exercise"] = "挂膝高翻技术强化 + 重负荷农夫行走"
-            plan_slots["S1_BALLISTIC"]["prescription"] = "70%–78% 1RM 5×3 + 农夫行走 3×25m (强化躯干刚性)"
-            plan_slots["S1_BALLISTIC"]["override_note"] = "P1-3 外负荷传力强化"
+
+        def _mut_p1_bcr(_r, slots_m, _v):
+            slots_m["S1_BALLISTIC"]["exercise"] = "挂膝高翻技术强化 + 重负荷农夫行走"
+            slots_m["S1_BALLISTIC"]["prescription"] = "70%–78% 1RM 5×3 + 农夫行走 3×25m (强化躯干刚性)"
+            slots_m["S1_BALLISTIC"]["override_note"] = "P1-3 外负荷传力强化"
+
+        rule_mutations.append(("P1_BCR_TRANSFER", _mut_p1_bcr))
 
     # P1-4: Anterior-Posterior Torque Imbalance (TYPE_12 / TYPE_13) & Bilateral/Unilateral Balance (TYPE_09 / TYPE_10)
     if "TYPE_12" in triggered_codes:
@@ -354,11 +581,14 @@ def generate_prescription_diff(
             params_badge="蹲:拉→30:70 · 后链离心防拉伤",
             severity="warn",
         )
-        if coach_decisions.get("P1_POSTERIOR_CHAIN", {}).get("status") != "rejected":
-            ratios["squat"], ratios["hinge"] = 30, 70
-            plan_slots["S2_HINGE"]["exercise"] = "罗马尼亚硬拉 (RDL) + 北欧挺离心"
-            plan_slots["S2_HINGE"]["prescription"] = "RDL 80% 4×5 + Nordic 3×5 (3s离心)"
-            plan_slots["S2_HINGE"]["override_note"] = "P1-4 后链补强"
+
+        def _mut_p1_post(ratios_m, slots_m, _v):
+            ratios_m["squat"], ratios_m["hinge"] = 30, 70
+            slots_m["S2_HINGE"]["exercise"] = "罗马尼亚硬拉 (RDL) + 北欧挺离心"
+            slots_m["S2_HINGE"]["prescription"] = "RDL 80% 4×5 + Nordic 3×5 (3s离心)"
+            slots_m["S2_HINGE"]["override_note"] = "P1-4 后链补强"
+
+        rule_mutations.append(("P1_POSTERIOR_CHAIN", _mut_p1_post))
     elif "TYPE_13" in triggered_codes:
         add_card(
             rule_id="P1_ANTERIOR_QUAD",
@@ -374,11 +604,14 @@ def generate_prescription_diff(
             params_badge="蹲:拉→70:30 · 3s匀速离心防髋代偿",
             severity="warn",
         )
-        if coach_decisions.get("P1_ANTERIOR_QUAD", {}).get("status") != "rejected":
-            ratios["squat"], ratios["hinge"] = 70, 30
-            plan_slots["S2_HINGE"]["exercise"] = "前蹲 (Front Squat) + 斜板深蹲离心"
-            plan_slots["S2_HINGE"]["prescription"] = "80% 1RM · 4×5 · 3s 匀速离心退让不后坐"
-            plan_slots["S2_HINGE"]["override_note"] = "P1-4 前链膝伸展补强"
+
+        def _mut_p1_ant(ratios_m, slots_m, _v):
+            ratios_m["squat"], ratios_m["hinge"] = 70, 30
+            slots_m["S2_HINGE"]["exercise"] = "前蹲 (Front Squat) + 斜板深蹲离心"
+            slots_m["S2_HINGE"]["prescription"] = "80% 1RM · 4×5 · 3s 匀速离心退让不后坐"
+            slots_m["S2_HINGE"]["override_note"] = "P1-4 前链膝伸展补强"
+
+        rule_mutations.append(("P1_ANTERIOR_QUAD", _mut_p1_ant))
 
     if (not p0_veto) and ("TYPE_09" in triggered_codes):
         add_card(
@@ -395,11 +628,15 @@ def generate_prescription_diff(
             params_badge="双:单→25:75 · 强制骨盆水平锁髋",
             severity="warn",
         )
-        if coach_decisions.get("P1_UNILAT_COLLAPSE", {}).get("status") != "rejected":
-            ratios["bilateral"], ratios["unilateral"] = 25, 75
-            plan_slots["S2_UNILAT"]["exercise"] = "重负荷保加利亚分腿蹲 + 髋锁等长抗旋转"
-            plan_slots["S2_UNILAT"]["prescription"] = "等效 82% · 4×5/侧 · 着地骨盆零侧倾"
-            plan_slots["S2_UNILAT"]["override_note"] = "P1-5 单侧刚性重塑"
+
+        def _mut_p1_uni(ratios_m, slots_m, veto_m):
+            if not veto_m:
+                ratios_m["bilateral"], ratios_m["unilateral"] = 25, 75
+            slots_m["S2_UNILAT"]["exercise"] = "重负荷保加利亚分腿蹲 + 髋锁等长抗旋转"
+            slots_m["S2_UNILAT"]["prescription"] = "等效 82% · 4×5/侧 · 着地骨盆零侧倾"
+            slots_m["S2_UNILAT"]["override_note"] = "P1-5 单侧刚性重塑"
+
+        rule_mutations.append(("P1_UNILAT_COLLAPSE", _mut_p1_uni))
     elif (not p0_veto) and ("TYPE_10" in triggered_codes):
         add_card(
             rule_id="P1_BILAT_DEFICIT",
@@ -415,11 +652,15 @@ def generate_prescription_diff(
             params_badge="双:单→80:20 · 消除双侧抑制",
             severity="add",
         )
-        if coach_decisions.get("P1_BILAT_DEFICIT", {}).get("status") != "rejected":
-            ratios["bilateral"], ratios["unilateral"] = 80, 20
-            plan_slots["S2_UNILAT"]["exercise"] = "双侧同步弹道跳衔接 + 单侧低量维持"
-            plan_slots["S2_UNILAT"]["prescription"] = "4×4 双脚同步跳远衔接 + 单侧分腿蹲 2×4/侧维持"
-            plan_slots["S2_UNILAT"]["override_note"] = "P1-5 双侧同步募集重塑"
+
+        def _mut_p1_bil(ratios_m, slots_m, veto_m):
+            if not veto_m:
+                ratios_m["bilateral"], ratios_m["unilateral"] = 80, 20
+            slots_m["S2_UNILAT"]["exercise"] = "双侧同步弹道跳衔接 + 单侧低量维持"
+            slots_m["S2_UNILAT"]["prescription"] = "4×4 双脚同步跳远衔接 + 单侧分腿蹲 2×4/侧维持"
+            slots_m["S2_UNILAT"]["override_note"] = "P1-5 双侧同步募集重塑"
+
+        rule_mutations.append(("P1_BILAT_DEFICIT", _mut_p1_bil))
 
     # -----------------------------------------------------------------------
     # P2: Fast-SSC Box Height Lock, EUR Dead-Stop Pause SJ & Akimbo Stiffness
@@ -429,26 +670,39 @@ def generate_prescription_diff(
     opt_box = box_curve["optimal_box_cm"]
     if not protected and (eur is not None or opt_box is not None):
         notes = []
-        if opt_box is not None and gate_a["complete"] and f["today"] not in ("PENDING", "PURPLE"):
+        can_set_box = bool(opt_box is not None and gate_a["complete"] and f["today"] not in ("PENDING", "PURPLE"))
+        if can_set_box:
             notes.append(f"实测候选中 FT/CT 最高的合格箱高为 {opt_box} cm。")
-            if coach_decisions.get("P2_MICRO_PARAMS", {}).get("status") != "rejected":
-                plan_slots["S1_PLYO_HIGH"].update(exercise=f"{opt_box} cm 跌落跳",
-                    prescription="同协议复测，触地 ≤250 ms，结合当周负荷确定组次。", override_note="实测候选")
         else:
             notes.append("暂不推荐箱高，需至少两档完整实测和落地复核。")
+        eur_outside = False
         if eur is not None:
-            eur_lo, eur_hi = standards.get_tier_spec("eur", sex)["regular"]
-            eur_eli_lo, eur_eli_hi = standards.get_tier_spec("eur", sex)["elite"]
+            eur_lo, eur_hi = standards.get_tier_spec("eur", ref_sex)["regular"]
+            eur_eli_lo, eur_eli_hi = standards.get_tier_spec("eur", ref_sex)["elite"]
+            eur_outside = eur < eur_lo or eur > eur_hi
             notes.append(
                 f"EUR 偏高（>{eur_hi:g}，超出平衡区间），侧重静蹲起始力量与动作幅度核查，可评估停顿蹲。" if eur > eur_hi
                 else f"EUR 偏低（<{eur_lo:g}），逐步发展快速转换与反应力量。" if eur < eur_lo
                 else f"EUR 处于理想平衡区 {eur_eli_lo:g}–{eur_eli_hi:g}，维持当前训练方向。" if eur_eli_lo <= eur <= eur_eli_hi
                 else f"EUR 处于合理平衡区 {eur_lo:g}–{eur_hi:g}，结合绝对高度维持当前训练方向。"
             )
-        add_card("P2_MICRO_PARAMS", "P2", "箱高与离心利用率", "DJ / EUR",
-                 f"Γ={gamma} · EUR={eur}", "VALD 2024/25 EUR 平衡区间（非越高越好）",
-                 "单次比值需结合 SJ 与 CMJ 绝对高度解读。", "S1_PLYO_HIGH", "原周期安排",
-                 " ".join(notes), "仅比较同协议", "normal")
+        p2_kind = "actionable" if (can_set_box or eur_outside) else "informational"
+        add_card(
+            "P2_MICRO_PARAMS", "P2", "箱高与离心利用率", "DJ / EUR",
+            f"Γ={gamma} · EUR={eur}", "EUR 平衡区间（非越高越好）",
+            "单次比值需结合 SJ 与 CMJ 绝对高度解读。", "S1_PLYO_HIGH", "原周期安排",
+            " ".join(notes), "仅比较同协议", "normal" if p2_kind == "actionable" else "pass",
+            card_kind=p2_kind,
+        )
+        if can_set_box:
+            def _mut_p2_box(_r, slots_m, _v, _box=opt_box):
+                slots_m["S1_PLYO_HIGH"].update(
+                    exercise=f"{_box} cm 跌落跳",
+                    prescription="同协议复测，触地 ≤250 ms，结合当周负荷确定组次。",
+                    override_note="实测候选",
+                )
+
+            rule_mutations.append(("P2_MICRO_PARAMS", _mut_p2_box))
 
     # -----------------------------------------------------------------------
     # P3: 10-Hop Akimbo Repeat-Stiffness Cluster & Unilateral Maintenance
@@ -475,10 +729,14 @@ def generate_prescription_diff(
             params_badge=f"每簇 {cluster_reps} 次×4簇 · 簇间休12–15s · 比目鱼肌等长",
             severity="warn",
         )
-        if (not p0_veto) and coach_decisions.get("P3_STIFFNESS_CLUSTER", {}).get("status") != "rejected":
-            plan_slots["S3_SSC_CONT"]["exercise"] = f"去摆臂高刚度簇组 ({cluster_reps}次×4簇) + 比目鱼肌等长"
-            plan_slots["S3_SSC_CONT"]["prescription"] = f"4×[{cluster_reps}次叉腰快跳] 簇间休 12–15s (CT<190ms) + 坐姿提踵等长 4×35s"
-            plan_slots["S3_SSC_CONT"]["override_note"] = f"P3-1 拐点第{k_inflect}跳截断补丁"
+
+        def _mut_p3_stiff(_r, slots_m, veto_m, _cr=cluster_reps, _ki=k_inflect):
+            if not veto_m:
+                slots_m["S3_SSC_CONT"]["exercise"] = f"去摆臂高刚度簇组 ({_cr}次×4簇) + 比目鱼肌等长"
+                slots_m["S3_SSC_CONT"]["prescription"] = f"4×[{_cr}次叉腰快跳] 簇间休 12–15s (CT<190ms) + 坐姿提踵等长 4×35s"
+                slots_m["S3_SSC_CONT"]["override_note"] = f"P3-1 拐点第{_ki}跳截断补丁"
+
+        rule_mutations.append(("P3_STIFFNESS_CLUSTER", _mut_p3_stiff))
     elif (d["ila_rsi_pct"] is not None and d["ila_rsi_pct"] > ila_reg_cut) and not p0_veto:
         add_card(
             rule_id="P3_ASYM_WARN_COMP",
@@ -494,10 +752,14 @@ def generate_prescription_diff(
             params_badge=f"{d['weak_side']} +1组 · 课前MVIC激活",
             severity="warn",
         )
-        if coach_decisions.get("P3_ASYM_WARN_COMP", {}).get("status") != "rejected":
-            plan_slots["S2_UNILAT"]["exercise"] = f"保加利亚分腿蹲（先做{d['weak_side']}）+ 课前弱侧 MVIC 激活"
-            plan_slots["S2_UNILAT"]["prescription"] = f"{d['weak_side']} 4×6 / 强侧 3×6 + 课前臀中肌/比目鱼肌 4×5s"
-            plan_slots["S2_UNILAT"]["override_note"] = f"P3-2 {d['weak_side']} +1组纠偏"
+
+        def _mut_p3_asym(_r, slots_m, veto_m, _ws=d["weak_side"]):
+            if not veto_m:
+                slots_m["S2_UNILAT"]["exercise"] = f"保加利亚分腿蹲（先做{_ws}）+ 课前弱侧 MVIC 激活"
+                slots_m["S2_UNILAT"]["prescription"] = f"{_ws} 4×6 / 强侧 3×6 + 课前臀中肌/比目鱼肌 4×5s"
+                slots_m["S2_UNILAT"]["override_note"] = f"P3-2 {_ws} +1组纠偏"
+
+        rule_mutations.append(("P3_ASYM_WARN_COMP", _mut_p3_asym))
     elif sdi is not None and sdi <= sdi_reg_cut and not p0_veto:
         add_card(
             rule_id="P3_STIFFNESS_MAINT",
@@ -512,21 +774,40 @@ def generate_prescription_diff(
             override_action="保留叉腰低幅节律跳 2×10 (监控 SDI <14%) + 负重分腿弓步走 3×5/侧",
             params_badge="维持监控 · 释放主项恢复窗",
             severity="pass",
+            card_kind="informational",
         )
 
     return finish()
 
 
 def _finalize_prescription(
-    ratios: dict[str, Any],
-    plan_slots: dict[str, dict[str, Any]],
+    proposed_ratios: dict[str, Any],
+    proposed_slots: dict[str, dict[str, Any]],
+    confirmed_ratios: dict[str, Any],
+    confirmed_slots: dict[str, dict[str, Any]],
     diff_cards: list[dict[str, Any]],
     tier: str,
     gate_b: dict[str, Any],
+    input_fingerprint: str,
 ) -> dict[str, Any]:
-    accepted_count = sum(1 for c in diff_cards if c["coach_decision"] == "accepted")
-    rejected_count = sum(1 for c in diff_cards if c["coach_decision"] == "rejected")
+    actionable_cards = [c for c in diff_cards if c["actionable"]]
+    act_n = len(actionable_cards)
+    pending_count = sum(1 for c in actionable_cards if c["coach_decision"] == "pending")
+    accepted_count = sum(1 for c in actionable_cards if c["coach_decision"] == "accepted")
+    modified_count = sum(1 for c in actionable_cards if c["coach_decision"] == "modified")
+    rejected_count = sum(1 for c in actionable_cards if c["coach_decision"] == "rejected")
+    handled_count = accepted_count + modified_count + rejected_count
+    handled_rate_pct = round(handled_count / act_n * 100.0, 1) if act_n > 0 else None
+    acceptance_rate_pct = round(accepted_count / act_n * 100.0, 1) if act_n > 0 else None
+
+    proposed_plan = list(proposed_slots.values())
+    confirmed_plan = list(confirmed_slots.values())
+
     return {
+        "rule_version": PRESCRIPTION_RULE_VERSION,
+        "input_fingerprint": input_fingerprint,
+        "final_weekly_plan_semantics": "confirmed_only_plus_mandatory_safety_holds",
+        "modified_supported": False,
         "tier": tier,
         "baseline_ratios": {
             "bilateral": BASELINE_TEMPLATE["bilateral_ratio"],
@@ -535,14 +816,32 @@ def _finalize_prescription(
             "hinge": BASELINE_TEMPLATE["hinge_ratio"],
             "weights": BASELINE_TEMPLATE["module_weights"],
         },
-        "adjusted_ratios": ratios,
+        "proposed_ratios": proposed_ratios,
+        "confirmed_ratios": confirmed_ratios,
+        "adjusted_ratios": confirmed_ratios,
         "diff_cards": diff_cards,
-        "final_weekly_plan": list(plan_slots.values()),
+        "proposed_weekly_plan": proposed_plan,
+        "confirmed_weekly_plan": confirmed_plan,
+        "final_weekly_plan": confirmed_plan,
         "summary_counts": {
             "total_rules": len(diff_cards),
+            "actionable_rules": act_n,
+            "informational_rules": sum(1 for c in diff_cards if c["card_kind"] == "informational"),
+            "mandatory_hold_rules": sum(1 for c in diff_cards if c["card_kind"] == "mandatory_hold"),
+            "pending": pending_count,
             "accepted": accepted_count,
+            "modified": modified_count,
             "rejected": rejected_count,
-            "has_veto": any(c["severity"] == "veto" and c["coach_decision"] != "rejected" for c in diff_cards),
+            "handled": handled_count,
+            "handled_rate_pct": handled_rate_pct,
+            "handled_rate_display": f"{handled_rate_pct:.1f}%" if handled_rate_pct is not None else "暂无数据",
+            "acceptance_rate_pct": acceptance_rate_pct,
+            "acceptance_rate_display": f"{acceptance_rate_pct:.1f}%" if acceptance_rate_pct is not None else "暂无数据",
+            "modified_supported": False,
+            "has_veto": any(
+                c["severity"] == "veto" and (not c["overridable"] or c["coach_decision"] != "rejected")
+                for c in diff_cards
+            ),
         },
         "readiness_multipliers": {
             "volume_coeff": gate_b["volume_coeff"],

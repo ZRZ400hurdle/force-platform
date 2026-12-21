@@ -48,9 +48,11 @@ def _collect_user_strings(brief: dict) -> list[str]:
 class CoachCases(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from tests.fixtures_demo import seed_full_test_squad
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.service = WorkbenchService(Path(cls.tmp.name) / "test.db")
+        seed_full_test_squad(cls.service.db)
         cls.service.ingest_csv_batch((ROOT / "sample_data/cmj_standards.csv").read_text("utf-8"))
         cls.roster = {r["athlete"]["id"]: r for r in cls.service.get_squad_overview()["roster"]}
 
@@ -95,7 +97,7 @@ class CoachCases(unittest.TestCase):
             ({"tts_30_ms": 1520, "sq_1rm": 160, "cmj_h_cm": 46}, "1520 毫秒", "1300 毫秒以内"),
         )
         for data, evidence, target in cases:
-            result = self.service.run_stateless_diagnose(dict(bw_kg=80, **data))
+            result = self.service.run_stateless_diagnose(dict(sex="male", bw_kg=80, **data))
             brief = result["coach_brief"]
             regular = brief["tiers"]["regular"]
             for bundle in brief["tiers"].values():
@@ -117,26 +119,28 @@ class CoachCases(unittest.TestCase):
     def test_conversion_is_a_detail_not_an_extra_penalty(self):
         for height, grade in [(46.9, "力量转化差"), (47, "力量转化一般"),
                               (59.9, "力量转化一般"), (60, "达到转化目标")]:
-            result = self.service.run_stateless_diagnose(dict(bw_kg=75, sq_1rm=150, cmj_h_cm=height))
+            result = self.service.run_stateless_diagnose(dict(sex="male", bw_kg=75, sq_1rm=150, cmj_h_cm=height, cmj_height_method="ft"))
             for bundle in result["coach_brief"]["tiers"].values():
                 self.assertEqual(bundle["conversion"]["grade"], grade)
                 self.assertEqual(len(bundle["dimensions"]), 3)
                 self.assertEqual(bundle["shortcoming_keys"].count("elasticity"), int(height < 60))
-        for data, grade in [({"cmj_h_cm": 38}, "待补测"),
-                            ({"sq_1rm": 149, "cmj_h_cm": 38}, "暂不分档"),
-                            ({"sq_1rm": 155, "cmj_h_cm": 24, "cmj_protocol": "single"}, "待补双脚跳")]:
+        for data, grade in [({"sex": "male", "cmj_h_cm": 38}, "待补测"),
+                            ({"sex": "male", "sq_1rm": 149, "cmj_h_cm": 38}, "暂不分档"),
+                            ({"sex": "male", "sq_1rm": 155, "cmj_h_cm": 24, "cmj_protocol": "single"}, "待补双脚跳"),
+                            ({"sq_1rm": 155, "cmj_h_cm": 44}, "未分级，需补充资料")]:
             brief = self.service.run_stateless_diagnose(dict(bw_kg=75, **data))["coach_brief"]
             self.assertEqual(brief["tiers"]["regular"]["conversion"]["grade"], grade)
 
     def test_strength_to_jump_conversion_rule(self):
         from backend.coach import conversion_check
-        self.assertIsNone(conversion_check(1.95, 45.0, 40.0))   # squat below 2x body weight
-        self.assertIsNone(conversion_check(2.10, 60.0, 52.0))   # jump reaches 60 cm
-        self.assertIsNone(conversion_check(None, 45.0))
-        avg = conversion_check(2.05, 55.0, 49.0)
+        self.assertIsNone(conversion_check(1.95, 45.0, 40.0, sex="male"))   # squat below 2x body weight
+        self.assertIsNone(conversion_check(2.10, 60.0, 52.0, sex="male"))   # jump reaches 60 cm
+        self.assertIsNone(conversion_check(None, 45.0, sex="male"))
+        self.assertIsNone(conversion_check(2.20, 44.0, 40.0, sex="unknown"))  # missing sex never falls back to male
+        avg = conversion_check(2.05, 55.0, 49.0, sex="male")
         self.assertEqual(avg["grade"], "力量转化一般")
         self.assertTrue(38.0 <= avg["penalty"] < 70.0)
-        poor = conversion_check(2.20, 44.0, 40.0)
+        poor = conversion_check(2.20, 44.0, 40.0, sex="male")
         self.assertEqual(poor["grade"], "力量转化差")
         self.assertGreaterEqual(poor["penalty"], 70.0)
         self.assertGreater(poor["penalty"], avg["penalty"])
@@ -179,10 +183,11 @@ class CoachCases(unittest.TestCase):
     def test_shortcoming_3_strong_force_low_elastic_utilization(self):
         # Strong squat/pull, symmetric legs, but low CMJ/SJ ratio (41.5/39.5=1.05), low RSI (1.36, CT 248ms), low 250ms (65%)
         res_elas = self.service.run_stateless_diagnose({
+            "sex": "male",
             "bw_kg": 80, "sq_1rm": 168, "dl_1rm": 205, "pc_1rm": 88,
             "imtp_pf_bw": 5.15, "imtp_250_pct": 65, "imtp_rfd": 8600,
-            "cmj_pf_bw": 2.75, "cmj_h_cm": 41.5, "cmj_ttt_ms": 845, "cmj_asym_ecc": 3.2,
-            "sj_h_cm": 39.5, "dj30_rsi_ft": 1.36, "dj30_ct_ms": 248,
+            "cmj_pf_bw": 2.75, "cmj_h_cm": 41.5, "cmj_height_method": "impulse", "cmj_ttt_ms": 845, "cmj_asym_ecc": 3.2,
+            "sj_h_cm": 39.5, "sj_height_method": "impulse", "dj30_rsi_ft": 1.36, "dj30_ct_ms": 248,
             "sldj_l_h_cm": 23.0, "sldj_l_ct_ms": 215, "sldj_r_h_cm": 22.4, "sldj_r_ct_ms": 219,
             "sdi_10_pct": 21.5, "tts_30_ms": 940,
         })
@@ -199,8 +204,9 @@ class CoachCases(unittest.TestCase):
         # Trigger all 3 shortcomings simultaneously with distinct severities:
         #   asymmetry severe (21% gap) > strength moderate-high (jump 48cm, sq 92kg/1.15BW) > elasticity moderate (CT 242ms, DJ RSI 1.42)
         res_all3 = self.service.run_stateless_diagnose({
+            "sex": "male",
             "bw_kg": 80, "sq_1rm": 92, "pc_1rm": 62,
-            "cmj_h_cm": 48.0, "sj_h_cm": 45.2, "cmj_asym_ecc": 21.0,
+            "cmj_h_cm": 48.0, "cmj_height_method": "impulse", "sj_h_cm": 45.2, "sj_height_method": "impulse", "cmj_asym_ecc": 21.0,
             "dj30_rsi_ft": 1.42, "dj30_ct_ms": 242,
         })
         reg = res_all3["coach_brief"]["tiers"]["regular"]
@@ -253,8 +259,9 @@ class CoachCases(unittest.TestCase):
 
 
     def test_imported_xiong_coach_20261215(self):
-        rec = self.service.get_athlete_analysis("ATH_XIONG")
-        self.assertEqual(rec["athlete"]["name"], "熊教练")
+        # Sanitized fictional single-session fixture (ATH_SINGLE) replacing personal name while preserving full numeric scenario
+        rec = self.service.get_athlete_analysis("ATH_SINGLE")
+        self.assertEqual(rec["athlete"]["name"], "模拟单场队员")
         self.assertEqual(rec["test_date"], "2026-12-15")
         d = rec["diagnosis"]["derived"]
         self.assertAlmostEqual(d["cmj_h_cm"], 52.9, places=1)

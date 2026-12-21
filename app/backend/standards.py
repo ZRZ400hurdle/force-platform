@@ -531,29 +531,73 @@ OVERVIEW_ISO_SPECS: dict[str, dict[str, Any]] = {
     "cmj_ecc_rfd_100_kg": {
         "male": (80.0, 137.0),
         "female": (60.0, 105.0),
-        "source": "VALD CMJ 离心制动 0–100 ms / 减速相对发力率参考（男 80/137，女 60/105 N/s/kg）",
+        "source": "项目参考线（待校准）：CMJ 离心制动前 100 ms 相对发力率（男 80/137，女 60/105 N/s/kg）",
+    },
+    "cmj_edrfd_kg": {
+        "male": (80.0, 137.0),
+        "female": (60.0, 105.0),
+        "source": "项目参考线（待校准）：CMJ 制动阶段平均发力率 EDRFD 整段斜率（男 80/137，女 60/105 N/s/kg，与固定 100 ms 分列）",
     },
 }
 
 
-def normalize_sex(sex: Any = "male") -> str:
-    raw = str(sex or "male").strip().lower()
-    if not raw:
-        return "male"
-    if raw.startswith("女") or raw in ("female", "f", "w", "woman", "women", "girl", "girls"):
+_MALE_ALIASES = frozenset({"male", "m", "man", "men", "boy", "boys", "男", "男性", "男生", "男子"})
+_FEMALE_ALIASES = frozenset({"female", "f", "w", "woman", "women", "girl", "girls", "女", "女性", "女生", "女子"})
+_UNKNOWN_ALIASES = frozenset({
+    "", "unknown", "unspecified", "unrecorded", "u", "na", "n/a", "none", "null", "-", "—",
+    "未知", "未填", "未注明", "不详", "待补", "待确认",
+})
+
+
+def normalize_sex(sex: Any = None) -> str:
+    """
+    Canonicalize sex input into {'male', 'female', 'unknown'}.
+    - Omitted / None / empty / explicit unknown -> 'unknown' (NEVER silently defaults to 'male'!)
+    - Valid Chinese/English aliases -> 'male' or 'female'
+    - Invalid non-empty values or non-string types -> raises ValueError
+    """
+    if sex is None:
+        return "unknown"
+    if isinstance(sex, bool) or not isinstance(sex, str):
+        raise ValueError(f"无法识别性别字段 {sex!r}，请填写 male / female / unknown（男 / 女 / 未知）。")
+    raw = sex.strip().lower()
+    if raw in _UNKNOWN_ALIASES:
+        return "unknown"
+    if raw in _FEMALE_ALIASES or raw.startswith("女"):
         return "female"
-    return "male"
+    if raw in _MALE_ALIASES or raw.startswith("男"):
+        return "male"
+    raise ValueError(f"无法识别性别字段 {sex!r}，请填写 male / female / unknown（男 / 女 / 未知）。")
 
 
-def get_tier_spec(key: str, sex: Any = "male") -> dict[str, Any]:
+def is_sex_dependent_spec(key: str) -> bool:
+    """Return True if TIER_SPECS entry requires confirmed biological/competitive sex stratification."""
+    spec = TIER_SPEC_MAP.get(key, {})
+    return ("female_regular" in spec) or ("female_elite" in spec)
+
+
+def get_tier_spec(key: str, sex: Any = None) -> dict[str, Any]:
     """Return resolved sex-specific tier bounds for any metric key in TIER_SPECS."""
     spec = TIER_SPEC_MAP[key]
-    is_female = normalize_sex(sex) == "female"
+    sex_canon = normalize_sex(sex)
+    sex_dep = is_sex_dependent_spec(key)
+    if sex_canon == "unknown" and sex_dep:
+        return {
+            **spec,
+            "sex": "unknown",
+            "sex_dependent": True,
+            "ungraded_missing_sex": True,
+            "regular": tuple(spec["regular"]),
+            "elite": tuple(spec["elite"]),
+        }
+    is_female = sex_canon == "female"
     reg = spec["female_regular"] if (is_female and "female_regular" in spec) else spec["regular"]
     eli = spec["female_elite"] if (is_female and "female_elite" in spec) else spec["elite"]
     return {
         **spec,
-        "sex": "female" if is_female else "male",
+        "sex": sex_canon,
+        "sex_dependent": sex_dep,
+        "ungraded_missing_sex": False,
         "regular": tuple(reg),
         "elite": tuple(eli),
     }
@@ -637,9 +681,13 @@ def extra_inputs(raw, pick):
     values["cmj_braking_net_ns"] = pick("cmj_braking_net_ns", "braking_impulse_ns")
     values["cmj_con_impulse_ns"] = pick("cmj_con_impulse_ns", "propulsive_impulse_ns")
     values["cmj_protocol"] = str(raw.get("cmj_protocol") or "akimbo")
-    values["cmj_height_method"] = str(raw.get("cmj_height_method") or "unspecified")
+    values["cmj_height_method"] = str(raw.get("cmj_height_method") or "unspecified").strip().lower()
+    values["sj_height_method"] = str(raw.get("sj_height_method") or "unspecified").strip().lower()
     values["sj_qc_status"] = str(raw.get("sj_qc_status") or "").strip().lower()
     values["tts_qc_status"] = str(raw.get("tts_qc_status") or "").strip().lower()
+    values["score_origin"] = str(raw.get("score_origin") or "").strip().lower()
+    values["cmj_trial_index"] = raw.get("cmj_trial_index")
+    values["sj_trial_index"] = raw.get("sj_trial_index")
     values["baseline_session"] = str(raw.get("baseline_session", "")).lower() in ("1", "true", "yes")
     values["reported_rsi_mod"] = pick("reported_rsi_mod", "cmj_rsi_mod", "rsi_mod")
     return values
@@ -718,6 +766,8 @@ def validate(norm):
         errors.append({"code": "GATE_PROTOCOL", "field": "cmj_protocol", "message": "请核对叉腰、摆臂或单脚跳测试方式。"})
     if norm.get("cmj_height_method") not in ("ft", "impulse", "unspecified"):
         errors.append({"code": "GATE_METHOD", "field": "cmj_height_method", "message": "请选择 ft、impulse 或 unspecified。"})
+    if norm.get("sj_height_method", "unspecified") not in ("ft", "impulse", "unspecified"):
+        errors.append({"code": "GATE_METHOD", "field": "sj_height_method", "message": "SJ 测高方法须为 ft、impulse 或 unspecified。"})
     for key in ("dj30", "dj45"):
         ct, ft, h = (norm.get(f"{key}_{suffix}") for suffix in ("ct_s", "ft_s", "h_m"))
         for suffix, value in (("rsi_ft", ft), ("rsi_jh", h)):
@@ -732,28 +782,36 @@ def validate(norm):
 
 def apply_readiness(f, result, safety, bayes, quality):
     m = f["monitoring"]
+    exploratory_bayes = bool(bayes.get("exploratory_only"))
     red = not quality["passed"] or safety["veto"] or f["today"] == "WHITE"
     alerts = []
     if m["baseline"] is None:
-        red |= bayes["triggered"]
+        if not exploratory_bayes:
+            red |= bool(bayes.get("triggered"))
+        elif bayes.get("exploratory_triggered"):
+            alerts.append("同协议近期表现出现波动提示，建议同条件复测核实")
     else:
         dj_b = bayes.get("dj30_bayes") or {}
         dj_indep_trig = bool(dj_b.get("available")) and (
             (dj_b.get("prob_pct") or 0.0) > 85.0 or (dj_b.get("z_drop") or 0.0) > 1.50
         )
-        if dj_indep_trig:
+        if dj_indep_trig and not exploratory_bayes:
             red = True
             result.update(volume_coeff=min(0.85 if m["flag"] == "YELLOW" else 1.0, bayes.get("volume_coeff", 0.70)),
                           intensity_coeff=min(1.0, bayes.get("intensity_coeff", 0.90)))
             alerts.append("30cm 跌落跳反应较个人近期明显下降")
         else:
+            if dj_indep_trig:
+                alerts.append("30cm 跌落跳反应较个人近期有所下降，建议复测核对")
             result.update(volume_coeff=.85 if m["flag"] == "YELLOW" else 1., intensity_coeff=1.)
-        result.update(light="AMBER" if safety["warning"] else "GREEN")
+        result.update(light="AMBER" if (safety["warning"] or dj_indep_trig) else "GREEN")
         result["coach_redlines"] = ["按个人基线跟踪", "保持测试协议一致", "结合主观状态复核"]
     if not quality["passed"]:
         alerts.append("数据校验未通过，暂停出课表")
     if safety["veto"]:
         alerts.append("暂停高冲击，复核侧差和落地")
+    elif safety.get("mahalanobis_only_hidden"):
+        alerts.append("多指标联合偏离参考范围，建议现场复核")
     if m["flag"] in ("REVIEW", "YELLOW", "ORANGE", "RED"):
         alerts.append(m["note"])
     if f["screen"] == "复核":
@@ -802,15 +860,15 @@ def extend_metrics(d, n):
         if (d.get("cmj_con_rfd_100_n_s") is not None and mass > 0)
         else None
     )
+    # Strictly separate fixed 0–100 ms braking RFD from full-braking-phase average deceleration slope (cmj_edrfd_n_s_kg)!
     if d.get("cmj_ecc_rfd_100_n_s") is not None and mass > 0:
         d["cmj_ecc_rfd_100_kg"] = round(d["cmj_ecc_rfd_100_n_s"] / mass, 2)
         d["cmj_ecc_rfd_source"] = "braking_100ms"
-    elif d.get("cmj_edrfd_n_s_kg") is not None:
-        d["cmj_ecc_rfd_100_kg"] = round(float(d["cmj_edrfd_n_s_kg"]), 2)
-        d["cmj_ecc_rfd_source"] = "edrfd"
     else:
         d["cmj_ecc_rfd_100_kg"] = None
         d["cmj_ecc_rfd_source"] = None
+    if d.get("cmj_edrfd_n_s_kg") is not None:
+        d["cmj_edrfd_n_s_kg"] = round(float(d["cmj_edrfd_n_s_kg"]), 4)
     if n["cmj_fv0_n"] is not None:
         d["cmj_fv0_n_kg"] = n["cmj_fv0_n"] / mass
     elif n["cmj_fv0_n_kg"] is not None:
@@ -906,10 +964,15 @@ def evaluate_tier_benchmarks(d: dict[str, Any], sex: str = "male") -> list[dict[
     for raw_spec in TIER_SPECS:
         spec = get_tier_spec(raw_spec["key"], sex_canon)
         val = _extract_tier_value(d, spec["key"])
+        sex_dep = bool(spec.get("sex_dependent"))
+        missing_sex_block = (sex_canon == "unknown") and sex_dep
         reg_lo, reg_hi = float(spec["regular"][0]), float(spec["regular"][1])
         eli_lo, eli_hi = float(spec["elite"][0]), float(spec["elite"][1])
         pol = spec["polarity"]
         is_estimated_mcp = (spec["key"] == "mcp_w_kg") and bool(d.get("mcp_is_est"))
+        is_unverified_eur = (spec["key"] == "eur") and (val is None) and (
+            d.get("eur_legacy_ref") is not None or d.get("eur_device_raw_ref") is not None
+        )
 
         grade = "unmeasured"
         grade_label = "未测"
@@ -919,6 +982,16 @@ def evaluate_tier_benchmarks(d: dict[str, Any], sex: str = "male") -> list[dict[
         if val is not None and is_estimated_mcp:
             grade = "estimated"
             grade_label = "仅估算（不计分档）"
+        elif val is not None and missing_sex_block:
+            grade = "ungraded_missing_sex"
+            grade_label = "未分级，需补充性别资料"
+        elif is_unverified_eur:
+            grade = "ungraded_method_or_qc"
+            grade_label = (
+                "待人工复核（设备与波形质控冲突）"
+                if d.get("eur_device_raw_ref") is not None
+                else "未分级（测高方法未注明，仅供参考）"
+            )
         elif val is not None:
             if pol == "higher":
                 danger = spec.get("danger")
@@ -969,13 +1042,14 @@ def evaluate_tier_benchmarks(d: dict[str, Any], sex: str = "male") -> list[dict[
             "unit": spec["unit"],
             "polarity": pol,
             "sex": sex_canon,
+            "sex_dependent": sex_dep,
             "estimated": is_estimated_mcp,
             "value": round(float(val), 4) if val is not None else None,
-            "regular_bounds": [reg_lo, reg_hi],
-            "elite_bounds": [eli_lo, eli_hi],
-            "danger_bound": spec.get("danger"),
-            "regular_range": _fmt_range(reg_lo, reg_hi, spec["unit"], pol, is_elite=False),
-            "elite_range": _fmt_range(eli_lo, eli_hi, spec["unit"], pol, is_elite=True),
+            "regular_bounds": None if missing_sex_block else [reg_lo, reg_hi],
+            "elite_bounds": None if missing_sex_block else [eli_lo, eli_hi],
+            "danger_bound": None if missing_sex_block else spec.get("danger"),
+            "regular_range": "待补性别资料" if missing_sex_block else _fmt_range(reg_lo, reg_hi, spec["unit"], pol, is_elite=False),
+            "elite_range": "待补性别资料" if missing_sex_block else _fmt_range(eli_lo, eli_hi, spec["unit"], pol, is_elite=True),
             "meets_regular": meets_regular,
             "meets_elite": meets_elite,
             "grade": grade,
@@ -1158,11 +1232,12 @@ def _monitor(n, d, history):
 
 def evaluate(d: dict[str, Any], n: dict[str, Any], history: list[dict]) -> dict:
     pos = n["sport_position"]
-    eligible = pos in BASKETBALL and n["cmj_protocol"] == "akimbo"
+    sex_canon = normalize_sex(n.get("sex"))
+    eligible = pos in BASKETBALL and n["cmj_protocol"] == "akimbo" and sex_canon != "female"
     phase = phase_profile(d, n, eligible)
     monitoring = _monitor(n, d, history)
     rows = reference_rows(d, pos, eligible)
-    tier_benchmarks = evaluate_tier_benchmarks(d, sex=n.get("sex", "male"))
+    tier_benchmarks = evaluate_tier_benchmarks(d, sex=sex_canon)
     group, signal, trace, actions = "NA", None, [], []
     x, epf, pp = d["rsi_mod"], d["cmj_epf_bw"], d["cmj_peak_power_w_kg"]
     asym, depth = d["cmj_asym_ecc"], d["cmj_depth_cm"]

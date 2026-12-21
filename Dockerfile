@@ -1,4 +1,4 @@
-# 力台工作台 · 云端部署镜像（魔搭 ModelScope 创空间 / 任意 Docker 主机）
+# 力台工作台 · 对外公开演示容器镜像（默认仅启用无状态计算/演示网关，不加载或暴露真实队伍数据库）
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -6,8 +6,8 @@ ENV PYTHONUNBUFFERED=1 \
     TZ=Asia/Shanghai \
     FP_HOST=0.0.0.0 \
     FP_PORT=7860 \
-    FP_RESEARCH=1 \
-    FP_ORIGIN=*
+    FP_MODE=public_demo \
+    FP_RESEARCH=0
 
 WORKDIR /app
 
@@ -16,7 +16,7 @@ RUN pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ -r req
 
 COPY app ./app
 COPY sample_data ./sample_data
-RUN mkdir -p /app/data && chmod -R 777 /app/data
+RUN mkdir -p /app/data && chmod -R 755 /app/data
 
 EXPOSE 7860
 CMD ["python", "-m", "backend.server"]

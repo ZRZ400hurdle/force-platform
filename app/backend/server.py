@@ -38,8 +38,10 @@ from urllib.parse import parse_qs, urlparse, unquote, quote
 
 import numpy as np
 
-from datetime import date
-from . import APP_VERSION, athlete_overview, group_csv, standards
+from datetime import date, datetime
+import hashlib
+import os
+from . import APP_VERSION, athlete_overview, group_csv, history_filter, pilot_eval, review_checklist, rule_registry, standards, vendor_export_adapter
 from .gateway import Gateway
 from .license_store import GateError
 from .coach import coach_brief, coach_squad_tags, coach_status
@@ -64,8 +66,20 @@ DB_PATH = DATA_DIR / "workbench.db"
 
 
 class WorkbenchService:
-    def __init__(self, db_path: Path = DB_PATH) -> None:
-        self.db = WorkbenchDB(db_path)
+    def __init__(
+        self,
+        db_path: Path = DB_PATH,
+        *,
+        seed_demo: bool = False,
+        enrich_ath_d_overview: bool = False,
+        operating_mode: str = "production",
+    ) -> None:
+        self.db = WorkbenchDB(
+            db_path,
+            seed_demo=seed_demo,
+            enrich_ath_d_overview=enrich_ath_d_overview,
+        )
+        self.operating_mode = "research_legacy" if operating_mode == "research_legacy" else "production"
 
     def _usable_sessions(self, athlete_id, *, with_waveforms=False):
         # Keep malformed legacy rows out of cohort calculations without deleting them.
@@ -81,16 +95,73 @@ class WorkbenchService:
             skipped += 1
         return valid, skipped
 
-    def _collect_team_healthy_matrix(self, groups=None) -> list[list[float]]:
-        """Builds empirical healthy baseline vectors from latest sessions of low-risk squad members."""
+    def _select_team_reference(
+        self,
+        *,
+        target_athlete_id: str | None = None,
+        team: str | None = None,
+        source_org: str | None = None,
+        as_of_date: str | None = None,
+        as_of_time: str = "",
+        as_of_session_id: int | None = None,
+        sessions_by_id: dict[str, tuple[list[dict[str, Any]], int]] | None = None,
+        athletes_cache: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        team_clean = str(team or "").strip()
+        org_clean = str(source_org or "").strip()
+        date_clean = str(as_of_date or "").strip()
+        disclaimer = "仅统计同机构、选定队伍截至目标场次的合格正式记录均值，不代表医学确认的健康常模。"
+        if not team_clean or not date_clean:
+            return {
+                "matrix": [],
+                "reference_count": 0,
+                "reference_athlete_ids": [],
+                "compared_session_ids": [],
+                "team": team_clean or None,
+                "source_org": org_clean,
+                "as_of_date": date_clean or None,
+                "used_team_blend": False,
+                "fallback_reason": "TEAM_OR_DATE_UNSPECIFIED",
+                "disclaimer": disclaimer,
+            }
+
+        athletes = athletes_cache if athletes_cache is not None else self.db.list_athletes()
         mat: list[list[float]] = []
-        if groups is None:
-            groups = (self._usable_sessions(ath["id"])[0] for ath in self.db.list_athletes())
-        for sessions in groups:
-            if not sessions:
+        ref_aids: list[str] = []
+        ref_sids: list[int] = []
+        for ath in athletes:
+            aid = ath["id"]
+            if target_athlete_id and aid == target_athlete_id:
                 continue
-            latest = sessions[-1]["payload"]
-            norm, _ = normalize_vendor_payload(latest)
+            if str(ath.get("data_origin") or "production") != "production":
+                continue
+            if str(ath.get("team") or "").strip() != team_clean:
+                continue
+            ath_org = str(ath.get("source_org") or "").strip()
+            if ath_org != org_clean:
+                continue
+            sessions = (
+                sessions_by_id[aid][0]
+                if (sessions_by_id is not None and aid in sessions_by_id)
+                else self._usable_sessions(aid, with_waveforms=False)[0]
+            )
+            eligible = [
+                s for s in sessions
+                if str(s.get("data_origin") or "production") == "production"
+                and str(s.get("source_org") or ath_org).strip() == org_clean
+                and history_filter.session_precedes_or_equals_cutoff(
+                    s["test_date"],
+                    s.get("session_time", ""),
+                    s["id"],
+                    date_clean,
+                    as_of_time,
+                    as_of_session_id,
+                )
+            ]
+            if not eligible:
+                continue
+            chosen = eligible[-1]
+            norm, _ = normalize_vendor_payload(chosen["payload"])
             if any(norm[k] is None for k in ("cmj_asym_ecc", "tts_30_s", "sldj_l_ct_s", "sldj_r_ct_s")):
                 continue
             ecc = abs(norm["cmj_asym_ecc"])
@@ -105,7 +176,67 @@ class WorkbenchService:
                 ila = abs(rl - rr) / max(rl, rr) * 100.0
             if ila is None:
                 continue
-            # Include healthy reference cases only (avoid contaminating baseline with severe veto cases)
+            if ecc <= 13.0 and ila <= 13.0 and tts <= 1250.0:
+                mat.append([ecc, ila, sl_ct_diff, tts])
+                ref_aids.append(aid)
+                ref_sids.append(int(chosen["id"]))
+
+        used_blend = len(mat) >= 5
+        return {
+            "matrix": mat,
+            "reference_count": len(mat),
+            "reference_athlete_ids": ref_aids,
+            "compared_session_ids": ref_sids,
+            "team": team_clean,
+            "source_org": org_clean,
+            "as_of_date": date_clean,
+            "used_team_blend": used_blend,
+            "fallback_reason": None if used_blend else "INSUFFICIENT_SAME_TEAM_PRODUCTION_SAMPLES_LT_5",
+            "disclaimer": disclaimer,
+        }
+
+    def _collect_team_healthy_matrix(
+        self,
+        groups=None,
+        *,
+        target_athlete_id: str | None = None,
+        team: str | None = None,
+        source_org: str | None = None,
+        as_of_date: str | None = None,
+        as_of_time: str = "",
+        as_of_session_id: int | None = None,
+    ) -> list[list[float]]:
+        if groups is None:
+            return self._select_team_reference(
+                target_athlete_id=target_athlete_id,
+                team=team,
+                source_org=source_org,
+                as_of_date=as_of_date,
+                as_of_time=as_of_time,
+                as_of_session_id=as_of_session_id,
+            )["matrix"]
+        mat: list[list[float]] = []
+        for sessions in groups:
+            if not sessions:
+                continue
+            latest_s = sessions[-1]
+            if str(latest_s.get("data_origin") or "production") != "production":
+                continue
+            norm, _ = normalize_vendor_payload(latest_s["payload"])
+            if any(norm[k] is None for k in ("cmj_asym_ecc", "tts_30_s", "sldj_l_ct_s", "sldj_r_ct_s")):
+                continue
+            ecc = abs(norm["cmj_asym_ecc"])
+            tts = norm["tts_30_s"] * 1000
+            sl_l_ct = norm["sldj_l_ct_s"] * 1000
+            sl_r_ct = norm["sldj_r_ct_s"] * 1000
+            sl_ct_diff = abs(sl_l_ct - sl_r_ct)
+            ila = norm.get("sl_asym_override")
+            if ila is None and norm["sldj_l_ft_s"] and norm["sldj_l_ct_s"] and norm["sldj_r_ft_s"] and norm["sldj_r_ct_s"]:
+                rl = norm["sldj_l_ft_s"] / norm["sldj_l_ct_s"]
+                rr = norm["sldj_r_ft_s"] / norm["sldj_r_ct_s"]
+                ila = abs(rl - rr) / max(rl, rr) * 100.0
+            if ila is None:
+                continue
             if ecc <= 13.0 and ila <= 13.0 and tts <= 1250.0:
                 mat.append([ecc, ila, sl_ct_diff, tts])
         return mat
@@ -121,18 +252,75 @@ class WorkbenchService:
                 continue
             metrics, _ = derive_metrics(norm, determine_fallback_tier(norm), [])
             out.append({
-                **metrics, "session_id": s["id"], "test_date": s["test_date"], "tier": s["tier"],
+                **metrics,
+                "session_id": s["id"],
+                "test_date": s["test_date"],
+                "session_time": s.get("session_time", ""),
+                "tier": s["tier"],
                 "channel": s.get("channel", "A"),
                 "sex": norm.get("sex"),
                 "cmja_h_cm": norm.get("cmja_h_cm"),
-                "cmj_protocol": norm["cmj_protocol"], "cmj_height_method": norm["cmj_height_method"],
+                "cmj_protocol": norm["cmj_protocol"],
+                "cmj_height_method": norm["cmj_height_method"],
+                "sj_height_method": norm.get("sj_height_method", "unspecified"),
+                "sj_qc_status": norm.get("sj_qc_status", "valid"),
+                "cmj_asym_caliber": norm.get("cmj_asym_caliber", "gross_impulse"),
                 "baseline_session": norm["baseline_session"],
                 "radar_protocol": protocol_key(norm, s["channel"]),
                 "radar_mass_drift": bool(isinstance(pay.get("radar_qc"), dict) and pay["radar_qc"].get("mass_drift")),
                 "rtp": rtp_values(pay, metrics),
-                "session_rpe": norm.get("session_rpe"), "vbt_velocity_loss_pct": norm.get("vbt_velocity_loss_pct"),
+                "session_rpe": norm.get("session_rpe"),
+                "vbt_velocity_loss_pct": norm.get("vbt_velocity_loss_pct"),
             })
         return out
+
+    @staticmethod
+    def _compute_session_fingerprint(norm: dict[str, Any], payload: dict[str, Any]) -> str:
+        ignored = {"vendor", "test_date"}
+        comparable = {k: norm[k] for k in sorted(norm) if k not in ignored and norm[k] is not None}
+        rtp_extra = {
+            k: payload[k]
+            for k in sorted(payload)
+            if str(k).startswith("rtp_") and payload.get(k) not in (None, "")
+        }
+        blob = json.dumps(
+            {"norm": comparable, "rtp": rtp_extra, "csv_results": payload.get("csv_results")},
+            sort_keys=True,
+            ensure_ascii=False,
+            default=str,
+        )
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:24]
+
+    @staticmethod
+    def _build_session_snapshot_dict(
+        *,
+        diag: dict[str, Any],
+        ref_meta: dict[str, Any],
+        prior_session_ids: list[int],
+        input_fp: str,
+    ) -> dict[str, Any]:
+        return {
+            "captured_at": datetime.now().isoformat(timespec="seconds"),
+            "app_version": APP_VERSION,
+            "rule_version": rule_registry.RULE_REGISTRY_VERSION,
+            "standards_version": standards.VERSION,
+            "operating_mode": diag.get("operating_mode", "production"),
+            "input_fingerprint": input_fp,
+            "prior_session_ids": prior_session_ids,
+            "reference_meta": {
+                "reference_count": ref_meta["reference_count"],
+                "reference_athlete_ids": ref_meta["reference_athlete_ids"],
+                "compared_session_ids": ref_meta["compared_session_ids"],
+                "used_team_blend": ref_meta["used_team_blend"],
+                "fallback_reason": ref_meta["fallback_reason"],
+            },
+            "tier": diag["tier"],
+            "readiness": diag["readiness"],
+            "derived_key_metrics": {
+                k: diag["derived"].get(k)
+                for k in ("bw_kg", "cmj_h_cm", "sj_h_cm", "eur", "dsi", "imtp_rel", "rsi_mod", "dj30_rsi_ft", "tts_30_ms", "cmj_asym_ecc")
+            },
+        }
 
     def _build_pb_and_current_waveforms(
         self,
@@ -171,7 +359,8 @@ class WorkbenchService:
     def get_squad_overview(self) -> dict[str, Any]:
         athletes = self.db.list_athletes()
         sessions_by_id = {ath["id"]: self._usable_sessions(ath["id"]) for ath in athletes}
-        team_mat = self._collect_team_healthy_matrix(rows for rows, _ in sessions_by_id.values())
+        resolutions_all = self.db.get_review_resolutions()
+        all_review_items: list[dict[str, Any]] = []
         roster = []
         dsi_points = []
         for ath in athletes:
@@ -186,19 +375,49 @@ class WorkbenchService:
             if not payload.get("sex") and ath_sex:
                 payload["sex"] = ath_sex
             payload["test_date"] = latest["test_date"]
-            diag = run_full_diagnosis(payload, history_sessions=hist_metrics, team_healthy_matrix=team_mat)
+            ref_info = self._select_team_reference(
+                target_athlete_id=ath["id"],
+                team=ath.get("team"),
+                source_org=latest.get("source_org") or ath.get("source_org"),
+                as_of_date=latest["test_date"],
+                as_of_time=latest.get("session_time", ""),
+                as_of_session_id=latest["id"],
+                sessions_by_id=sessions_by_id,
+                athletes_cache=athletes,
+            )
+            waveform = self.db.get_session_waveform(latest["id"]) if latest["channel"] == "B" else None
+            diag = run_full_diagnosis(
+                payload,
+                history_sessions=hist_metrics,
+                team_healthy_matrix=ref_info["matrix"],
+                waveform_data=waveform,
+                operating_mode=self.operating_mode,
+            )
             d = diag["derived"]
             tags = coach_squad_tags(diag)
-            waveform = self.db.get_session_waveform(latest["id"]) if latest["channel"] == "B" else None
             radar = build_radar(diag, payload, hist_metrics, latest["test_date"], latest["channel"], waveform)
             all_hist_sq = hist_metrics + self._extract_history_metrics([latest], default_sex=ath_sex)
+            ath_rev_items = review_checklist.build_athlete_review_items(
+                athlete=ath,
+                session_id=latest["id"],
+                test_date=latest["test_date"],
+                session_time=latest.get("session_time", ""),
+                payload=payload,
+                diagnosis=diag,
+                coach_tags=tags,
+                waveform=waveform,
+                resolutions=resolutions_all,
+            )
+            all_review_items.extend(ath_rev_items)
             roster.append({
                 "risk_radar": {key: radar[key] for key in ("trend", "qc", "rebound", "sides", "safety", "measures", "monitor")},
                 "coach_status": tags["coach_status"], "coach_tags": tags, "skipped_sessions": skipped,
                 "progress_summary": summarize_squad_progress(ath, all_hist_sq),
+                "review_items": ath_rev_items,
                 "athlete": ath,
                 "session_id": latest["id"],
                 "test_date": latest["test_date"],
+                "session_time": latest.get("session_time", ""),
                 "session_count": len(sessions),
                 "tier": diag["tier"],
                 "readiness": diag["readiness"],
@@ -242,7 +461,6 @@ class WorkbenchService:
                     "light": diag["readiness"]["light"],
                 })
 
-        # Compute real 95% confidence ellipse parameters for squad distribution in (IMTP_rel, CMJ_PF_BW) space
         ellipse = None
         if len(dsi_points) >= 3:
             xs = np.array([p["x"] for p in dsi_points], dtype=np.float64)
@@ -251,7 +469,6 @@ class WorkbenchService:
             eigvals, eigvecs = np.linalg.eigh(cov)
             order = eigvals.argsort()[::-1]
             eigvals, eigvecs = eigvals[order], eigvecs[:, order]
-            # 95% confidence chi2(df=2) = 5.991
             rx = float(np.sqrt(max(0.02, eigvals[0] * 5.991)))
             ry = float(np.sqrt(max(0.02, eigvals[1] * 5.991)))
             angle_rad = float(np.arctan2(eigvecs[1, 0], eigvecs[0, 0]))
@@ -274,6 +491,7 @@ class WorkbenchService:
             "roster": roster,
             "squad_dsi_points": dsi_points,
             "squad_confidence_ellipse": ellipse,
+            "review_checklist": review_checklist.summarize_squad_review_checklist(all_review_items),
         }
 
     def get_athlete_analysis(
@@ -281,6 +499,9 @@ class WorkbenchService:
         athlete_id: str,
         norm_override: str | None = None,
         session_id: int | str | None = None,
+        *,
+        view_mode: str = "recalculate",
+        operating_mode: str | None = None,
     ) -> dict[str, Any]:
         ath = self.db.get_athlete(athlete_id)
         if not ath:
@@ -290,7 +511,16 @@ class WorkbenchService:
             raise KeyError(f"运动员 {athlete_id} 尚无测试记录")
 
         sessions_list = [
-            {"id": s["id"], "test_date": s["test_date"], "tier": s["tier"], "channel": s["channel"]}
+            {
+                "id": s["id"],
+                "test_date": s["test_date"],
+                "session_time": s.get("session_time", ""),
+                "external_session_id": s.get("external_session_id"),
+                "batch_id": s.get("batch_id"),
+                "tier": s["tier"],
+                "channel": s["channel"],
+                "has_snapshot": s.get("analysis_snapshot") is not None,
+            }
             for s in sessions
         ]
         sel_idx = len(sessions) - 1
@@ -301,14 +531,22 @@ class WorkbenchService:
                 raise KeyError(f"未找到场次 ID: {session_id}")
             sel_idx = found_idx
 
-        team_mat = self._collect_team_healthy_matrix()
         latest = sessions[sel_idx]
         prior_sessions = sessions[:sel_idx]
+        op_eff = operating_mode or self.operating_mode
+        ref_info = self._select_team_reference(
+            target_athlete_id=athlete_id,
+            team=ath.get("team"),
+            source_org=latest.get("source_org") or ath.get("source_org"),
+            as_of_date=latest["test_date"],
+            as_of_time=latest.get("session_time", ""),
+            as_of_session_id=latest["id"],
+        )
+        team_mat = ref_info["matrix"]
         ath_sex = ath.get("sex")
         hist_metrics = self._extract_history_metrics(prior_sessions, default_sex=ath_sex)
         all_hist = hist_metrics + self._extract_history_metrics([latest], default_sex=ath_sex)
 
-        # Find last L1/L2 macro archetype in case latest is L3
         last_macro = None
         for prev in reversed(prior_sessions):
             if prev["tier"] in ("L1", "L2"):
@@ -316,7 +554,7 @@ class WorkbenchService:
                 p_pay["sport_position"] = norm_override or ath["sport_position"]
                 if not p_pay.get("sex") and ath_sex:
                     p_pay["sex"] = ath_sex
-                prev_diag = run_full_diagnosis(p_pay, team_healthy_matrix=team_mat)
+                prev_diag = run_full_diagnosis(p_pay, team_healthy_matrix=team_mat, operating_mode=op_eff)
                 last_macro = prev_diag["archetype"]
                 break
 
@@ -332,14 +570,14 @@ class WorkbenchService:
             team_healthy_matrix=team_mat,
             last_macro_archetype=last_macro,
             waveform_data=latest.get("waveform"),
+            operating_mode=op_eff,
         )
         if isinstance(payload.get("csv_results"), dict):
             diag["csv_results"] = payload["csv_results"]
         decisions = self.db.get_coach_decisions(athlete_id, latest["id"])
         prescription = generate_prescription_diff(diag, coach_decisions=decisions)
-        waveforms = self._build_pb_and_current_waveforms(latest, sessions[:sel_idx + 1], diag)
+        waveforms = self._build_pb_and_current_waveforms(latest, sessions[: sel_idx + 1], diag)
 
-        # 3-session trajectory in (IMTP_rel, CMJ_PF_BW) plane
         trajectory = [
             {"date": h["test_date"], "x": h["imtp_rel"], "y": h["cmj_pf_bw"], "rsi_mod": h["rsi_mod"]}
             for h in all_hist
@@ -350,8 +588,6 @@ class WorkbenchService:
         ][-3:]
 
         radar = build_radar(diag, payload, hist_metrics, latest["test_date"], latest["channel"], waveforms["current"])
-        # A weights-only follow-up should not hide the last tested landing. Keep
-        # this separate from today's traffic light, paired metrics and roster.
         mechanics = {"support", "landing", "bounce", "repeat", "push", "posterior", "calf"}
         if not any(m["track"] in mechanics for m in radar["measures"]) and not radar["rebound"]:
             for previous in reversed(prior_sessions):
@@ -360,7 +596,7 @@ class WorkbenchService:
                     prior["sex"] = ath_sex
                 if isinstance(prior.get("radar_qc"), dict) and prior["radar_qc"].get("mass_drift"):
                     continue
-                prior_diag = run_full_diagnosis(prior)
+                prior_diag = run_full_diagnosis(prior, operating_mode=op_eff)
                 past = build_radar(prior_diag, prior, [], previous["test_date"], previous["channel"],
                                    previous.get("waveform"))
                 tested = [m for m in past["measures"] if m["track"] in mechanics]
@@ -368,11 +604,77 @@ class WorkbenchService:
                     radar["prior_mechanics"] = {"date": previous["test_date"], "measures": tested,
                                                 "rebound": past["rebound"]}
                     break
+
+        tags = coach_squad_tags(diag)
+        res_map = self.db.get_review_resolutions(session_id=latest["id"])
+        ath_rev_items = review_checklist.build_athlete_review_items(
+            athlete=ath,
+            session_id=latest["id"],
+            test_date=latest["test_date"],
+            session_time=latest.get("session_time", ""),
+            payload=payload,
+            diagnosis=diag,
+            coach_tags=tags,
+            waveform=waveforms["current"],
+            resolutions=res_map,
+        )
+
+        stored_snap = latest.get("analysis_snapshot")
+        req_view = str(view_mode or "recalculate").strip().lower()
+        if req_view == "snapshot":
+            if stored_snap:
+                snapshot_meta = {
+                    "mode": "snapshot",
+                    "has_snapshot": True,
+                    "label": "按当时版本查看",
+                    "stored_rule_version": stored_snap.get("rule_version") or latest.get("rule_version") or None,
+                    "current_rule_version": rule_registry.RULE_REGISTRY_VERSION,
+                    "captured_at": stored_snap.get("captured_at"),
+                    "snapshot": stored_snap,
+                }
+            else:
+                snapshot_meta = {
+                    "mode": "recalculated_no_snapshot",
+                    "has_snapshot": False,
+                    "label": "旧记录无历史快照，仅支持按当前规则重算",
+                    "stored_rule_version": None,
+                    "current_rule_version": rule_registry.RULE_REGISTRY_VERSION,
+                    "captured_at": None,
+                    "snapshot": None,
+                }
+        else:
+            snapshot_meta = {
+                "mode": "recalculate",
+                "has_snapshot": stored_snap is not None,
+                "label": "按当前规则重算",
+                "stored_rule_version": (stored_snap or {}).get("rule_version") or latest.get("rule_version") or None,
+                "current_rule_version": rule_registry.RULE_REGISTRY_VERSION,
+                "captured_at": (stored_snap or {}).get("captured_at"),
+                "snapshot": stored_snap,
+            }
+
+        ref_meta_out = {
+            "reference_count": ref_info["reference_count"],
+            "reference_athlete_ids": ref_info["reference_athlete_ids"],
+            "compared_session_ids": ref_info["compared_session_ids"],
+            "prior_session_ids": [int(s["id"]) for s in prior_sessions],
+            "used_team_blend": ref_info["used_team_blend"],
+            "fallback_reason": ref_info["fallback_reason"],
+            "disclaimer": ref_info["disclaimer"],
+        }
+
         return {
-            "athlete": ath, "skipped_sessions": skipped,
+            "athlete": ath,
+            "skipped_sessions": skipped,
             "session_id": latest["id"],
+            "session_time": latest.get("session_time", ""),
+            "external_session_id": latest.get("external_session_id"),
+            "batch_id": latest.get("batch_id"),
             "sessions_list": sessions_list,
             "test_date": latest["test_date"],
+            "reference_meta": ref_meta_out,
+            "snapshot_meta": snapshot_meta,
+            "review_checklist": ath_rev_items,
             "history": all_hist,
             "risk_radar": radar,
             "rtp_history": [{"id": row["session_id"], "date": row["test_date"],
@@ -414,7 +716,7 @@ class WorkbenchService:
         """Black-Box API stateless endpoint (also drives interactive sandbox sliders)."""
         t0 = time.perf_counter()
         athlete_id = body.get("athlete_id")
-        team_mat = self._collect_team_healthy_matrix()
+        team_mat: list[list[float]] = []
         hist_metrics: list[dict[str, Any]] = []
         decisions: dict[str, dict[str, Any]] = {}
         ath_rec = self.db.get_athlete(athlete_id) if athlete_id else None
@@ -426,14 +728,33 @@ class WorkbenchService:
                 body["sex"] = ath_rec["sex"]
             if body.get("test_date"):
                 sessions = [s for s in sessions if s["test_date"] <= body["test_date"]]
+            target_date = body.get("test_date") or (sessions[-1]["test_date"] if sessions else None)
+            team_mat = self._select_team_reference(
+                target_athlete_id=athlete_id,
+                team=body.get("team") or ath_rec.get("team"),
+                source_org=body.get("source_org") or ath_rec.get("source_org"),
+                as_of_date=target_date,
+                as_of_session_id=sessions[-1]["id"] if sessions else None,
+            )["matrix"]
             hist_metrics = self._extract_history_metrics(
                 sessions[:-1] if body.get("sandbox") else sessions,
                 default_sex=ath_rec.get("sex"),
             )
             if sessions and body.get("sandbox"):
                 decisions = self.db.get_coach_decisions(athlete_id, sessions[-1]["id"])
+        elif body.get("team") and body.get("test_date"):
+            team_mat = self._select_team_reference(
+                team=body.get("team"),
+                source_org=body.get("source_org"),
+                as_of_date=body.get("test_date"),
+            )["matrix"]
 
-        diag = run_full_diagnosis(body, history_sessions=hist_metrics, team_healthy_matrix=team_mat)
+        diag = run_full_diagnosis(
+            body,
+            history_sessions=hist_metrics,
+            team_healthy_matrix=team_mat,
+            operating_mode=body.get("_operating_mode") or self.operating_mode,
+        )
         prescription = generate_prescription_diff(diag, coach_decisions=decisions)
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return {
@@ -488,6 +809,11 @@ class WorkbenchService:
         "静蹲跳高度(cm)": "sj_h_cm",
         "sj高度": "sj_h_cm",
         "sj高度(cm)": "sj_h_cm",
+        "sj_height_method": "sj_height_method",
+        "sj测高方法": "sj_height_method",
+        "cmj_height_method": "cmj_height_method",
+        "cmj测高方法": "cmj_height_method",
+        "测高方法": "cmj_height_method",
         "起跳耗时": "cmj_ttt_ms",
         "起跳耗时(ms)": "cmj_ttt_ms",
         "全力上拉峰值": "imtp_pf_bw",
@@ -504,10 +830,95 @@ class WorkbenchService:
         "高翻1rm": "pc_1rm",
         "落地稳定时间": "tts_30_ms",
         "落地稳定时间(ms)": "tts_30_ms",
+        "external_session_id": "external_session_id",
+        "场次编号": "external_session_id",
+        "外部场次id": "external_session_id",
+        "batch_id": "batch_id",
+        "批次编号": "batch_id",
+        "source_org": "source_org",
+        "机构": "source_org",
+        "来源机构": "source_org",
+        "session_time": "session_time",
+        "test_time": "session_time",
+        "测试时间": "session_time",
     }
 
-    def ingest_summary(self, body: dict[str, Any]) -> dict[str, Any]:
-        """Channel A single-record ingestion with Dirty Data Gate enforcement."""
+    def _check_scoped_session_dedup_or_conflict(
+        self,
+        *,
+        athlete_id: str,
+        test_date: str,
+        session_time: str,
+        source_org: str,
+        external_session_id: str | None,
+        batch_id: str | None,
+        input_fp: str,
+        deduplicate: bool,
+    ) -> tuple[str, int | None, str | None]:
+        """
+        Returns `("none" | "duplicate" | "conflict", existing_session_id, message)`.
+        1. When `external_session_id` is supplied, checks within `source_org`:
+           - identical fingerprint + same athlete -> idempotent duplicate (even if deduplicate=False!)
+           - changed fingerprint or different athlete -> conflict (never silently overwrites!)
+        2. When `deduplicate=True` without `external_session_id`:
+           - checks existing sessions of `athlete_id` on `test_date` with matching `session_time`,
+             `batch_id`, `source_org`, and `input_fingerprint`. Different times/batches even with
+             identical scores are preserved as separate sessions.
+        """
+        org_clean = str(source_org or "").strip()
+        ext_clean = str(external_session_id or "").strip()
+        bat_clean = str(batch_id or "").strip() or None
+        time_clean = str(session_time or "").strip()
+
+        if ext_clean:
+            matches = self.db.find_sessions_by_external_id(org_clean, ext_clean)
+            if matches:
+                ex = matches[-1]
+                ex_fp = ex.get("input_fingerprint") or ""
+                if not ex_fp:
+                    ex_ath = self.db.get_athlete(ex["athlete_id"])
+                    ex_pay = dict(ex["payload"])
+                    if not ex_pay.get("sex") and ex_ath and ex_ath.get("sex"):
+                        ex_pay["sex"] = ex_ath["sex"]
+                    ex_n, _ = normalize_vendor_payload(ex_pay)
+                    ex_fp = self._compute_session_fingerprint(ex_n, ex["payload"])
+                if ex["athlete_id"] == athlete_id and ex["test_date"] == test_date and ex_fp == input_fp:
+                    return "duplicate", int(ex["id"]), "与已有同机构同外部场次编号记录幂等合并，未重复入库"
+                return (
+                    "conflict",
+                    int(ex["id"]),
+                    f"来源机构 {org_clean or '默认'} 的外部场次编号 {ext_clean} 已存在（session #{ex['id']}）且内容或人员发生变化，未覆盖原记录。",
+                )
+
+        if deduplicate and self.db.get_athlete(athlete_id):
+            existing_ath = self.db.get_athlete(athlete_id)
+            for ex in self.db.get_sessions(athlete_id, with_waveforms=False):
+                if ex["test_date"] != test_date:
+                    continue
+                if str(ex.get("source_org") or "").strip() != org_clean:
+                    continue
+                ex_ext = str(ex.get("external_session_id") or "").strip()
+                if ex_ext and ex_ext != ext_clean:
+                    continue
+                ex_bat = str(ex.get("batch_id") or "").strip() or None
+                if ex_bat != bat_clean:
+                    continue
+                if str(ex.get("session_time") or "").strip() != time_clean:
+                    continue
+                ex_fp = ex.get("input_fingerprint") or ""
+                if not ex_fp:
+                    ex_pay = dict(ex["payload"])
+                    if not ex_pay.get("sex") and existing_ath and existing_ath.get("sex"):
+                        ex_pay["sex"] = existing_ath["sex"]
+                    ex_n, _ = normalize_vendor_payload(ex_pay)
+                    ex_fp = self._compute_session_fingerprint(ex_n, ex["payload"])
+                if ex_fp == input_fp:
+                    return "duplicate", int(ex["id"]), "与已有同日同时段完全相同记录幂等合并，未重复入库"
+
+        return "none", None, None
+
+    def ingest_summary(self, body: dict[str, Any], *, deduplicate: bool = False) -> dict[str, Any]:
+        """Channel A single-record ingestion with Dirty Data Gate & scoped external session governance."""
         folded = {str(k).strip().lower(): v for k, v in body.items() if isinstance(k, str)}
         raw_aid = body.get("athlete_id") or body.get("athleteId") or folded.get("athlete_id") or folded.get("athleteid") or ""
         athlete_id = str(raw_aid).strip()
@@ -518,19 +929,49 @@ class WorkbenchService:
         raw_pos = body.get("sport_position") or body.get("sportPosition") or folded.get("sport_position") or folded.get("sportposition") or folded.get("position")
         raw_team = body.get("team") or folded.get("team") or folded.get("team_name") or ""
         raw_jersey = body.get("jersey") or folded.get("jersey") or folded.get("jersey_no") or ""
-        raw_sex = body.get("sex") or body.get("gender") or folded.get("sex") or folded.get("gender") or (athlete or {}).get("sex")
+        raw_org = body.get("source_org") or folded.get("source_org") or folded.get("org_id") or ""
+        raw_ext_sid = body.get("external_session_id") or folded.get("external_session_id") or ""
+        raw_batch_id = body.get("batch_id") or folded.get("batch_id") or ""
+        raw_stime = body.get("session_time") or body.get("test_time") or folded.get("session_time") or folded.get("test_time") or ""
+        raw_explicit_sex = (
+            body.get("sex")
+            if body.get("sex") not in (None, "")
+            else (
+                body.get("gender")
+                if body.get("gender") not in (None, "")
+                else (folded.get("sex") if folded.get("sex") not in (None, "") else folded.get("gender"))
+            )
+        )
+        has_explicit_sex = raw_explicit_sex not in (None, "")
+        explicit_norm_sex = standards.normalize_sex(raw_explicit_sex) if has_explicit_sex else None
+        inherited_sex = (athlete or {}).get("sex")
+        source_org_clean = str(raw_org).strip() if raw_org else str((athlete or {}).get("source_org") or "").strip()
+        ext_sid_clean = str(raw_ext_sid).strip() or None
+        batch_id_clean = str(raw_batch_id).strip() or None
+        stime_clean = str(raw_stime).strip()
         body = {
             **body,
             "athlete_id": athlete_id,
             "athlete_name": str(raw_name).strip(),
             "sport_position": (str(raw_pos).strip() if raw_pos else "") or (athlete or {}).get("sport_position") or "general",
-            **({"sex": str(raw_sex).strip()} if raw_sex else {}),
         }
+        body.pop("gender", None)
+        if has_explicit_sex:
+            body["sex"] = explicit_norm_sex
+        else:
+            body.pop("sex", None)
         if raw_team:
             body["team"] = str(raw_team).strip()
         if raw_jersey:
             body["jersey"] = str(raw_jersey).strip()
-        # Quality badges come from the trial processor, never a summary form or CSV.
+        if source_org_clean:
+            body["source_org"] = source_org_clean
+        if ext_sid_clean:
+            body["external_session_id"] = ext_sid_clean
+        if batch_id_clean:
+            body["batch_id"] = batch_id_clean
+        if stime_clean:
+            body["session_time"] = stime_clean
         body.pop("csv_results", None)
         body.pop("radar_qc", None)
         body.pop("radar_pogo", None)
@@ -548,7 +989,10 @@ class WorkbenchService:
                     raise ValueError(f"{label}需为大于 0 且不超过 300 的 N/kg 数值。")
                 body[field] = value
         json.dumps(body, allow_nan=False)
-        norm, align_log = normalize_vendor_payload(body)
+        eval_body = dict(body)
+        if not has_explicit_sex and inherited_sex:
+            eval_body["sex"] = inherited_sex
+        norm, align_log = normalize_vendor_payload(eval_body)
         dirty = validate_dirty_data(norm)
         if not dirty["passed"]:
             return {
@@ -559,15 +1003,89 @@ class WorkbenchService:
             }
 
         body["test_date"] = norm["test_date"]
-        # Validate the same derived data and coach cards before committing either table.
-        diag = run_full_diagnosis(body)
+        eval_body["test_date"] = norm["test_date"]
+        input_fp = self._compute_session_fingerprint(norm, body)
+        chk_state, ex_sid, chk_msg = self._check_scoped_session_dedup_or_conflict(
+            athlete_id=athlete_id,
+            test_date=norm["test_date"],
+            session_time=stime_clean,
+            source_org=source_org_clean,
+            external_session_id=ext_sid_clean,
+            batch_id=batch_id_clean,
+            input_fp=input_fp,
+            deduplicate=deduplicate,
+        )
+        if chk_state == "conflict":
+            return {
+                "accepted": False,
+                "conflict": True,
+                "conflict_code": "EXTERNAL_SESSION_CONFLICT",
+                "existing_session_id": ex_sid,
+                "dirty_data_gate": {
+                    "passed": False,
+                    "errors": [{"code": "EXTERNAL_SESSION_CONFLICT", "message": chk_msg}],
+                    "warnings": [],
+                },
+                "alignment_log": align_log,
+            }
+        if chk_state == "duplicate":
+            return {
+                "accepted": True,
+                "deduplicated": True,
+                "session_id": ex_sid,
+                "athlete_id": athlete_id,
+                "tier": determine_fallback_tier(norm),
+                "dirty_data_gate": dirty,
+                "alignment_log": align_log + ([chk_msg] if chk_msg else []),
+            }
+
+        eff_team = str(body.get("team") or (athlete or {}).get("team") or "").strip()
+        ref_info = self._select_team_reference(
+            target_athlete_id=athlete_id,
+            team=eff_team,
+            source_org=source_org_clean,
+            as_of_date=norm["test_date"],
+            as_of_time=stime_clean,
+        )
+        prior_sessions = [
+            s for s in (self._usable_sessions(athlete_id)[0] if athlete else [])
+            if history_filter.session_precedes_or_equals_cutoff(
+                s["test_date"], s.get("session_time", ""), s["id"], norm["test_date"], stime_clean, None
+            )
+        ]
+        hist_metrics = self._extract_history_metrics(prior_sessions, default_sex=eval_body.get("sex"))
+        diag = run_full_diagnosis(
+            eval_body,
+            history_sessions=hist_metrics,
+            team_healthy_matrix=ref_info["matrix"],
+            operating_mode=self.operating_mode,
+        )
         coach_brief(diag)
+        snap = self._build_session_snapshot_dict(
+            diag=diag,
+            ref_meta=ref_info,
+            prior_session_ids=[int(s["id"]) for s in prior_sessions],
+            input_fp=input_fp,
+        )
+        profile_body = {
+            **body,
+            "_has_explicit_sex": has_explicit_sex,
+            "_raw_explicit_sex": raw_explicit_sex if has_explicit_sex else None,
+        }
         sid = self.db.add_session(
             athlete_id=athlete_id,
             test_date=norm["test_date"],
             channel="A",
             tier=diag["tier"]["tier"],
-            payload=body, profile=body,
+            payload=body,
+            profile=profile_body,
+            session_time=stime_clean,
+            source_org=source_org_clean,
+            external_session_id=ext_sid_clean,
+            batch_id=batch_id_clean,
+            rule_version=rule_registry.RULE_REGISTRY_VERSION,
+            input_fingerprint=input_fp,
+            analysis_snapshot=snap,
         )
         return {
             "accepted": True,
@@ -677,9 +1195,17 @@ class WorkbenchService:
 
             try:
                 existing_ath = self.db.get_athlete(aid)
-                if not payload.get("sex") and existing_ath and existing_ath.get("sex"):
-                    payload["sex"] = existing_ath["sex"]
-                norm, norm_log = normalize_vendor_payload(payload)
+                raw_partner_sex = payload.get("sex") if payload.get("sex") not in (None, "") else payload.get("gender")
+                has_partner_sex = raw_partner_sex not in (None, "")
+                if has_partner_sex:
+                    payload["sex"] = standards.normalize_sex(raw_partner_sex)
+                else:
+                    payload.pop("sex", None)
+                payload.pop("gender", None)
+                eval_payload = dict(payload)
+                if not has_partner_sex and existing_ath and existing_ath.get("sex"):
+                    eval_payload["sex"] = existing_ath["sex"]
+                norm, norm_log = normalize_vendor_payload(eval_payload)
                 dirty = validate_dirty_data(norm)
                 if not dirty["passed"]:
                     blocked += 1
@@ -706,10 +1232,35 @@ class WorkbenchService:
                     })
                     continue
 
+                stime_p = str(sess.get("session_time") or payload.get("session_time") or "").strip()
+                org_p = str(sess.get("source_org") or payload.get("source_org") or (existing_ath or {}).get("source_org") or "").strip()
+                ext_p = sess.get("external_session_id") or payload.get("external_session_id")
+                bat_p = sess.get("batch_id") or payload.get("batch_id")
+                input_fp_p = self._compute_session_fingerprint(norm, payload)
+
                 hist_sessions = self._usable_sessions(aid)[0] if existing_ath else []
-                prior = [s for s in hist_sessions if s["test_date"] <= norm["test_date"]]
-                hist_metrics = self._extract_history_metrics(prior, default_sex=payload.get("sex") or (existing_ath or {}).get("sex"))
-                diag = run_full_diagnosis(payload, history_sessions=hist_metrics, waveform_data=wf)
+                prior = [
+                    s for s in hist_sessions
+                    if history_filter.session_precedes_or_equals_cutoff(
+                        s["test_date"], s.get("session_time", ""), s["id"], norm["test_date"], stime_p, None
+                    )
+                ]
+                eff_team_p = str(payload.get("team") or (existing_ath or {}).get("team") or "").strip()
+                ref_info_p = self._select_team_reference(
+                    target_athlete_id=aid,
+                    team=eff_team_p,
+                    source_org=org_p,
+                    as_of_date=norm["test_date"],
+                    as_of_time=stime_p,
+                )
+                hist_metrics = self._extract_history_metrics(prior, default_sex=eval_payload.get("sex") or (existing_ath or {}).get("sex"))
+                diag = run_full_diagnosis(
+                    eval_payload,
+                    history_sessions=hist_metrics,
+                    team_healthy_matrix=ref_info_p["matrix"],
+                    waveform_data=wf,
+                    operating_mode=self.operating_mode,
+                )
                 if "csv_results" in payload:
                     diag["csv_results"] = payload["csv_results"]
                     align_notes.extend(payload["csv_results"]["notes"])
@@ -721,16 +1272,35 @@ class WorkbenchService:
                 sid = None
                 is_dup = False
                 if save_to_db:
-                    if deduplicate and self.db.get_athlete(aid):
-                        existing = self.db.get_sessions(aid, with_waveforms=False)
-                        for ex in existing:
-                            if ex["test_date"] == norm["test_date"]:
-                                ex_n, _ = normalize_vendor_payload(ex["payload"])
-                                if ex_n == norm and ex["payload"].get("csv_results") == payload.get("csv_results"):
-                                    sid = ex["id"]
-                                    is_dup = True
-                                    break
+                    chk_state, ex_sid, chk_msg = self._check_scoped_session_dedup_or_conflict(
+                        athlete_id=aid,
+                        test_date=norm["test_date"],
+                        session_time=stime_p,
+                        source_org=org_p,
+                        external_session_id=str(ext_p).strip() if ext_p else None,
+                        batch_id=str(bat_p).strip() if bat_p else None,
+                        input_fp=input_fp_p,
+                        deduplicate=deduplicate,
+                    )
+                    if chk_state == "conflict":
+                        raise ValueError(chk_msg or "外部场次编号冲突，未直接覆盖已有记录。")
+                    if chk_state == "duplicate":
+                        sid = ex_sid
+                        is_dup = True
+                        if chk_msg:
+                            align_notes.append(chk_msg)
                     if not is_dup:
+                        snap_p = self._build_session_snapshot_dict(
+                            diag=diag,
+                            ref_meta=ref_info_p,
+                            prior_session_ids=[int(s["id"]) for s in prior],
+                            input_fp=input_fp_p,
+                        )
+                        partner_profile = {
+                            **payload,
+                            "_has_explicit_sex": has_partner_sex,
+                            "_raw_explicit_sex": raw_partner_sex if has_partner_sex else None,
+                        }
                         sid = self.db.add_session(
                             athlete_id=aid,
                             test_date=norm["test_date"],
@@ -738,7 +1308,14 @@ class WorkbenchService:
                             tier=diag["tier"]["tier"],
                             payload=payload,
                             waveform=wf,
-                            profile=payload,
+                            profile=partner_profile,
+                            session_time=stime_p,
+                            source_org=org_p,
+                            external_session_id=str(ext_p).strip() if ext_p else None,
+                            batch_id=str(bat_p).strip() if bat_p else None,
+                            rule_version=rule_registry.RULE_REGISTRY_VERSION,
+                            input_fingerprint=input_fp_p,
+                            analysis_snapshot=snap_p,
                         )
                 if is_dup:
                     skipped_duplicates += 1
@@ -865,36 +1442,7 @@ class WorkbenchService:
             try:
                 if len(cells) != len(headers):
                     raise ValueError("列数和表头不一致，请检查逗号和空列。")
-                if deduplicate and aid and self.db.get_athlete(aid):
-                    cand_norm, _ = normalize_vendor_payload({**clean_row, "athlete_id": aid})
-                    existing_sessions = self.db.get_sessions(aid, with_waveforms=False)
-                    dup_sid = None
-                    cmp_keys = [k for k, v in cand_norm.items() if k not in ("vendor",) and v is not None]
-                    for ex in existing_sessions:
-                        if ex["test_date"] != cand_norm["test_date"]:
-                            continue
-                        ex_norm, _ = normalize_vendor_payload(ex["payload"])
-                        rtp_fields = [field for key, (_, _, left, right) in RTP_TESTS.items()
-                                      if key != "sl_cmj" for field in (left, right) if clean_row.get(field)]
-                        if (all(ex_norm.get(k) == cand_norm.get(k) for k in cmp_keys)
-                                and all((value := number(clean_row[k], positive=True)) is not None
-                                        and value <= 300 and value == number(ex["payload"].get(k)) for k in rtp_fields)):
-                            dup_sid = ex["id"]
-                            break
-                    if dup_sid is not None:
-                        res = {
-                            "accepted": True,
-                            "deduplicated": True,
-                            "session_id": dup_sid,
-                            "athlete_id": aid,
-                            "tier": determine_fallback_tier(cand_norm),
-                            "dirty_data_gate": {"passed": True, "errors": []},
-                            "alignment_log": ["与已有同日完全相同记录幂等合并，未重复入库"],
-                        }
-                    else:
-                        res = self.ingest_summary(clean_row)
-                else:
-                    res = self.ingest_summary(clean_row)
+                res = self.ingest_summary(clean_row, deduplicate=deduplicate)
             except (ValueError, TypeError, OverflowError) as exc:
                 res = {"accepted": False, "dirty_data_gate": {"errors": [{"message": str(exc)}]}}
             if res.get("deduplicated"):
@@ -946,6 +1494,7 @@ class WorkbenchService:
             athlete_id = athlete_id.strip() or None
         save_to_session = str(body.get("save_to_session", "")).lower() in ("true", "1", "yes")
         csv_meta: dict[str, Any] = {}
+        wf_t_s: list[float] | None = None
 
         if body.get("demo_mode"):
             mode = str(body["demo_mode"]).strip()
@@ -975,6 +1524,7 @@ class WorkbenchService:
         elif body.get("csv_text"):
             parsed = parse_waveform_csv(body["csv_text"])
             csv_meta = parsed["meta"]
+            wf_t_s = parsed.get("t_s")
             if parsed["inferred_fs"] is not None:
                 fs = int(round(float(parsed["inferred_fs"])))
             elif not body.get("fs") and csv_meta.get("fs"):
@@ -1023,7 +1573,13 @@ class WorkbenchService:
                 raise ValueError("左右板力序列须为一维有限数值数组。")
 
         athlete = self.db.get_athlete(athlete_id) if athlete_id else None
-        resolved_sex = body.get("sex") or body.get("gender") or (athlete or {}).get("sex")
+        raw_wf_sex = (
+            body.get("sex")
+            if body.get("sex") not in (None, "")
+            else (body.get("gender") if body.get("gender") not in (None, "") else csv_meta.get("sex"))
+        )
+        has_explicit_wf_sex = raw_wf_sex not in (None, "")
+        resolved_sex = standards.normalize_sex(raw_wf_sex) if has_explicit_wf_sex else (athlete or {}).get("sex")
         kind = test_type.replace("-", "_")
         if kind in ISO_TYPES:
             if body.get("demo_mode"):
@@ -1032,9 +1588,10 @@ class WorkbenchService:
             trial = isometric_channels(kind, fz_l, fz_r, fs, bw, body.get("leg"))
             metrics = iso_peaks([trial])
             payload = dict(metrics, bw_kg=bw, test_date=body.get("test_date"), athlete_id=athlete_id)
-            if resolved_sex:
+            if has_explicit_wf_sex:
                 payload["sex"] = resolved_sex
-            diag = run_full_diagnosis(payload)
+            eval_iso_payload = dict(payload, **({"sex": resolved_sex} if resolved_sex else {}))
+            diag = run_full_diagnosis(eval_iso_payload)
             sid, reason = None, None
             if save_to_session:
                 if not athlete_id or not athlete:
@@ -1050,7 +1607,7 @@ class WorkbenchService:
                         waveform={"extracted_metrics": metrics, "qc_code": trial["qc_code"]},
                         standards=diag["standards"], overview=diag["overview"])
 
-        wf_analysis = analyze_cmj_waveform(fz_l, fz_r, fs=fs, test_type=test_type)
+        wf_analysis = analyze_cmj_waveform(fz_l, fz_r, fs=fs, test_type=test_type, t_s=wf_t_s)
 
         saved_session_id = None
         save_skipped_reason = None
@@ -1137,16 +1694,358 @@ class WorkbenchService:
             "waveform": wf_analysis,
         }
 
+    def record_prescription_decision(self, body: dict[str, Any]) -> dict[str, Any]:
+        aid = str(body.get("athlete_id") or "").strip()
+        rule_id = str(body.get("rule_id") or "").strip()
+        st_val = str(body.get("status") or "").strip().lower()
+        if not aid or not rule_id:
+            raise ValueError("请提供有效的运动员编号与规则节点。")
+        if st_val == "modified":
+            raise ValueError("结构化改课 (modified) 当前版本暂未开放，请使用采纳 (accepted) 或驳回 (rejected)。")
+        if st_val not in ("accepted", "rejected", "pending"):
+            raise ValueError("请提供有效的确认状态 (pending / accepted / rejected)。")
+        sid_int = self.db._validate_positive_session_id(body.get("session_id"))
+        if not self.db.get_athlete(aid):
+            raise KeyError(f"未找到运动员 ID: {aid}")
+        all_ath_sessions = self.db.get_sessions(aid, with_waveforms=False)
+        if not any(s["id"] == sid_int for s in all_ath_sessions):
+            # Distinguish non-existent session (404) vs session belonging to another athlete (422)
+            with self.db._conn() as conn:
+                other = conn.execute("SELECT athlete_id FROM test_sessions WHERE id=?", (sid_int,)).fetchone()
+            if other is None:
+                raise KeyError(f"未找到场次 ID: {sid_int}")
+            raise ValueError(f"场次 {sid_int} 不属于运动员 {aid}。")
 
-def make_handler(service: WorkbenchService | None, *, gateway=None):
-    # The commercial server has no access to athlete archives or the research frontend.
+        analysis = self.get_athlete_analysis(aid, session_id=sid_int)
+        presc = analysis["prescription"]
+        card_map = {c["rule_id"]: c for c in presc["diff_cards"]}
+        if rule_id not in card_map:
+            raise ValueError(f"规则节点 {rule_id} 不属于该场次当前有效的建议列表。")
+        card = card_map[rule_id]
+        if not card["overridable"] and st_val == "rejected":
+            raise ValueError(f"保护性限制或告知规则 {rule_id} 不可驳回。")
+
+        return self.db.save_coach_decision(
+            athlete_id=aid,
+            session_id=sid_int,
+            rule_id=rule_id,
+            status=st_val,
+            reason=str(body.get("reason") or ""),
+            rule_version=presc["rule_version"],
+            input_fingerprint=presc["input_fingerprint"],
+            actor=str(body.get("actor") or "本机教练操作"),
+            valid_rule_ids=set(card_map.keys()),
+        )
+
+    def sync_prescription_plan(self, body: dict[str, Any]) -> dict[str, Any]:
+        aid = str(body.get("athlete_id") or "").strip()
+        if not aid:
+            raise ValueError("请提供有效的运动员编号 athlete_id。")
+        sid_int = self.db._validate_positive_session_id(body.get("session_id"))
+        if not self.db.get_athlete(aid):
+            raise KeyError(f"未找到运动员 ID: {aid}")
+        all_ath_sessions = self.db.get_sessions(aid, with_waveforms=False)
+        if not any(s["id"] == sid_int for s in all_ath_sessions):
+            with self.db._conn() as conn:
+                other = conn.execute("SELECT athlete_id FROM test_sessions WHERE id=?", (sid_int,)).fetchone()
+            if other is None:
+                raise KeyError(f"未找到场次 ID: {sid_int}")
+            raise ValueError(f"场次 {sid_int} 不属于运动员 {aid}。")
+
+        summary_obj = body.get("summary")
+        if summary_obj is not None and not isinstance(summary_obj, dict):
+            raise ValueError("同步摘要 summary 须为 JSON 对象。")
+
+        analysis = self.get_athlete_analysis(aid, session_id=sid_int)
+        presc = analysis["prescription"]
+        confirmed_only_summary = {
+            "test_date": analysis["test_date"],
+            "rule_version": presc["rule_version"],
+            "input_fingerprint": presc["input_fingerprint"],
+            "confirmed_weekly_plan": presc["confirmed_weekly_plan"],
+            "confirmed_ratios": presc["confirmed_ratios"],
+            "confirmed_rule_ids": [c["rule_id"] for c in presc["diff_cards"] if c["coach_decision"] == "accepted"],
+            "pending_rule_ids": [
+                c["rule_id"] for c in presc["diff_cards"] if c["actionable"] and c["coach_decision"] == "pending"
+            ],
+            "rejected_rule_ids": [c["rule_id"] for c in presc["diff_cards"] if c["coach_decision"] == "rejected"],
+            "client_meta": {
+                k: v for k, v in (summary_obj or {}).items()
+                if k in ("coach_tier", "selected_focus", "selected_plan")
+            },
+        }
+        return self.db.log_plan_sync(
+            athlete_id=aid,
+            session_id=sid_int,
+            summary=confirmed_only_summary,
+            synced_by=str(body.get("synced_by") or "本机教练操作"),
+        )
+
+
+    def resolve_review_item(self, body: dict[str, Any]) -> dict[str, Any]:
+        aid = str(body.get("athlete_id") or "").strip()
+        item_key = str(body.get("item_key") or "").strip()
+        action_taken = str(body.get("action_taken") or "").strip()
+        if not aid or not item_key or not action_taken:
+            raise ValueError("请提供运动员编号、复核项标识与实际处理方式。")
+        sid_int = self.db._validate_positive_session_id(body.get("session_id"))
+        if not self.db.get_athlete(aid):
+            raise KeyError(f"未找到运动员 ID: {aid}")
+        all_ath_sessions = self.db.get_sessions(aid, with_waveforms=False)
+        if not any(s["id"] == sid_int for s in all_ath_sessions):
+            with self.db._conn() as conn:
+                other = conn.execute("SELECT athlete_id FROM test_sessions WHERE id=?", (sid_int,)).fetchone()
+            if other is None:
+                raise KeyError(f"未找到场次 ID: {sid_int}")
+            raise ValueError(f"场次 {sid_int} 不属于运动员 {aid}。")
+        saved = self.db.save_review_resolution(
+            athlete_id=aid,
+            session_id=sid_int,
+            item_key=item_key,
+            reviewer=str(body.get("reviewer") or "本机教练操作"),
+            action_taken=action_taken,
+            reason=str(body.get("reason") or ""),
+            retested=bool(body.get("retested")),
+            linked_trial_index=int(body["linked_trial_index"]) if body.get("linked_trial_index") not in (None, "") else None,
+        )
+        return {"ok": True, "resolution": saved}
+
+    # ------------------------------------------------------------------
+    # P2-12 single-template vendor export adapter → existing ingest path
+    # ------------------------------------------------------------------
+    def ingest_vendor_export(
+        self,
+        files: list[dict[str, str]],
+        *,
+        save_to_db: bool = True,
+        default_tz: str | None = None,
+        athlete_id_map: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        if not isinstance(files, list) or not files:
+            raise ValueError("请提供 files 数组（每项含 name 与 text）。")
+        parsed = vendor_export_adapter.parse_export(files, default_tz=default_tz, athlete_id_map=athlete_id_map)
+        counts = {"imported": 0, "duplicates": 0, "revision_conflicts": 0, "blocked": 0, "validated": 0, "errors": 0}
+        out_sessions = []
+        for sess in parsed["sessions"]:
+            payload = dict(sess["payload"])
+            payload["vendor_metric_meta"] = sess["metric_meta"]
+            entry = {
+                "athlete_id": sess["athlete_id"],
+                "source_org": sess["source_org"],
+                "external_session_id": sess["external_session_id"],
+                "local_date": sess["local_date"],
+                "session_time": sess["session_time"],
+                "test_ids": sess["test_ids"],
+                "test_types": sess["test_types"],
+                "layers": sess["layers"],
+                "waveform_qc": sess["waveform_qc"],
+                "metric_meta": sess["metric_meta"],
+                "warnings": sess["warnings"],
+                "canonical_keys": sorted(k for k in payload if k not in ("vendor_metric_meta",)),
+            }
+            try:
+                if not save_to_db:
+                    eval_payload = dict(payload)
+                    known = self.db.get_athlete(sess["athlete_id"])
+                    if not eval_payload.get("sex") and known and known.get("sex"):
+                        eval_payload["sex"] = known["sex"]
+                    norm, log = normalize_vendor_payload(eval_payload)
+                    dirty = validate_dirty_data(norm)
+                    entry.update(status="validated" if dirty["passed"] else "blocked", dirty_data_gate=dirty, alignment_log=log)
+                    counts["validated" if dirty["passed"] else "blocked"] += 1
+                else:
+                    res = self.ingest_summary(payload)
+                    if res.get("deduplicated"):
+                        status = "duplicate"
+                        counts["duplicates"] += 1
+                    elif res.get("conflict"):
+                        status = "revision_conflict"
+                        counts["revision_conflicts"] += 1
+                    elif res.get("accepted"):
+                        status = "imported"
+                        counts["imported"] += 1
+                    else:
+                        status = "blocked"
+                        counts["blocked"] += 1
+                    entry.update(
+                        status=status,
+                        session_id=res.get("session_id") or res.get("existing_session_id"),
+                        dirty_data_gate=res.get("dirty_data_gate"),
+                        alignment_log=res.get("alignment_log", []),
+                    )
+            except (ValueError, TypeError, OverflowError) as exc:
+                entry.update(status="error", error=str(exc))
+                counts["errors"] += 1
+            out_sessions.append(entry)
+        return {
+            "adapter": parsed["adapter"],
+            "adapter_version": parsed["adapter_version"],
+            "validation_status": parsed["validation_status"],
+            "validation_status_label": parsed["validation_status_label"],
+            "production_api_status": parsed["production_api_status"],
+            "saved_to_db": bool(save_to_db),
+            "counts": counts,
+            "sessions": out_sessions,
+            "row_records": len(parsed["records"]),
+            "duplicate_rows_skipped": parsed["duplicate_rows_skipped"],
+            "revisions": parsed["revisions"],
+            "unknown_metrics": parsed["unknown_metrics"],
+            "warnings": parsed["warnings"],
+            "errors": parsed["errors"],
+        }
+
+    # ------------------------------------------------------------------
+    # P2-13 optional local pilot evaluation
+    # ------------------------------------------------------------------
+    def record_pilot_review(self, body: dict[str, Any]) -> dict[str, Any]:
+        aid = str(body.get("athlete_id") or "").strip()
+        sid_int = self.db._validate_positive_session_id(body.get("session_id"))
+        rule_version = ""
+        for s in self.db.get_sessions(aid, with_waveforms=False) if aid else []:
+            if s["id"] == sid_int:
+                rule_version = s.get("rule_version") or ""
+        nr = body.get("needs_review")
+        if isinstance(nr, str):
+            nr_l = nr.strip().lower()
+            nr = True if nr_l in ("true", "1", "yes") else (False if nr_l in ("false", "0", "no") else (None if nr_l == "" else nr))
+        rec = self.db.save_pilot_review_record(
+            pilot_id=str(body.get("pilot_id") or ""),
+            athlete_id=aid,
+            session_id=sid_int,
+            arm=str(body.get("arm") or ""),
+            reviewer_role=str(body.get("reviewer_role") or ""),
+            sample_frame=str(body.get("sample_frame") or ""),
+            review_started_at=body.get("review_started_at"),
+            review_ended_at=body.get("review_ended_at"),
+            needs_review=nr,
+            conclusion_code=str(body.get("conclusion_code") or ""),
+            reason_codes=body.get("reason_codes") or [],
+            retest_performed=bool(body.get("retest_performed")),
+            retest_linked_trial_index=body.get("retest_linked_trial_index"),
+            rule_version=rule_version,
+        )
+        return {"ok": True, "record": rec}
+
+    def export_pilot_evaluation(self, pilot_id: str, *, salt: str | None = None) -> dict[str, Any]:
+        pid = str(pilot_id or "").strip()
+        if not pid:
+            raise ValueError("请指定试点编号 pilot_id。")
+        records = self.db.list_pilot_review_records(pid)
+        if not records:
+            raise KeyError(f"试点 {pid} 尚无复核记录。")
+        sessions = []
+        for aid, sid in sorted({(r["athlete_id"], int(r["session_id"])) for r in records}):
+            ath = self.db.get_athlete(aid) or {}
+            analysis = self.get_athlete_analysis(aid, session_id=sid)
+            presc = analysis.get("prescription") or {}
+            counts = presc.get("summary_counts") or {}
+            cards = presc.get("diff_cards") or []
+            row = next((s for s in self.db.get_sessions(aid, with_waveforms=False) if s["id"] == sid), {})
+            sessions.append({
+                "athlete_id": aid,
+                "athlete_name": ath.get("name") or "",
+                "jersey": ath.get("jersey") or "",
+                "team": ath.get("team") or "",
+                "session_id": sid,
+                "test_date": analysis.get("test_date") or row.get("test_date") or "",
+                "rule_version": row.get("rule_version") or "",
+                "review_items": analysis.get("review_checklist") or [],
+                "decision_counts": {
+                    "pending": counts.get("pending", 0),
+                    "accepted": counts.get("accepted", 0),
+                    "rejected": counts.get("rejected", 0),
+                    "modified": counts.get("modified", 0),
+                    "actionable": counts.get("actionable_rules", 0),
+                },
+                "decision_reasons": [c.get("coach_reason") for c in cards
+                                     if c.get("coach_decision") in ("rejected", "modified") and c.get("coach_reason")],
+                "retests": [
+                    {"item_key": it.get("item_key"), "linked_trial_index": (it.get("resolution") or {}).get("linked_trial_index")}
+                    for it in (analysis.get("review_checklist") or [])
+                    if (it.get("resolution") or {}).get("retested")
+                ],
+            })
+        return pilot_eval.build_pilot_export(sessions, records, pilot_id=pid, salt=salt)
+
+
+VALID_SERVER_MODES = {"local_research", "public_demo", "production_readonly", "gateway"}
+
+
+def is_loopback_host(host: str) -> bool:
+    return str(host or "").strip().lower() in ("127.0.0.1", "localhost", "::1")
+
+
+def validate_server_security_config(
+    *,
+    host: str,
+    mode: str,
+    origin: str = "",
+    access_token: str = "",
+) -> dict[str, Any]:
+    """
+    Validates startup host, mode, CORS origin, and authentication boundary (P1-10).
+    Refuses exposing research or real-team data archives on non-loopback interfaces
+    without both an explicit non-wildcard Origin and a strong access token.
+    """
+    m = str(mode or "").strip().lower()
+    if m not in VALID_SERVER_MODES:
+        raise ValueError(f"未知运行模式 {mode!r}，可选: {', '.join(sorted(VALID_SERVER_MODES))}。")
+    loopback = is_loopback_host(host)
+    orig = str(origin or "").strip()
+    tok = str(access_token or "").strip()
+
+    if m in ("local_research", "production_readonly") and not loopback:
+        if not orig or orig == "*" or len(tok) < 16:
+            raise RuntimeError(
+                f"安全启动拦截：模式 {m} 监听非本机回环地址 ({host}) 时，禁止使用空白或通配符 FP_ORIGIN=*，"
+                "且必须配置不少于 16 位的 FP_ACCESS_TOKEN 访问凭据。若仅提供对外公开计算演示，请使用 FP_MODE=public_demo。"
+            )
+    return {
+        "host": host,
+        "loopback": loopback,
+        "mode": m,
+        "origin_policy": "wildcard" if orig == "*" else ("explicit" if orig else "same_host_only"),
+        "token_required": bool(tok),
+    }
+
+
+def make_handler(
+    service: WorkbenchService | None,
+    *,
+    gateway=None,
+    mode: str | None = None,
+    access_token: str | None = None,
+):
     gateway = gateway or Gateway()
-    commercial = service is None
+    if mode is not None:
+        eff_mode = str(mode).strip().lower()
+        if eff_mode not in VALID_SERVER_MODES:
+            raise ValueError(f"未知服务模式: {mode}")
+    else:
+        eff_mode = "gateway" if service is None else "local_research"
+
+    commercial = eff_mode in ("gateway", "public_demo") or service is None
+    readonly_mode = eff_mode == "production_readonly"
+    required_token = str(access_token if access_token is not None else os.getenv("FP_ACCESS_TOKEN", "")).strip()
 
     class WorkbenchHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
-            # Keep launcher silent / tidy
             pass
+
+        def _check_access_token(self) -> None:
+            if not required_token:
+                return
+            auth_hdr = str(self.headers.get("Authorization") or "").strip()
+            x_tok = str(self.headers.get("X-FP-Access-Token") or "").strip()
+            presented = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else x_tok
+            if not presented or presented != required_token:
+                raise GateError(401, "Unauthorized", "缺少有效的服务端访问凭据。")
+
+        def _require_writable_archive(self) -> None:
+            if commercial or service is None:
+                raise GateError(404, "Not Found", "当前公开演示/网关模式未开放团队数据库接口。")
+            if readonly_mode:
+                raise GateError(403, "Forbidden", "当前为受控只读服务模式 (production_readonly)，禁止写入、删除或修改数据库记录。")
 
         def _send_json(self, obj: Any, status: int = 200) -> None:
             data = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -1212,11 +2111,15 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                         "service": "force-plate-biomechanics-workbench",
                         "engine_mode": "deterministic-blackbox-api",
                         "version": APP_VERSION,
-                        "mode": "gateway" if commercial else "research",
+                        "mode": "gateway" if eff_mode == "gateway" else ("public_demo" if eff_mode == "public_demo" else ("production_readonly" if readonly_mode else "research")),
+                        "runtime_mode": eff_mode,
+                        "readonly": readonly_mode or commercial,
                         "standards_version": standards.VERSION,
+                        "rule_registry_version": rule_registry.RULE_REGISTRY_VERSION,
                         "has_progress_report": True,
                     })
 
+                self._check_access_token()
                 if gateway.get(self, path, commercial):
                     return
                 if path == "/api/v1/meta":
@@ -1225,9 +2128,11 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                             {"key": k, "label": v["label"], "code": v["code"]}
                             for k, v in NORM_LIBRARIES.items()
                         ],
-                    "standards_version": standards.VERSION,
-                    "standard_fields": standards.FIELDS,
-                    "overview_fields": athlete_overview.FIELDS,
+                        "standards_version": standards.VERSION,
+                        "rule_registry_version": rule_registry.RULE_REGISTRY_VERSION,
+                        "rules": rule_registry.list_rules(),
+                        "standard_fields": standards.FIELDS,
+                        "overview_fields": athlete_overview.FIELDS,
                         "subtype_catalog": list(SUBTYPE_CATALOG.values()),
                         "archetype_catalog": list(ARCHETYPE_CATALOG.values()),
                         "api_contract": {
@@ -1239,6 +2144,9 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                                 {"method": "POST", "path": "/api/v1/ingest/csv", "desc": "通道 A 批量 CSV 导入（逐行清洗、口径换算、脏数据拦截报告）"},
                                 {"method": "POST", "path": "/api/v1/ingest/waveform", "desc": "通道 B 双板 1000Hz Fz(t) 原始波形切分、冲量积分与 RB-YMFDXA/MBDI 多重分形协同解算"},
                                 {"method": "POST", "path": "/api/v1/prescription/decision", "desc": "记录教练对单条 Diff 覆写的采纳/驳回偏好用于规则调优"},
+                                {"method": "POST", "path": "/api/v1/ingest/vendor_export", "desc": "单模板第三方长表导出适配（仅本地合成样本验证，未接入生产 API）"},
+                                {"method": "POST", "path": "/api/v1/pilot/review", "desc": "记录试点独立复核（教练 A/B、裁决人、复核起止时间）"},
+                                {"method": "POST", "path": "/api/v1/pilot/export", "desc": "本地去标识化试点评估导出（不上传、不含姓名与波形）"},
                                 {"method": "GET", "path": "/api/v1/athletes/<id>/progress", "desc": "多场次纵向变化追踪：返回同协议折线序列、个人最佳 PB 与教练进步/退步报表"},
                                 {"method": "GET", "path": "/api/v1/export/latex?athlete_id=ATH_A", "desc": "导出 XeLaTeX 双语临床诊断评估源码 (.tex)"},
                             ],
@@ -1253,7 +2161,8 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                     athlete_id = unquote(parts[3])
                     norm_ov = qs.get("norm", [None])[0]
                     sid_ov = qs.get("session_id", [None])[0]
-                    return self._send_json(service.get_athlete_analysis(athlete_id, norm_override=norm_ov, session_id=sid_ov))
+                    vmode = qs.get("view_mode", ["recalculate"])[0]
+                    return self._send_json(service.get_athlete_analysis(athlete_id, norm_override=norm_ov, session_id=sid_ov, view_mode=vmode))
 
                 if path.startswith("/api/v1/athletes/") and path.endswith("/progress"):
                     parts = path.strip("/").split("/")
@@ -1332,27 +2241,38 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
             path = parsed.path
             try:
                 gateway.check_origin(self)
+                self._check_access_token()
                 body = self._read_json_body()
-                if gateway.post(self, path, body, service):
+                eff_svc_for_gateway = None if commercial else service
+                if gateway.post(self, path, body, eff_svc_for_gateway):
                     return
 
                 if path == "/api/v1/athletes":
+                    self._require_writable_archive()
                     ath = service.db.upsert_athlete(body)
                     return self._send_json({"athlete": ath})
 
                 if path == "/api/v1/ingest/summary":
-                    res = service.ingest_summary(body)
-                    return self._send_json(res, status=200 if res["accepted"] else 422)
+                    self._require_writable_archive()
+                    dedup_s = str(body.get("deduplicate", "")).lower() in ("true", "1", "yes")
+                    res = service.ingest_summary(body, deduplicate=dedup_s)
+                    status_code = 200 if res["accepted"] else (409 if res.get("conflict") else 422)
+                    return self._send_json(res, status=status_code)
 
                 if path == "/api/v1/ingest/group":
+                    save_db = str(body.get("save_to_db", True)).lower() not in ("false", "0", "no")
+                    if save_db:
+                        self._require_writable_archive()
+                    elif commercial or service is None:
+                        raise GateError(404, "Not Found", "未开放此接口。")
                     files = group_csv.from_archive(body["archive"]) if "archive" in body else body.get("files")
                     dedup = str(body.get("deduplicate", True)).lower() not in ("false", "0", "no")
-                    save_db = str(body.get("save_to_db", True)).lower() not in ("false", "0", "no")
                     result = service.ingest_group(files, dedup, save_db)
                     result.pop("athlete_reports", None)
                     return self._send_json(result)
 
                 if path == "/api/v1/ingest/csv":
+                    self._require_writable_archive()
                     csv_text = body.get("csv_text", "")
                     dedup = str(body.get("deduplicate", "")).lower() in ("true", "1", "yes")
                     fn = body.get("filename")
@@ -1360,16 +2280,20 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                     return self._send_json(service.ingest_csv_batch(csv_text, deduplicate=dedup, filename=fn, bw_kg_override=bw_ov))
 
                 if path == "/api/v1/ingest/partner_csv":
+                    save_db = str(body.get("save_to_db", "true")).lower() not in ("false", "0", "no")
+                    if save_db:
+                        self._require_writable_archive()
+                    elif commercial or service is None:
+                        raise GateError(404, "Not Found", "未开放此接口。")
                     csv_text = body.get("csv_text", "")
                     dedup = str(body.get("deduplicate", "")).lower() in ("true", "1", "yes")
-                    save_db = str(body.get("save_to_db", "true")).lower() not in ("false", "0", "no")
                     is_pref = str(body.get("is_prefiltered", "true")).lower() not in ("false", "0", "no")
                     light_sm = str(body.get("allow_light_smooth", "false")).lower() in ("true", "1", "yes")
                     bw_raw = body.get("bw_kg_override", body.get("bw_kg"))
                     bw_ov = float(bw_raw) if bw_raw not in (None, "") else None
                     ov = {
                         k: body[k]
-                        for k in ("athlete_id", "athlete_name", "test_type", "trial_index", "leg", "test_date", "sport_position", "team", "sex", "drop_cm")
+                        for k in ("athlete_id", "athlete_name", "test_type", "trial_index", "leg", "test_date", "sport_position", "team", "sex", "drop_cm", "external_session_id", "batch_id", "source_org")
                         if body.get(k) not in (None, "")
                     }
                     return self._send_json(
@@ -1386,6 +2310,7 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                     )
 
                 if path == "/api/v1/sessions/delete":
+                    self._require_writable_archive()
                     aid = str(body.get("athlete_id") or "").strip()
                     sid = body.get("session_id")
                     if not aid or sid in (None, "") or isinstance(sid, bool):
@@ -1400,46 +2325,58 @@ def make_handler(service: WorkbenchService | None, *, gateway=None):
                     return self._send_json({"deleted": True, "athlete_id": aid, "session_id": sid_int, "remaining_sessions": rem})
 
                 if path == "/api/v1/ingest/waveform":
+                    wants_save = str(body.get("save_to_session", "")).lower() in ("true", "1", "yes") and not body.get("demo_mode")
+                    if wants_save:
+                        self._require_writable_archive()
+                    elif commercial or service is None:
+                        raise GateError(404, "Not Found", "未开放此接口。")
                     return self._send_json(service.ingest_waveform(body))
 
                 if path == "/api/v1/prescription/decision":
-                    aid = str(body.get("athlete_id") or "").strip()
-                    rule_id = str(body.get("rule_id") or "").strip()
-                    st_val = str(body.get("status") or "").strip().lower()
-                    if not aid or not rule_id or st_val not in ("accepted", "rejected", "pending"):
-                        raise ValueError("请提供有效的运动员编号、规则节点与确认状态 (accepted/rejected)。")
-                    raw_sid = body.get("session_id")
-                    sid_val = int(raw_sid) if raw_sid not in (None, "") and not isinstance(raw_sid, bool) else None
-                    saved = service.db.save_coach_decision(
-                        athlete_id=aid,
-                        session_id=sid_val,
-                        rule_id=rule_id,
-                        status=st_val,
-                        reason=str(body.get("reason") or ""),
-                    )
-                    return self._send_json(saved)
+                    self._require_writable_archive()
+                    return self._send_json(service.record_prescription_decision(body))
 
                 if path == "/api/v1/prescription/sync":
-                    aid = str(body.get("athlete_id") or "").strip()
-                    if not aid:
-                        raise ValueError("请提供有效的运动员编号 athlete_id。")
-                    raw_sid = body.get("session_id")
-                    sid_val = int(raw_sid) if raw_sid not in (None, "") and not isinstance(raw_sid, bool) else None
-                    summary_obj = body.get("summary")
-                    if summary_obj is not None and not isinstance(summary_obj, dict):
-                        raise ValueError("同步摘要 summary 须为 JSON 对象。")
-                    log = service.db.log_plan_sync(
-                        athlete_id=aid,
-                        session_id=sid_val,
-                        summary=summary_obj or {},
-                        synced_by=str(body.get("synced_by") or "主教练作战屏"),
-                    )
-                    return self._send_json(log)
+                    self._require_writable_archive()
+                    return self._send_json(service.sync_prescription_plan(body))
+
+                if path == "/api/v1/review/resolve":
+                    self._require_writable_archive()
+                    return self._send_json(service.resolve_review_item(body))
+
+                if path == "/api/v1/ingest/vendor_export":
+                    save_db = str(body.get("save_to_db", True)).lower() not in ("false", "0", "no")
+                    if save_db:
+                        self._require_writable_archive()
+                    elif commercial or service is None:
+                        raise GateError(404, "Not Found", "未开放此接口。")
+                    amap = body.get("athlete_id_map")
+                    return self._send_json(service.ingest_vendor_export(
+                        body.get("files"),
+                        save_to_db=save_db,
+                        default_tz=str(body.get("default_tz") or "") or None,
+                        athlete_id_map=amap if isinstance(amap, dict) else None,
+                    ))
+
+                if path == "/api/v1/pilot/review":
+                    self._require_writable_archive()
+                    return self._send_json(service.record_pilot_review(body))
+
+                if path == "/api/v1/pilot/export":
+                    # Read-only local export: allowed in production_readonly, never in public demo/gateway.
+                    if commercial or service is None:
+                        raise GateError(404, "Not Found", "当前公开演示/网关模式未开放团队数据库接口。")
+                    salt = body.get("salt")
+                    return self._send_json(service.export_pilot_evaluation(
+                        str(body.get("pilot_id") or ""), salt=str(salt) if salt not in (None, "") else None,
+                    ))
 
                 return self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
             except GateError as exc:
                 return self._send_json(exc.payload, exc.status)
+            except KeyError as exc:
+                return self._send_json({"error": str(exc)}, status=404)
             except (ValueError, TypeError, OverflowError) as exc:
                 return self._send_json({"error": str(exc) if isinstance(exc,ValueError) else "请核对输入格式和单位。"}, status=422)
             except Exception as exc:
@@ -1454,11 +2391,45 @@ class _StrictThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = sys.platform != "win32"
 
 
-def run_server(host: str = "127.0.0.1", port: int = 18765, db_path: Path = DB_PATH, *, research=False) -> None:
-    service = WorkbenchService(db_path=db_path) if research else None
+def run_server(
+    host: str = "127.0.0.1",
+    port: int = 18765,
+    db_path: Path = DB_PATH,
+    *,
+    research: bool = False,
+    mode: str | None = None,
+    demo_db: bool = False,
+) -> None:
+    env_mode = os.getenv("FP_MODE", "").strip().lower()
+    if mode:
+        eff_mode = mode.strip().lower()
+    elif research:
+        eff_mode = "local_research"
+    elif env_mode:
+        eff_mode = env_mode
+    else:
+        eff_mode = "gateway"
+
+    origin_cfg = os.getenv("FP_ORIGIN", "")
+    token_cfg = os.getenv("FP_ACCESS_TOKEN", "")
+    validate_server_security_config(
+        host=host,
+        mode=eff_mode,
+        origin=origin_cfg,
+        access_token=token_cfg,
+    )
+
+    if eff_mode in ("local_research", "production_readonly"):
+        eff_db_path = (DATA_DIR / "demo_workbench.db") if (demo_db and db_path == DB_PATH) else db_path
+        service: WorkbenchService | None = WorkbenchService(db_path=eff_db_path, seed_demo=demo_db)
+    else:
+        service = None
     gate = Gateway()
-    httpd = _StrictThreadingHTTPServer((host, port), make_handler(service, gateway=gate))
-    print(f"[ForcePlate Workbench] Running at http://{host}:{port}", flush=True)
+    httpd = _StrictThreadingHTTPServer(
+        (host, port),
+        make_handler(service, gateway=gate, mode=eff_mode, access_token=token_cfg),
+    )
+    print(f"[ForcePlate Workbench] Running ({eff_mode}) at http://{host}:{port}", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -1468,7 +2439,10 @@ def run_server(host: str = "127.0.0.1", port: int = 18765, db_path: Path = DB_PA
 
 
 if __name__ == "__main__":
-    import os
     p = next((int(arg) for arg in sys.argv[1:] if arg.isdigit()), int(os.getenv("FP_PORT", "18765")))
-    run_server(host=os.getenv("FP_HOST", "127.0.0.1"), port=p,
-               research="--research" in sys.argv or os.getenv("FP_RESEARCH") == "1")
+    run_server(
+        host=os.getenv("FP_HOST", "127.0.0.1"),
+        port=p,
+        research="--research" in sys.argv or os.getenv("FP_RESEARCH") == "1",
+        demo_db="--demo" in sys.argv or os.getenv("FP_DEMO_DB") == "1",
+    )
