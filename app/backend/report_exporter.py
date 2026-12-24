@@ -182,6 +182,7 @@ def generate_latex_report(
         else f"近期波动探索分 = {gate_b_prob}\\%"
     )
     rule_ver = _tex_escape(diagnosis.get("standards", {}).get("version", "fp-rules-2026.12.20"))
+    percent_tex = r"\%"
     return f"""% !TEX program = xelatex
 \\documentclass[10pt,a4paper]{{article}}
 \\usepackage{{ctex}}
@@ -232,10 +233,10 @@ def generate_latex_report(
 \\midrule
 $\\text{{SQ}}_{{\\text{{rel}}}}$ & {_fmt_metric_tex(d['sq_rel'], ' BW')} & $\\text{{DL}}_{{\\text{{rel}}}}$ & {_fmt_metric_tex(d['dl_rel'], ' BW')} & $\\text{{IMTP}}_{{\\text{{rel}}}}$ & {_fmt_metric_tex(d['imtp_rel'], ' BW')} \\\\
 DSI & {_fmt_metric_tex(d['dsi'])} & BCR / PCR & {_fmt_metric_tex(d['bcr'])} & APR (H/K) & {_fmt_metric_tex(d['apr'])}{f" ({d['hk_ratio']})" if d['hk_ratio'] != '-' else ''} \\\\
-$\\eta_{{250}}$ & {_fmt_metric_tex(d['eta_250'], r'\\%')} & Peak RFD & {_fmt_metric_tex(d['rfd_peak'], ' N/s')} & EUR (CMJ/SJ) & {_fmt_metric_tex(d['eur'])} \\\\
+$\\eta_{{250}}$ & {_fmt_metric_tex(d['eta_250'], percent_tex)} & Peak RFD & {_fmt_metric_tex(d['rfd_peak'], ' N/s')} & EUR (CMJ/SJ) & {_fmt_metric_tex(d['eur'])} \\\\
 $\\text{{RSI}}_{{\\text{{mod}}}}$ & {_fmt_metric_tex(d['rsi_mod'], ' m/s')} & $\\text{{RSI}}_{{\\text{{DJ30}}}}$ (CT) & {_fmt_metric_tex(d['dj30_rsi_ft'])}{f" ({d['dj30_ct_ms']}ms)" if d['dj30_ct_ms'] != '-' else ''} & $\\Gamma_{{\\text{{DJ}}}}$ & {_fmt_metric_tex(d['gamma_dj'])} \\\\
-$\\text{{RSI}}_{{10/5}}$ & {_fmt_metric_tex(d['rsi_10_5'])} & $K_{{\\text{{rel}}}}$ & {_fmt_metric_tex(d['k_rel'], ' BW/m')} & $\\text{{SDI}}_{{10}}$ & {_fmt_metric_tex(d['sdi_10_pct'], r'\\%')} \\\\
-$\\text{{ILA}}_{{\\text{{RSI}}}}$ & {_fmt_metric_tex(d['ila_rsi_pct'], r'\\%')} & USR & {_fmt_metric_tex(d['usr'])} & $\\text{{TTS}}_{{30}}$ & {_fmt_metric_tex(d['tts_30_ms'], ' ms')} \\\\
+$\\text{{RSI}}_{{10/5}}$ & {_fmt_metric_tex(d['rsi_10_5'])} & $K_{{\\text{{rel}}}}$ & {_fmt_metric_tex(d['k_rel'], ' BW/m')} & $\\text{{SDI}}_{{10}}$ & {_fmt_metric_tex(d['sdi_10_pct'], percent_tex)} \\\\
+$\\text{{ILA}}_{{\\text{{RSI}}}}$ & {_fmt_metric_tex(d['ila_rsi_pct'], percent_tex)} & USR & {_fmt_metric_tex(d['usr'])} & $\\text{{TTS}}_{{30}}$ & {_fmt_metric_tex(d['tts_30_ms'], ' ms')} \\\\
 \\bottomrule
 \\end{{tabular}}
 \\end{{center}}
