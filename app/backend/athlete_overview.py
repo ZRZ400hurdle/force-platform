@@ -7,6 +7,9 @@ from .constants import G_ACCEL
 from .measurement_ratios import EXTRA_FIELDS
 from .standards import (
     OVERVIEW_ISO_SPECS,
+    VALD_FOOTBALL_QUARTILES,
+    VALD_NFL_POWER_QUARTILES,
+    VALD_TEAM_ISOMETRIC_RANGES,
     dj30_rsi_jh_limits,
     get_tier_pair,
     normalize_sex,
@@ -125,24 +128,38 @@ def _iso(n, raw, name):
 
 
 def build_overview(raw, n, d, framework, wave=None):
-    """Keep nulls in storage/API. The renderer alone draws nulls at the origin."""
+    """Keep missing measurements distinct from valid zero readings and ungraded values."""
     benchmarks = {item["key"]: item for item in framework["tier_benchmarks"]}
     sex = normalize_sex(n.get("sex"))
     sex_known = sex in ("male", "female")
     ref_sex = sex if sex_known else "male"
     rows = []
 
-    def add(key, value, unit, lims, basis, source, *, provisional=False, protocol="", ungraded_reason=None, reference_layer=None, reference_layer_label=None):
-        eff_reason = ungraded_reason or ("未分级，需补充性别资料" if lims is None and not sex_known else None)
-        eff_layer = reference_layer or ("demo_only" if provisional else "published_adapted_norm")
-        eff_layer_label = reference_layer_label or (
-            "演示/待校准线（仅观察，不驱动强制调量）" if provisional else "公开文献适配线（待本队校准）"
-        )
-        rows.append(dict(key=key, value=round(value, 5) if _positive(value) else None,
-                         unit=unit, limits=lims, basis=basis, source=source,
-                         provisional=provisional, protocol=protocol,
-                         reference_layer=eff_layer, reference_layer_label=eff_layer_label,
-                         **({"ungraded_reason": eff_reason} if eff_reason else {})))
+    def add_pool(target, key, value, unit, lims, basis, source, *, provisional=False,
+                 protocol="", group=None, ungraded_reason=None):
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not isfinite(value):
+            value = None
+        elif key != "sdi10" and (value < 0 or (value == 0 and key not in ("brake_lsi", "sl_dj_lsi"))):
+            value = None
+        if not ungraded_reason and lims is None and not sex_known:
+            ungraded_reason = "未分级，需补充性别资料"
+        layer, label = "coach_target", "项目参考线，待校准"
+        if provisional:
+            layer, label = "demo_only", "示意线，仅观察"
+        elif key == "dsi":
+            layer, label = "published_adapted_norm", "VALD 综述，训练方向参考"
+        row = dict(key=key, value=round(value, 10) if value is not None else None,
+                   unit=unit, limits=lims, basis=basis, source=source,
+                   provisional=provisional, protocol=protocol,
+                   reference_layer=layer, reference_layer_label=label)
+        if ungraded_reason:
+            row["ungraded_reason"] = ungraded_reason
+        if group:
+            row["group"] = group
+        target.append(row)
+
+    def add(*args, **kwargs):
+        add_pool(rows, *args, **kwargs)
 
     def limits(key):
         row = benchmarks[key]
@@ -165,10 +182,9 @@ def build_overview(raw, n, d, framework, wave=None):
             "30 cm 跌落跳的腾空时间 ÷ 触地时间", benchmarks["dj30_rsi_ft"]["source"], protocol="ft")
     else:
         jh_lims = dj30_rsi_jh_limits(None, sex=sex) if sex_known else None
-        ft_reg, ft_eli = get_tier_pair("dj30_rsi_ft", ref_sex)
-        jh_src = f"VALD/冠能 30 cm 跌落跳高度法统一固定刻度（由 FT/CT {ft_reg:g}/{ft_eli:g} 换算）"
+        jh_src = "缺少触地时间，按 210 / 185 ms 假设换算的 H/CT 示意线"
         add("rsi", d.get("dj30_rsi_jh"), "m/s", jh_lims, "30 cm 跌落跳的跳高（米）÷ 触地时间（秒）",
-            jh_src, provisional=False, protocol="jh")
+            jh_src, provisional=True, protocol="jh")
     sj_valid = n.get("sj_qc_status") in (None, "", "valid") and (n.get("sj_pre_dip_pct") or 0) <= 5
     akimbo = n.get("cmj_protocol") == "akimbo"
     eur = d.get("eur")
@@ -184,16 +200,16 @@ def build_overview(raw, n, d, framework, wave=None):
     elif eur is None and d.get("eur_legacy_ref") is not None:
         eur_ungraded = "测高方法未注明，仅保留参考值不分级"
     add("eur", eur, "", [eur_ref["regular_bounds"], eur_ref["elite_bounds"]],
-        "双脚叉腰下蹲跳 ÷ 同测高法静蹲跳（平衡区间指标，过高属静蹲跳偏弱而非更优）",
+        "双脚叉腰下蹲跳 ÷ 同测高法静蹲跳（平衡区间指标，结合两项绝对高度解读）",
         eur_ref["source"], protocol=eur_method_proto, ungraded_reason=eur_ungraded)
     hip, note, protocol = _iso(n, raw, "hip")
     support = n.get("hip_system_weight_n")
     weight_ratio = support / n["bw_n"] if _positive(support) else .25
     hip_spec = OVERVIEW_ISO_SPECS["hip_xsw"]
-    hip_lims = [round(x * weight_ratio, 4) for x in list(hip_spec[sex])] if sex_known else None
+    hip_lims = [round(x * weight_ratio, 10) for x in list(hip_spec[sex])] if sex_known else None
     add("hip", hip, "BW", hip_lims, note,
         hip_spec["source"] if support else "按支撑力约占体重 25% 示意，录入桥式起始支撑力或设定队内线后分级",
-        provisional=not bool(support), protocol="hip")
+        provisional=not bool(support) or protocol != "hip", protocol=protocol)
     sj_proto = n.get("sj_height_method") if n.get("sj_height_method") in ("impulse", "ft") else "sj"
     add("sj", n["sj_h_m"] * 100 if sj_valid and n.get("sj_h_m") else None, "cm", limits("sj_h_cm"),
         "静止半蹲后直接起跳的高度", benchmarks["sj_h_cm"]["source"], protocol=sj_proto)
@@ -205,7 +221,8 @@ def build_overview(raw, n, d, framework, wave=None):
         single = min(legs) / (n["cmj_h_m"] * 100) * 100
         desc = "较低侧" if len(legs) == 2 else "只测左侧" if left else "只测右侧"
         note = f"{desc} {min(legs):g} cm ÷ 双脚 {d['cmj_h_cm']:g} cm"
-    add("single", single, "%", [round(v * 100, 2) for v in limits("sl_dl_ratio")], note, benchmarks["sl_dl_ratio"]["source"])
+    add("single", single, "%", [round(v * 100, 2) for v in limits("sl_dl_ratio")], note,
+        benchmarks["sl_dl_ratio"]["source"], protocol=n.get("cmj_height_method") or "")
     ankle, note, protocol = _iso(n, raw, "ankle")
     if protocol in ("calf_iso_bw", "seated_ankle"):
         seated_spec = OVERVIEW_ISO_SPECS["ankle_seated_bw"]
@@ -239,11 +256,11 @@ def build_overview(raw, n, d, framework, wave=None):
     lsi_push = [round(100.0 - con_reg, 2), round(100.0 - con_eli, 2)]
     lsi_single = [round(100.0 - sl_reg, 2), round(100.0 - sl_eli, 2)]
     src_single = (
-        f"VALD 对称标准 · 低侧 ÷ 高侧（普通 ≥{lsi_single[0]:g}% / 精英 ≥{lsi_single[1]:g}%，"
+        f"单腿 IMTP 项目线 · 低侧 ÷ 高侧（普通 ≥{lsi_single[0]:g}% / 精英 ≥{lsi_single[1]:g}%，"
         f"与左右差 ≤{sl_reg:g}%/≤{sl_eli:g}% 等价）"
     )
     src_push = (
-        f"VALD 推蹬对称标准 · 低侧 ÷ 高侧（普通 ≥{lsi_push[0]:g}% / 精英 ≥{lsi_push[1]:g}%，"
+        f"双板向心峰值力项目线 · 低侧 ÷ 高侧（普通 ≥{lsi_push[0]:g}% / 精英 ≥{lsi_push[1]:g}%，"
         f"与左右差 ≤{con_reg:g}%/≤{con_eli:g}% 等价）"
     )
     for key, prefix, lsi_lims, lsi_src in (
@@ -261,44 +278,24 @@ def build_overview(raw, n, d, framework, wave=None):
                 if peaks:
                     value, note = _pair(*peaks, "BW")
                     note = "历史曲线采样估算 · " + note
-        add(key, value, "%", lsi_lims, note, lsi_src)
+        add(key, value, "%", lsi_lims, note, lsi_src,
+            provisional=note.startswith("历史曲线采样估算"),
+            protocol=n.get("cmj_protocol") if key == "push" else "")
     value, note = _pair(left, right, "cm")
     add("height", value or n.get("sl_cmj_lsi_pct"), "%", lsi_single,
         note or "设备报告的单腿跳高对称指数",
-        f"VALD 单腿对称标准 · 低侧 ÷ 高侧（普通 ≥{lsi_single[0]:g}% / 精英 ≥{lsi_single[1]:g}%，与左右差 ≤{sl_reg:g}%/≤{sl_eli:g}% 等价）")
+        f"单腿跳高项目线 · 低侧 ÷ 高侧（普通 ≥{lsi_single[0]:g}% / 精英 ≥{lsi_single[1]:g}%，与左右差 ≤{sl_reg:g}%/≤{sl_eli:g}% 等价）")
 
     # Coach-selectable extended metric pool (for custom 3-gon..N-gon radar assembly without cluttering default report)
     extra_ability = []
     extra_warning = []
 
-    def add_pool(target_list, key, value, unit, lims, basis, source, *, provisional=False, protocol="", group="other", allow_zero=False, ungraded_reason=None, reference_layer=None, reference_layer_label=None):
-        ok_v = (isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) and (value >= 0 if allow_zero else value > 0))
-        eff_reason = ungraded_reason or ("未分级，需补充性别资料" if lims is None and not sex_known else None)
-        eff_layer = reference_layer or ("demo_only" if provisional else "published_adapted_norm")
-        eff_layer_label = reference_layer_label or (
-            "演示/待校准线（仅观察，不驱动强制调量）" if provisional else "公开文献适配线（待本队校准）"
-        )
-        target_list.append(dict(
-            key=key,
-            value=round(value, 5) if ok_v else None,
-            unit=unit,
-            limits=lims,
-            basis=basis,
-            source=source,
-            provisional=provisional,
-            protocol=protocol,
-            group=group,
-            reference_layer=eff_layer,
-            reference_layer_label=eff_layer_label,
-            **({"ungraded_reason": eff_reason} if eff_reason else {}),
-        ))
-
-    dsi_val = None if d.get("imtp_is_proxy") else d.get("dsi")
+    dsi_val = None if d.get("imtp_is_proxy") or not akimbo else d.get("dsi")
     dsi_spec = benchmarks["dsi_measured"]
     add_pool(
         extra_ability, "dsi", dsi_val, "",
         [dsi_spec["regular_bounds"], dsi_spec["elite_bounds"]],
-        "CMJ 向心峰值力 ÷ IMTP 等长峰值力（0.60–0.80 为常规均衡参考；<0.60 提示快速发力/弹道空间，>0.80 提示最大力量空间，由专项教练决策）",
+        "叉腰 CMJ 向心峰值力 ÷ 实测 IMTP 等长峰值力，结合绝对力量判断训练方向",
         dsi_spec["source"],
         group="profile",
     )
@@ -405,25 +402,53 @@ def build_overview(raw, n, d, framework, wave=None):
     add_pool(
         extra_warning, "brake_lsi", brake_val, "%", lsi_brake,
         f"下蹲制动总冲量左右对称率（左右差 {abs(d['cmj_asym_ecc']):.1f}%，{brake_side}）" if d.get("cmj_asym_ecc") is not None else "下蹲制动总冲量对称率",
-        benchmarks["cmj_asym_ecc_abs"]["source"],
+        "制动总冲量项目线，100% 减去左右差绝对值",
         protocol="gross_impulse",
         group="warning",
     )
     ila_val = (100.0 - abs(d["ila_rsi_pct"])) if d.get("ila_rsi_pct") is not None else None
+    dj_lsi = [100 - v for v in get_tier_pair("ila_rsi_pct", ref_sex)]
     add_pool(
-        extra_warning, "sl_dj_lsi", ila_val, "%", lsi_single,
+        extra_warning, "sl_dj_lsi", ila_val, "%", dj_lsi,
         f"单腿 30 cm 跌落跳反应效率对称率（左右差 {d['ila_rsi_pct']:.1f}%，较弱侧 {d.get('weak_side', '—')}）" if d.get("ila_rsi_pct") is not None else "单腿跌落跳反应对称率",
-        benchmarks["ila_rsi_pct"]["source"],
+        "单腿反跳项目线，100% 减去反跳效率左右差绝对值",
         group="warning",
     )
-    sdi_v = max(0.0, float(d["sdi_10_pct"])) if isinstance(d.get("sdi_10_pct"), (int, float)) and isfinite(d["sdi_10_pct"]) else None
     add_pool(
-        extra_warning, "sdi10", sdi_v, "%", limits("sdi_10_pct"),
-        "十连跳（叉腰）后段相对前段垂直刚度衰减幅度（越低越稳）",
-        benchmarks["sdi_10_pct"]["source"],
-        group="warning",
-        allow_zero=True,
+        extra_warning, "sdi10", d.get("sdi_10_pct"), "%", limits("sdi_10_pct"),
+        "十连跳后段相对前段的刚度衰减率，负值表示后段上升",
+        benchmarks["sdi_10_pct"]["source"], group="warning",
     )
+
+    # Named cohorts are opt-in comparisons. Resolve ×SW from this session,
+    # including when restoring a previously saved reference choice.
+    football = sex == "male" and not n.get("external_load_kg")
+    for row in rows + extra_ability:
+        key = row["key"]
+        if football and (key == "sj" or (key == "cmj" and akimbo)
+                         or (key == "eur" and eur is not None and akimbo)):
+            row["comparisons"] = {
+                cohort: dict(label=f"VALD · {cohort} 美式橄榄球 P25 / P75",
+                             limits=list(metrics[key]),
+                             source="2024/25 男子样本，原表未标明测高法，仅比较分位位置")
+                for cohort, metrics in VALD_FOOTBALL_QUARTILES.items()
+            }
+        if football and key == "power" and akimbo and mcp_measured is not None:
+            row["comparisons"] = {
+                "NFL": dict(label="VALD · NFL 美式橄榄球 P25 / P75",
+                            limits=list(VALD_NFL_POWER_QUARTILES),
+                            source="VALD 常模说明表 1，男子 CMJ 相对峰值功率，仅限实测值")
+            }
+        if sex_known and ((key == "hip" and support and row["protocol"] == "hip")
+                          or (key == "ankle" and row["protocol"] == "standing")):
+            factor = weight_ratio if key == "hip" else 1.0
+            lo, hi = VALD_TEAM_ISOMETRIC_RANGES[key][sex]
+            basis_unit = "×SW，按本场支撑力换算" if key == "hip" else "×BW"
+            row["comparisons"] = {
+                "RSIT": dict(label="VALD · RSIT 团队项目上下界",
+                             limits=[round(v * factor, 10) for v in (lo, hi)],
+                             source=f"Natera 跑姿等长 {lo:g}–{hi:g} {basis_unit}，仅限相同动作姿势")
+            }
 
     return {
         "sex": sex,

@@ -496,11 +496,14 @@
 .ov-settings td,.ov-settings th { padding:7px; border-bottom:1px solid var(--border-hairline); text-align:left; vertical-align:top; }
 .ov-settings th { white-space:nowrap; }
 .ov-settings tbody th { min-width:136px; font-weight:600; color:var(--ink-primary); }
-.ov-settings td:nth-child(3) { color:var(--ov-green); }
-.ov-settings td:nth-child(4) { color:var(--ov-blue); }
-.ov-settings td:nth-child(-n+4) { white-space:nowrap; }
+.ov-settings .ov-green-cell { color:var(--ov-green); }
+.ov-settings .ov-blue-cell { color:var(--ov-blue); }
+.ov-settings td:not(:last-child) { white-space:nowrap; }
+.ov-settings select { display:block; max-width:100%; margin-bottom:5px; font:inherit; color:inherit; }
+.ov-axis-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(155px,1fr)); gap:4px 22px; padding-left:24px; font-size:12px; }
+.ov-axis-list li::marker { color:var(--cobalt); font-weight:700; }
 .ov-settings td:last-child { min-width:190px; }
-.ov-settings input { width:66px; padding:5px 3px; border:1px solid var(--border-hairline); background:var(--bg-subtle); color:inherit; border-radius:4px; }
+.ov-settings input { width:88px; padding:5px 3px; border:1px solid var(--border-hairline); background:var(--bg-subtle); color:inherit; border-radius:4px; }
 .ov-buttons,.ov-settings nav { justify-content:flex-start; margin:10px 0 4px; }
 .ov-settings a { color:var(--cobalt); font-size:12px; }
 .ov-column { overflow:hidden; border-top:2px solid var(--ov-green); }

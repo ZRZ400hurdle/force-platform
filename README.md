@@ -176,24 +176,11 @@ python -m unittest discover -s tests -v
 
 ## 运动员整体分析
 
-打开 `?view=overview`，选择队员和场次。两张图共享红色运动员线、绿色普通线和蓝色精英线。各轴单独换算，普通线在半径的 60%，精英线在 80%。成绩达标时向外延伸。超出图框的成绩只截断图形，保留真实读数。稳定时间越短越靠外，EUR 远离目标区间时向内收。缺测项以断轴与独立标记呈现，不按 0 绘图，不会进入优缺点或覆盖其他场次。
+打开 `?view=overview`，选择队员和场次。两张雷达图默认展示 8 项运动能力和 4 项对称与落地控制指标。点「自选指标」可以组合 3 项以上的多边形。绿色普通线和蓝色精英线分别位于标准半径 60% 和 80%。正向指标从原点到绿线按比例绘制，两线之间线性插值，超线按同一斜率外推。超出画布时整图等比缩放，缺测断轴。
 
-切换普通组或精英组会按所选目标重新分栏。除图中项目，也解读本场实际测得的杠铃、跳跃、制动等数据。选择「指标明细与参考线设置」可查看计算口径和修改两条线。本机按性别和测法保存设置，导出离线网页时保留当时生效的设置。带星号的示意线仅供观察，录入相应测量或设置适用的分界后再判级。
+打开「当前图指标明细与参考线设置」可查看实测、分档、标准半径和来源。项目目标可自定，适用项目也能选择 VALD 公开样本作对照。样本分位、DSI 和 EUR 仅供参考。按性别和测法在本机保存，导出离线网页时保留已用参考线与轴组合。
 
-### 指标与分组依据
-
-| 轴 | 采用的测法和参考线 |
-| --- | --- |
-| IMTP | 实测总峰值力除以静立体重力，沿用工作台两档标准。回归估计不参与 |
-| RSI | 30 cm 跌落跳采用[VALD 跳高与触地时间比](https://support.vald.com/hc/en-au/articles/59342932219289-Default-result-metrics-in-ForceDecks-iOS)。高度法的 1.20 和 1.68 m/s 是按[男子混合项目样本表 3](https://cdn.uksca.org.uk/assets/pdfs/UkscaIqPdfs/comparing-drop-jumps-with-105-repeated-jumps-to-measure-reactive-strength-index-637302405560399773.pdf)均值、均值加两倍标准差选取的工作台参考，女子暂作示意。只有腾空与触地时间比时使用原 FT/CT 线 |
-| EUR 与 SJ | EUR 采用同法叉腰 CMJ / 有效 SJ，按工作台区间解读。SJ 男子两条线取自 [VALD 橄榄球样本](https://valdperformance.com/news/understanding-the-eccentric-utilization-ratio-eur)的 NCAA 中位数及 NFL 第 75 百分位，女子沿用本地标准 |
-| 髋伸、踝伸 | [VALD 跑姿等长样本](https://valdperformance.com/news/run-specific-isometrics-what-i-have-changed-and-learned-since-2023)中男子用团队项目下界和精英田径参考，女子用团队区间两端作为训练目标。桥式髋伸按实际起始支撑力换算到 BW。缺支撑力时按[约 25% 体重](https://valdperformance.com/en/news/pre-season-assessments-and-monitoring)画示意线。坐姿踝伸另列，避免和跑姿混用 |
-| 单脚与双脚 CMJ | 左右均有时取较低跳高除以双脚叉腰跳高。只测一侧时注明侧别 |
-| 俯卧手压 | 按 [VALD ASH](https://support.vald.com/hc/en-au/articles/4999891912345-ForceDecks-Test-Protocol-Athletic-Shoulder-ASH-Test) 单臂 I 位记录净峰值力。100 和 150 N 为可替换的绘图示例，未经队内校准不分级 |
-| 30 cm 单腿落地稳定时间 | 两侧取较慢值。工作台两档上限为 1200 和 950 ms |
-| 单腿 IMTP、双脚 CMJ 两板峰值力、单腿 CMJ 高度 | 低侧 / 高侧 × 100%。90% 和 95% 是可配置训练目标，无法据此诊断或预测个人受伤概率 |
-
-[VALD 常模按年龄和性别匹配](https://support.vald.com/hc/en-au/articles/16120582173337-How-is-normative-data-calculated)。此处两档分界是工作台选取的训练对照。目前不连接 VALD Hub，未对个人做年龄分位匹配。新建测试可使用[汇总 CSV 示例](sample_data/athlete_overview.csv)，两行分别演示完整和部分实测。字段与波形要求见[双板接口说明](PARTNER_CSV_SPEC.md)。
+[查看 28 项分界、VALD 与冠能资料核验、特殊指标及坐标公式](STANDARDS.md#运动员整体分析雷达图)。新建测试可使用[汇总 CSV 示例](sample_data/athlete_overview.csv)，字段与波形要求见[双板接口说明](PARTNER_CSV_SPEC.md)。
 
 ## 教练视图
 

@@ -20,7 +20,9 @@ from copy import deepcopy
 import math
 from typing import Any
 
-RULE_REGISTRY_VERSION = "fp-rules-2026.12.21-v08"
+from .standards import OVERVIEW_ISO_SPECS, get_tier_spec
+
+RULE_REGISTRY_VERSION = "fp-rules-2026.12.24-v09"
 
 VALID_PURPOSES = {"tier_reference", "review_trigger", "safety_hold", "load_adjustment"}
 VALID_SOURCE_CATEGORIES = {"device_definition", "external_sample", "team_target", "project_assumption"}
@@ -61,6 +63,25 @@ def _status_label(source_category: str, evidence_status: str) -> str:
     return "标准力学定义已核实"
 
 
+def _tier_bounds(key: str, *, by_sex: bool = False) -> dict:
+    """Read the thresholds used by diagnosis and the radar when building a snapshot."""
+    bounds = {}
+    for sex in (("male", "female") if by_sex else ("male",)):
+        spec = get_tier_spec(key, sex)
+        for grade in ("regular", "elite"):
+            bounds[f"{sex}_{grade}" if by_sex else grade] = list(spec[grade])
+    return bounds
+
+
+def _rfd_bounds(key: str) -> dict:
+    bounds = {}
+    for sex in ("male", "female"):
+        green, blue = OVERVIEW_ISO_SPECS[key][sex]
+        bounds[f"{sex}_regular"] = [green, blue]
+        bounds[f"{sex}_elite"] = [blue, None]  # No upper cutoff.
+    return bounds
+
+
 _RAW_RULES: list[dict[str, Any]] = [
     {
         "metric_id": "cmj_h_cm",
@@ -70,16 +91,11 @@ _RAW_RULES: list[dict[str, Any]] = [
         "protocol": "双腿叉腰静立 >=0.8s 后原地反向跳，冲量-动量法主高度",
         "population": "成年/青年竞技运动员（按男女分档，缺失性别不判档）",
         "direction": "higher_is_better",
-        "bounds": {
-            "male_regular": [38.0, 49.0],
-            "male_elite": [49.0, 62.0],
-            "female_regular": [29.5, 38.0],
-            "female_elite": [38.0, 50.0],
-        },
+        "bounds": _tier_bounds("cmj_h_cm", by_sex=True),
         "bounds_inclusive": "普通达标: value >= regular[0]；精英达标: value >= elite[0]（含边界值）",
         "purpose": "tier_reference",
         "source_category": "project_assumption",
-        "citation_or_locator": "冲量-动量法公式见 Linthorne (2001) & ForceDecks Jump Height (Impulse-Momentum) 定义；38/49 cm 与 29.5/38 cm 分档为本项目设定的两档训练参考线，无单一公开跨项目常模原表",
+        "citation_or_locator": "冲量-动量法公式见 Linthorne (2001) & ForceDecks Jump Height (Impulse-Momentum) 定义；38/49 cm 与 30/38 cm 分档为本项目设定的两档训练参考线，无单一公开跨项目常模原表",
         "evidence_status": "pending_calibration",
         "purpose_note": "仅用于同测法（冲量法对冲量法）下的能力水平横向参考，不跨腾空法混判。",
     },
@@ -91,12 +107,7 @@ _RAW_RULES: list[dict[str, Any]] = [
         "protocol": "双腿叉腰反向跳，腾空时间法（屈髋收腿会高估高度）",
         "population": "成年/青年竞技运动员（按男女分档，缺失性别不判档）",
         "direction": "higher_is_better",
-        "bounds": {
-            "male_regular": [42.0, 54.0],
-            "male_elite": [54.0, 68.0],
-            "female_regular": [33.0, 43.0],
-            "female_elite": [43.0, 56.0],
-        },
+        "bounds": _tier_bounds("cmj_h_cm", by_sex=True),
         "bounds_inclusive": "普通达标: value >= regular[0]；精英达标: value >= elite[0]（含边界值）",
         "purpose": "tier_reference",
         "source_category": "project_assumption",
@@ -112,12 +123,7 @@ _RAW_RULES: list[dict[str, Any]] = [
         "protocol": "半蹲静止停顿 2 秒后纯向心蹬伸起跳",
         "population": "成年/青年竞技运动员（按男女分档，缺失性别不判档）",
         "direction": "higher_is_better",
-        "bounds": {
-            "male_regular": [34.0, 44.0],
-            "male_elite": [44.0, 57.0],
-            "female_regular": [26.5, 34.0],
-            "female_elite": [34.0, 45.0],
-        },
+        "bounds": _tier_bounds("sj_h_cm", by_sex=True),
         "bounds_inclusive": "普通达标: value >= regular[0]；精英达标: value >= elite[0]（含边界值）",
         "purpose": "tier_reference",
         "source_category": "project_assumption",
@@ -133,16 +139,11 @@ _RAW_RULES: list[dict[str, Any]] = [
         "protocol": "等长肌力架大腿中段拉，含体重的总峰值力口径",
         "population": "成年/青年竞技运动员（按男女分档，仅实测 IMTP 判档，深蹲回归代理不判档）",
         "direction": "higher_is_better",
-        "bounds": {
-            "male_regular": [3.80, 4.80],
-            "male_elite": [4.80, 6.00],
-            "female_regular": [3.05, 3.85],
-            "female_elite": [3.85, 4.90],
-        },
+        "bounds": _tier_bounds("imtp_rel_measured", by_sex=True),
         "bounds_inclusive": "普通达标: value >= regular[0]；精英达标: value >= elite[0]（含边界值）",
         "purpose": "tier_reference",
         "source_category": "project_assumption",
-        "citation_or_locator": "总峰值力与净力换算见 ForceDecks IMTP Gross/Net Peak Force 说明；3.80/4.80 BW 与 3.05/3.85 BW 为项目参考线，待校准",
+        "citation_or_locator": "总峰值力与净力换算见 ForceDecks IMTP Gross/Net Peak Force 说明；3.80/4.80 BW 与 3.20/4.05 BW 为项目参考线，待校准",
         "evidence_status": "pending_calibration",
         "purpose_note": "深蹲回归估算的代理 IMTP 必须标注“代理估算”，不按实测 IMTP 分档。",
     },
@@ -154,10 +155,7 @@ _RAW_RULES: list[dict[str, Any]] = [
         "protocol": "同日同协议（叉腰、同为冲量法或同为腾空法）CMJ 与合格 SJ 配对",
         "population": "性别无关发力特征结构比值（必须同时展示 CMJ 与 SJ 绝对跳高）",
         "direction": "target_window",
-        "bounds": {
-            "regular": [1.08, 1.30],
-            "elite": [1.12, 1.25],
-        },
+        "bounds": _tier_bounds("eur"),
         "bounds_inclusive": "平衡窗口: regular[0] <= value <= regular[1]；核心区间: elite[0] <= value <= elite[1]（含端点）",
         "purpose": "tier_reference",
         "source_category": "project_assumption",
@@ -173,10 +171,7 @@ _RAW_RULES: list[dict[str, Any]] = [
         "protocol": "双腿叉腰 CMJ 向心/动态总峰值力 ÷ 实测 IMTP 总峰值力",
         "population": "具备实测双腿 CMJ 与实测 IMTP 的运动员（代理 IMTP 另列，不混入本条）",
         "direction": "target_window",
-        "bounds": {
-            "regular": [0.60, 0.80],
-            "elite": [0.60, 0.80],
-        },
+        "bounds": _tier_bounds("dsi_measured"),
         "bounds_inclusive": "均衡参考区间: 0.60 <= value <= 0.80（<0.60 提示速度/弹道发力动用偏低，>0.80 提示最大力量储备空间）",
         "purpose": "tier_reference",
         "source_category": "external_sample",
@@ -192,10 +187,7 @@ _RAW_RULES: list[dict[str, Any]] = [
         "protocol": "双独立测力台同步采集叉腰 CMJ 制动阶段（最低速度点前）",
         "population": "双侧测力台有效试次（单板或含时间缺口试次不计算）",
         "direction": "lower_is_better",
-        "bounds": {
-            "regular": [0.0, 9.0],
-            "elite": [0.0, 6.0],
-        },
+        "bounds": _tier_bounds("cmj_asym_ecc_abs"),
         "bounds_inclusive": "普通参考档: value <= 9.0%；精英参考档: value <= 6.0%（含边界值）",
         "purpose": "tier_reference",
         "source_category": "project_assumption",
@@ -231,10 +223,7 @@ _RAW_RULES: list[dict[str, Any]] = [
         "protocol": "双独立测力台同步采集叉腰 CMJ 向心蹬伸阶段",
         "population": "双侧测力台有效试次",
         "direction": "lower_is_better",
-        "bounds": {
-            "regular": [0.0, 9.0],
-            "elite": [0.0, 5.0],
-        },
+        "bounds": _tier_bounds("cmj_asym_con_abs"),
         "bounds_inclusive": "普通参考档: value <= 9.0%；精英参考档: value <= 5.0%（含边界值）",
         "purpose": "tier_reference",
         "source_category": "project_assumption",
@@ -251,12 +240,11 @@ _RAW_RULES: list[dict[str, Any]] = [
         "population": "全部运动项目（保护线不因性别放宽）",
         "direction": "lower_is_better",
         "bounds": {
-            "regular": [400.0, 1150.0],
-            "elite": [400.0, 930.0],
+            **_tier_bounds("tts_30_ms"),
             "safety_hold_gt": 1300.0,
             "compound_hold": {"tts_gt_ms": 1150.0, "land_pf_bw_gt": 4.50},
         },
-        "bounds_inclusive": "普通达标: value <= 1150 ms；精英达标: value <= 930 ms；高冲击保护限制: value > 1300 ms（或 >1150 ms 且落地峰值 >4.50 BW）",
+        "bounds_inclusive": "普通达标: value <= 1150 ms；精英达标: value <= 880 ms；高冲击保护限制: value > 1300 ms（或 >1150 ms 且落地峰值 >4.50 BW）",
         "purpose": "safety_hold",
         "source_category": "project_assumption",
         "citation_or_locator": "连续 500ms ±5%BW 稳态通道法（Colby et al. / 稳态包络定义）；930/1150/1300 ms 为项目配置保护线，待校准",
@@ -271,12 +259,7 @@ _RAW_RULES: list[dict[str, Any]] = [
         "protocol": "30cm 跳箱双腿叉腰跌落跳（腾空时间 ÷ 触地时间口径）",
         "population": "成年/青年竞技运动员（按男女分档，缺失性别不判档）",
         "direction": "higher_is_better",
-        "bounds": {
-            "male_regular": [1.65, 2.45],
-            "male_elite": [2.45, 3.35],
-            "female_regular": [1.35, 2.02],
-            "female_elite": [2.02, 2.85],
-        },
+        "bounds": _tier_bounds("dj30_rsi_ft", by_sex=True),
         "bounds_inclusive": "普通达标: value >= regular[0]；精英达标: value >= elite[0]（含边界值）",
         "purpose": "tier_reference",
         "source_category": "project_assumption",
@@ -312,16 +295,11 @@ _RAW_RULES: list[dict[str, Any]] = [
         "protocol": "双腿叉腰 CMJ，固定 0–100 ms 制动时间窗（严禁由整段 EDRFD 代填）",
         "population": "成年/青年竞技运动员（按男女分档，缺失性别不判档）",
         "direction": "higher_is_better",
-        "bounds": {
-            "male_regular": [85.0, 135.0],
-            "male_elite": [135.0, 220.0],
-            "female_regular": [68.0, 108.0],
-            "female_elite": [108.0, 180.0],
-        },
+        "bounds": _rfd_bounds("cmj_ecc_rfd_100_kg"),
         "bounds_inclusive": "普通达标: value >= regular[0]；精英达标: value >= elite[0]（含边界值）",
         "purpose": "tier_reference",
         "source_category": "project_assumption",
-        "citation_or_locator": "固定时窗端点线性插值斜率定义；85/135 与 68/108 N/s/kg 为项目参考线，待校准",
+        "citation_or_locator": "固定时窗端点线性插值斜率定义；80/137 与 60/105 N/s/kg 为项目参考线，待校准",
         "evidence_status": "pending_calibration",
         "purpose_note": "与整段平均制动发力率 cmj_edrfd_n_s_kg 物理定义不同，分别建档、独立选轴。",
     },
@@ -333,16 +311,11 @@ _RAW_RULES: list[dict[str, Any]] = [
         "protocol": "双腿叉腰 CMJ 整段离心制动期",
         "population": "成年/青年竞技运动员（按男女分档，缺失性别不判档）",
         "direction": "higher_is_better",
-        "bounds": {
-            "male_regular": [80.0, 125.0],
-            "male_elite": [125.0, 200.0],
-            "female_regular": [64.0, 100.0],
-            "female_elite": [100.0, 165.0],
-        },
+        "bounds": _rfd_bounds("cmj_edrfd_kg"),
         "bounds_inclusive": "普通达标: value >= regular[0]；精英达标: value >= elite[0]（含边界值）",
         "purpose": "tier_reference",
         "source_category": "project_assumption",
-        "citation_or_locator": "整段离心减速 RFD 定义；80/125 与 64/100 N/s/kg 为项目参考线，待校准",
+        "citation_or_locator": "整段离心减速 RFD 定义；80/137 与 60/105 N/s/kg 为项目参考线，待校准",
         "evidence_status": "pending_calibration",
         "purpose_note": "随受试者下蹲时长变化，不可替代 0–100 ms 固定时窗 RFD。",
     },
@@ -355,10 +328,8 @@ _RAW_RULES: list[dict[str, Any]] = [
         "population": "成年/青年竞技运动员（按男女分档，缺失性别不判档）",
         "direction": "higher_is_better",
         "bounds": {
-            "100ms_male": [95.0, 150.0],
-            "150ms_male": [80.0, 128.0],
-            "200ms_male": [68.0, 110.0],
-            "250ms_male": [58.0, 95.0],
+            f"{ms}ms_{sex}": list(OVERVIEW_ISO_SPECS[f"imtp_rfd_{ms}_kg"][sex])
+            for ms in (100, 150, 200, 250) for sex in ("male", "female")
         },
         "bounds_inclusive": "普通达标: value >= regular[0]；精英达标: value >= elite[0]（含边界值）",
         "purpose": "tier_reference",
@@ -491,7 +462,7 @@ def evaluate_rule_value(
         else:
             st = "elite" if v <= eli[1] else ("regular" if v <= reg[1] else "above_regular")
     elif direction == "target_window" and reg and eli:
-        if eli[0] <= v <= eli[1]:
+        if metric_id != "dsi_measured" and eli[0] <= v <= eli[1]:
             st = "ideal_window"
         elif reg[0] <= v <= reg[1]:
             st = "balanced_window"

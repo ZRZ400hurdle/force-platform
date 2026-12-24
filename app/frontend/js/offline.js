@@ -65,10 +65,12 @@
           diagnosis.overview.selected_axes = window.AthleteOverview.getSelection();
         }
       }
+      const effectiveRules = rule_snapshot || diagnosis?.rule_snapshot;
       records.push({
         athlete: row.athlete, session_id, test_date, trajectory_3, diagnosis,
         prescription, waveforms, coach_brief, risk_radar, rtp_history, progress_report,
-        rule_version, rule_snapshot, review_checklist, session_metadata, view_mode,
+        rule_version: rule_version || effectiveRules?.registry_version,
+        rule_snapshot: effectiveRules, review_checklist, session_metadata, view_mode,
       });
     }
     const singleItems = single

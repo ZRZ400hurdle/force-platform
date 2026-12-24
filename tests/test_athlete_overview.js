@@ -22,14 +22,14 @@ test("empty readings stay null in data, render broken-axis markers without zero 
   assert.ok(ability.every(item=>item.value===null));
 });
 
-test("lower times, stronger symmetry and proportional ratios extend monotonically outward", () => {
+test("time and symmetry are directional, EUR folds around both window boundaries", () => {
   const testRow = (key,x,b,u="") => model({ability:[row(key,x,b,u)],warning:[]}).ability[0];
   assert.ok(testRow("tts",905,[1200,950]).radius > testRow("tts",1600,[1200,950]).radius);
   assert.equal(testRow("pull",95,[90,95],"%").grade,"elite");
   assert.equal(testRow("pull",90,[90,95],"%").radius,.6);
   assert.ok(testRow("pull",89.9,[90,92],"%").radius < .6);
 
-  // EUR is strictly monotonic & zero-kink linear outward (1.08 -> 0.60 green, 1.185 -> 0.80 blue, >1.30 far outside)
+  // Both ends of an EUR window must sit on the same reference ring.
   const eur = v => testRow("eur",v,[[1.08,1.30],[1.12,1.25]]);
   assert.equal(eur(1.20).grade,"elite");
   assert.equal(eur(1.28).grade,"regular");
@@ -37,14 +37,17 @@ test("lower times, stronger symmetry and proportional ratios extend monotonicall
   assert.match(eur(1.32).label,/偏高/);
   assert.match(eur(1.02).label,/偏低/);
   assert.equal(eur(1.08).radius,.6);
-  assert.equal(eur(1.185).radius,.8);
+  assert.equal(eur(1.185).radius,1);
+  assert.equal(eur(1.12).radius,.8);
+  assert.equal(eur(1.25).radius,.8);
+  assert.equal(eur(1.30).radius,.6);
   assert.ok(eur(.92).radius < eur(1.02).radius && eur(1.02).radius < .6);
-  assert.ok(eur(1.12).radius > .60 && eur(1.12).radius < .80, "EUR 1.12 sits between green 1.08 and blue 1.185");
-  assert.ok(eur(1.20).radius > .80 && eur(1.20).radius < eur(1.23).radius);
-  assert.ok(eur(1.23).radius < eur(1.32).radius);
-  assert.ok(eur(1.32).radius >= 1.0, "EUR 1.32 must extend far outside the 0.80 blue elite ring");
+  assert.ok(eur(1.20).radius > eur(1.23).radius && eur(1.23).radius > .8);
+  assert.ok(eur(1.32).radius < .6);
+  near(eur(1.10).radius, .70);
+  near(eur(1.275).radius, .70);
 
-  // Constant-step linearity verification across all 12 axes: equal increments yield equal radius steps
+  // The slope from green to blue continues beyond blue.
   const sj = v => testRow("sj",v,[34,44],"cm").radius;
   assert.ok(Math.abs((sj(39) - sj(34)) - (sj(49) - sj(44))) < 1e-9, "SJ axis must have zero slope kink");
 
@@ -215,5 +218,109 @@ test("sex-missing ungraded athlete renders full overview DOM without TypeError o
   } finally {
     delete global.document;
     delete global.window;
+  }
+});
+
+function near(a, b) {
+  assert.ok(Math.abs(a - b) < 1e-10, a + " vs " + b);
+}
+
+test("origin, two anchors, unbounded extension, reverse and signed measurements", () => {
+  for (const [x, expected] of [[0,0],[.34,.006],[17,.30],[34,.60],[36.5,.65],[44,.80],[64,1.20]]) {
+    near(proportionalRadius("sj", x, [34,44]), expected);
+  }
+  for (const [x, expected] of [[2300,.3],[1150,.6],[1015,.7],[880,.8],[610,1]]) {
+    near(proportionalRadius("tts", x, [1150,880]), expected);
+  }
+  near(proportionalRadius("pull",100,[91,94],"%"),1.2);
+  const m = model({ability:[
+    row("sdi10",-5,[16,10.5],"%"), row("brake_lsi",0,[91,94],"%"),
+    row("cmj",37.999,[38,49],"cm"), row("cmj",38,[38,49],"cm"),
+    row("cmj",49,[38,49],"cm"), row("tts",1150.0000000001,[1150,880],"ms")
+  ]}).ability;
+  assert.ok(m[0].present && m[0].radius > 1);
+  assert.ok(m[1].present && m[1].radius === 0);
+  assert.equal(m[2].label,"37.999 cm");
+  assert.deepEqual(m.slice(2).map(r => r.status), ["较差","普通","精英","较差"]);
+  assert.ok(m[2].radius < .6 && m[5].radius < .6);
+});
+
+test("SVG coordinates preserve actual distances for every polygon from 3 to 21 axes, including overlay overflow", () => {
+  const distance = (x,y) => Math.hypot(Number(x)-220,Number(y)-176);
+  for (let count=3; count<=21; count++) {
+    const ability = Array.from({length: count}, (_,i) => row("metric"+i, 10 + i, [8,18]));
+    const settings = Object.fromEntries(ability.map(r => ["male/"+r.key+"/",[20,30]]));
+    const pool = model({sex:"male",ability}, settings).ability;
+    const active = selectAxes(pool, [], ability.map(r => r.key).reverse());
+    const overlay = {label:"历史",byKey:new Map(ability.map((r,i) => [r.key,{value:i===0 ? 70 : 25}]))};
+    const svg = radar(active,"自选",overlay);
+    const points = cls => [...svg.matchAll(/<circle class="([^"]+)" cx="([^"]+)" cy="([^"]+)"/g)]
+      .filter(m => m[1]===cls).map(m => distance(m[2],m[3]));
+    const ring = cls => svg.split('class="ov-'+cls+'" points="')[1].split('"')[0]
+      .split(" ").map(pair => distance(...pair.split(",")));
+    const green = ring("regular"), blue = ring("elite");
+    const actual = points("ov-point"), other = points("ov-compare-point");
+    assert.equal(actual.length,count);
+    assert.equal(other.length,count);
+    near(Math.max(...other),116);
+    active.forEach(({value:x},i) => {
+      const index = count-1-i;
+      near(blue[i] / green[i],4/3);
+      if (x <= 20) near(actual[i] / green[i],x / 20);
+      else near((actual[i]-green[i])/(blue[i]-green[i]),(x-20)/10);
+      near((other[i]-green[i])/(blue[i]-green[i]),index===0 ? 5 : .5);
+    });
+  }
+});
+
+test("cohort bounds follow the session, do not label athletes elite, and cannot cross protocols", () => {
+  const hip = factor => ({...row("hip",.625,[.59,.68],"BW"),protocol:"hip",
+    comparisons:{RSIT:{limits:[2.2*factor,2.5*factor],label:"RSIT",source:"×SW"}}});
+  const get = r => model({sex:"male",ability:[r]}, {"male/hip/hip":"RSIT"}).ability[0];
+  const current = get(hip(.25)), later = get(hip(.30));
+  near(current.radius,.8);
+  assert.ok(later.radius < .6);
+  assert.equal(current.grade,"observation");
+  assert.equal(get({...hip(.25),comparisons:{}}).comparison,null);
+  assert.equal(get({...hip(.25),protocol:"other"}).comparison,null);
+  const dsi = model({sex:"male",ability:[row("dsi",.91,[[.6,.8],[.6,.8]])]},
+    {"male/dsi/":[[.7,.9],[.7,.9]]}).ability[0];
+  assert.equal(dsi.status,"高于 0.9（最大力量侧）");
+  const f = findings([current,dsi],"elite",{});
+  assert.deepEqual([f.good.length,f.weak.length,f.neutral.length],[0,0,2]);
+  for (const ov of [{value:.7},{value:.7,protocol:"other"},{value:.7,protocol:"hip",unit:"N"}]) {
+    const svg = radar([current,later,dsi],"对比",{label:"对照",byKey:new Map([["hip",ov]])});
+    assert.doesNotMatch(svg,/class="ov-compare-point"/);
+    assert.match(svg,/协议\/时窗不同未叠加/);
+  }
+});
+
+test("the bundled 28 axes and named cohorts use the same boundaries as their labels", () => {
+  const html=fs.readFileSync(path.join(__dirname,"..","力台教练详解-演示版.html"),"utf8");
+  const snap=JSON.parse(html.match(/id="snapshot-data" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+  const {overview, rule_snapshot} = snap.records.find(r=>r.athlete.id==="ATH_D").diagnosis;
+  assert.ok(snap.rule_version && snap.rule_version === rule_snapshot.registry_version);
+  const all = [...overview.ability,...overview.extra_ability,...overview.warning,...overview.extra_warning];
+  assert.equal(all.length,28);
+  for (const raw of all) {
+    const read = (value, settings={}) => model({sex:overview.sex,ability:[{...raw,value}]},settings).ability[0];
+    if (raw.key === "eur") {
+      for (const x of raw.limits[0]) near(read(x).radius,.6);
+      for (const x of raw.limits[1]) near(read(x).radius,.8);
+    } else {
+      const [g,b] = raw.key === "dsi" ? raw.limits[0] : raw.limits;
+      for (const fraction of [0,.25,.5,.75,1]) {
+        const x = fraction === 1 ? b : g + (b-g)*fraction;
+        near(read(x).radius,.6+.2*fraction);
+      }
+    }
+    for (const [cohort,ref] of Object.entries(raw.comparisons || {})) {
+      const [g,b] = ref.limits;
+      const settings = {[[overview.sex,raw.key,raw.protocol || raw.unit].join("/")]:cohort};
+      near(read(g,settings).radius,.6);
+      near(read((g+b)/2,settings).radius,.7);
+      near(read(b,settings).radius,.8);
+      assert.equal(read(b,settings).grade,"observation");
+    }
   }
 });

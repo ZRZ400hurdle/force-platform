@@ -73,7 +73,7 @@
 
 ## 运动员整体分析接口
 
-[汇总 CSV 模板](sample_data/athlete_overview.csv) 可直接试用。手工录入、`POST /api/v1/ingest/summary`、汇总 CSV 和 `POST /api/v1/diagnose` 使用相同字段。`GET /api/v1/meta` 的 `overview_fields` 说明扩展输入。详情及试算中的 `diagnosis.overview.ability` 固定八项，`warning` 固定四项，包含成绩、单位、来源、计算说明和默认参考线。数据库与 API 保留缺测为空，雷达绘图才取 0。
+[汇总 CSV 模板](sample_data/athlete_overview.csv) 可直接试用。手工录入、`POST /api/v1/ingest/summary`、汇总 CSV 和 `POST /api/v1/diagnose` 使用相同字段。`GET /api/v1/meta` 的 `overview_fields` 说明扩展输入。详情及试算中的 `diagnosis.overview.ability` 固定八项，`warning` 固定四项，包含成绩、单位、来源、计算说明和默认参考线。`extra_ability`、`extra_warning` 分别提供 13、3 个可选轴。适用轴的 `comparisons` 提供具名样本及双界值。缺测在 API 中保留为空，绘图断轴。有效的零值按实测定位。详见[雷达分界与测法](STANDARDS.md#运动员整体分析雷达图)。
 
 | 输入字段 | 使用约定 |
 | --- | --- |

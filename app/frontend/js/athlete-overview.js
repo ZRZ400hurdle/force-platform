@@ -44,12 +44,6 @@
     rsi: [
       "在这档落差下能兼顾反弹高度和接地节奏；可结合专项对快 SSC 的需求维持或进阶。",
       "反弹高度与触地时间的组合低于本档参考；可分开核查触地时长与反弹高度，由教练判断是否为专项所需能力。"],
-    eur: [
-      "CMJ / SJ 比值位于常规平衡参考区间（1.05–1.30），需结合绝对跳高前提判断是否为该专项最优发力特征。",
-      "CMJ / SJ 比值偏离常规平衡参考区间；具体取舍由专项教练结合项目对慢速 SSC 与纯向心启动的需求判定。"],
-    dsi: [
-      "动态力量指数处于 0.60–0.80 均衡参考区间，最大力量与起跳峰值出力配比相对平衡，最终方向由专项教练结合项目特征决定。",
-      "动态力量指数偏离 0.60–0.80 均衡区间（<0.60 提示快速发力/弹道侧空间，>0.80 提示最大力量侧空间），由专项教练结合运动员水平个性化决策。"],
     hip: [
       "在当前髋伸姿势下能稳定输出较高相对推力，可保持统一角度纵向追踪。",
       "当前伸髋输出低于参考线；先核对足跟位置与桥式起始支撑力，再由教练评估后链专项需求。"],
@@ -150,16 +144,17 @@
     memAxes: null,
   };
 
-  const getAxisSelection = (fallback = null) => {
+  const getAxisSelection = () => {
     if (uiState.memAxes) return { ...uiState.memAxes };
     try {
       const parsed = JSON.parse(localStorage.getItem(selectStorageKey));
       if (parsed && typeof parsed === "object") return parsed;
     } catch { /* file:// or restricted storage */ }
-    return fallback && typeof fallback === "object" ? { ...fallback } : {};
+    return {};
   };
   const saveAxisSelection = next => {
     uiState.memAxes = { ...next };
+    if (window.WorkbenchAPI.offline) return true;
     try { localStorage.setItem(selectStorageKey, JSON.stringify(next)); return true; } catch { return true; }
   };
 
@@ -194,136 +189,132 @@
     const saved = {};
     for (const row of allRawRows(data)) {
       const k = id(data, row);
-      if (valid(row, settings[k])) saved[k] = settings[k];
+      if (valid(row, settings[k]) || comparisonFor(row, settings[k])) saved[k] = settings[k];
     }
     return saved;
   }
 
-  // Unified zero-kink constant-step proportional radius mapping across ALL axes:
-  //   Green dashed ring (0.60) = gVal | Blue solid ring (0.80) = bVal | Ring step (0.20) = |bVal - gVal|
-  // For DSI ([0.60, 0.80]): Green ring = 0.60, Blue ring = 0.80 -> strictly 1:1 linear radius = value!
-  // For EUR: Green ring = reg_lo (1.08/1.05), Blue ring = elite_mid (1.185/1.175), strictly monotonic outward!
-  // For lower-is-better (TTS, SDI10): Green ring = reg_hi, Blue ring = elite_hi, lower values extend outward!
-  function proportionalRadius(key, v, limits, unitStr) {
+  // A single coordinate system for thresholds, measurements and overlays.
+  const GREEN = 0.60, BLUE = 0.80;
+  const lerp = (v, a, b, ra, rb) =>
+    v === a ? ra : v === b ? rb : ra + (rb - ra) * ((v - a) / (b - a));
+  const hasReading = (key, v) => finite(v) && (v > 0 || key === "sdi10" ||
+    (v === 0 && ["brake_lsi", "sl_dj_lsi"].includes(key)));
+
+  function proportionalRadius(key, v, limits) {
     const [base, top] = limits;
+    if (key === "eur") {
+      // Each side of the target interval has its own pair of anchors.
+      const [lo, hi] = base, [left, right] = top;
+      const center = (left + right) / 2;
+      if (v < lo) return GREEN * (v / lo);
+      if (v <= left) return lerp(v, lo, left, GREEN, BLUE);
+      if (v <= center) return lerp(v, left, center, BLUE, 1);
+      if (v <= right) return lerp(v, center, right, 1, BLUE);
+      if (v <= hi) return lerp(v, right, hi, BLUE, GREEN);
+      return GREEN * (hi / v);
+    }
+    // DSI uses two reference bounds, never two ability grades.
+    const [green, blue] = key === "dsi" ? base : limits;
     if (isLower(key)) {
-      const step = Math.max(1e-6, base - top);
-      const lowRingVal = base + 2 * step;
-      const r = v <= lowRingVal
-        ? 0.60 + 0.20 * ((base - v) / step)
-        : 0.20 * (lowRingVal / Math.max(1e-6, v));
-      return Math.min(1.05, Math.max(0.06, r));
+      if (v > green) return GREEN * (green / v);
+    } else if (v < green) {
+      return GREEN * (v / green);
     }
-    if (key === "dsi") {
-      const gVal = base[0];
-      const bVal = base[1];
-      const step = Math.max(1e-6, bVal - gVal);
-      const lowRingVal = gVal - 2 * step;
-      const r = lowRingVal > 0 && v < lowRingVal
-        ? 0.20 * (v / lowRingVal)
-        : 0.60 + 0.20 * ((v - gVal) / step);
-      return Math.min(1.05, Math.max(0.06, r));
-    }
-    const gVal = key === "eur" ? base[0] : base;
-    const bVal = key === "eur" ? (top[0] + top[1]) / 2 : top;
-    const step = Math.max(1e-6, bVal - gVal);
-    const lowRingVal = gVal - 2 * step;
-    let r;
-    if (lowRingVal > 0) {
-      if (v < lowRingVal) {
-        r = 0.20 * (v / lowRingVal);
-      } else if (v <= bVal || !(unitStr === "%" && key !== "single")) {
-        r = 0.60 + 0.20 * ((v - gVal) / step);
-      } else {
-        r = 0.80 + 0.20 * ((v - bVal) / Math.max(step, 100 - bVal));
-      }
-    } else {
-      r = v <= gVal
-        ? 0.60 * (v / Math.max(1e-6, gVal))
-        : 0.60 + 0.20 * ((v - gVal) / step);
-    }
-    return Math.min(1.05, Math.max(0.06, r));
+    return lerp(v, green, blue, GREEN, BLUE);
+  }
+
+  function comparisonFor(row, key) {
+    const options = row.comparisons;
+    if (typeof key !== "string" || !options || !Object.hasOwn(options, key)) return null;
+    return valid({ key: "cohort" }, options[key]?.limits) ? options[key] : null;
+  }
+
+  // A displayed value must remain on the same side of each line as the raw value.
+  function reading(v, limits) {
+    const rounded = fmt(v);
+    const anchors = [0, ...(limits || []).flat()];
+    return anchors.some(x => Math.sign(v - x) !== Math.sign(Number(rounded) - x))
+      ? String(v) : rounded;
   }
 
   function evaluateGrade(key, v, limits) {
     const [base, top] = limits;
     if (isLower(key)) {
-      const grade = v <= top + 1e-9 ? "elite" : v <= base + 1e-9 ? "regular" : "below";
+      const grade = v <= top ? "elite" : v <= base ? "regular" : "below";
       const gap = grade === "elite" ? 0 : v - (grade === "below" ? base : top);
       return { grade, gap, high: false };
     }
     if (key === "dsi") {
-      if (v >= base[0] - 1e-9 && v <= base[1] + 1e-9) {
-        return { grade: "regular", gap: 0, high: false };
+      if (v >= base[0] && v <= base[1]) {
+        return { grade: "observation", gap: 0, high: false };
       }
       const high = v > base[1];
       const gap = high ? v - base[1] : base[0] - v;
-      return { grade: "below", gap, high };
+      return { grade: "observation", gap, high };
     }
     if (key === "eur") {
-      const high = v > (top[0] + top[1]) / 2;
-      if (v >= top[0] - 1e-9 && v <= top[1] + 1e-9) {
+      if (v >= top[0] && v <= top[1]) {
         return { grade: "elite", gap: 0, high: false };
       }
-      if (v >= base[0] - 1e-9 && v <= base[1] + 1e-9) {
+      if (v >= base[0] && v <= base[1]) {
         const gap = v < top[0] ? top[0] - v : v - top[1];
         return { grade: "regular", gap, high: v > top[1] };
       }
       const gap = v < base[0] ? base[0] - v : v - base[1];
       return { grade: "below", gap, high: v > base[1] };
     }
-    const grade = v >= top - 1e-9 ? "elite" : v >= base - 1e-9 ? "regular" : "below";
+    const grade = v >= top ? "elite" : v >= base ? "regular" : "below";
     const gap = grade === "elite" ? 0 : (grade === "below" ? base : top) - v;
     return { grade, gap, high: false };
   }
 
   function evaluate(raw, custom) {
-    const edited = valid(raw, custom);
-    const limits = edited ? custom : raw.limits;
-    const hasLimits = valid(raw, limits);
+    const comparison = comparisonFor(raw, custom);
+    const edited = valid(raw, custom) && valid(raw, raw.limits);
+    const limits = comparison?.limits || (edited ? custom : raw.limits);
+    const scaleKey = comparison ? "cohort" : raw.key;
+    const hasLimits = Boolean(comparison) || valid(raw, limits);
     const meta = names[raw.key] || [raw.key, raw.key];
     const [short, title] = raw.protocol === "pogo_free" ? ["直腿 RSI", "自由直腿跳反应力量"] : meta;
     const v = raw.value;
-    const present = raw.key === "sdi10" ? (finite(v) && v >= 0) : (finite(v) && v > 0);
-    const provisional = !edited && raw.provisional;
+    const present = hasReading(raw.key, v);
+    const provisional = !edited && !comparison && raw.provisional;
     let radius = 0, grade = "missing", gap = 0, high = false;
+    let status = raw.ungraded_reason || "未测";
     if (present && !hasLimits) {
       grade = "ungraded";
-      radius = 0;
+      status = raw.ungraded_reason || "未分级，需补充性别资料";
     } else if (present) {
-      radius = proportionalRadius(raw.key, v, limits, raw.unit);
-      ({ grade, gap, high } = evaluateGrade(raw.key, v, limits));
-      if (provisional) grade = "observation";
+      radius = proportionalRadius(scaleKey, v, limits);
+      ({ grade, gap, high } = evaluateGrade(scaleKey, v, limits));
+      if (comparison) {
+        const [lo, hi] = limits;
+        status = custom === "RSIT"
+          ? (v < lo ? "低于样本区间" : v > hi ? "高于样本区间" : "样本区间内")
+          : (v < lo ? "低于 P25" : v >= hi ? "达到 P75 或以上" : "P25 至不足 P75");
+        grade = "observation";
+      } else if (provisional) {
+        grade = "observation";
+        status = "示意线，仅观察";
+      } else if (raw.key === "dsi") {
+        const [lo, hi] = limits[0];
+        status = v < lo ? `低于 ${lo}（快速发力侧）` : v > hi ? `高于 ${hi}（最大力量侧）` : "均衡参考区间内";
+      } else if (raw.key === "eur") {
+        status = grade === "elite" ? "内区间" : grade === "regular" ? "外区间内" : high ? "偏高" : "偏低";
+      } else {
+        status = { below: "较差", regular: "普通", elite: "精英" }[grade];
+      }
     }
-    const status = {
-      missing: raw.ungraded_reason || "未测",
-      ungraded: raw.ungraded_reason || "未分级，需补充性别资料",
-      observation: "仅展示",
-      below: raw.key === "eur"
-        ? (high ? "偏高（超平衡区）" : "偏低（低于平衡区）")
-        : raw.key === "dsi"
-          ? (high ? "高于 0.80（最大力侧）" : "低于 0.60（发力率侧）")
-          : "未达普通线",
-      regular: raw.key === "eur"
-        ? "合理平衡区"
-        : raw.key === "dsi"
-          ? "0.60–0.80 均衡参考"
-          : "达普通线",
-      elite: raw.key === "eur" ? "理想平衡区" : "达精英线",
-    }[grade];
-    const suffixTag = grade === "ungraded"
-      ? " 待补资料"
-      : raw.key === "eur" && present && grade === "below"
-        ? (high ? " 偏高" : " 偏低")
-        : raw.key === "dsi" && present && grade === "below"
-          ? (high ? " 力侧" : " 速侧")
-          : "";
-    const label = present ? fmt(v) + unit(raw.unit) + suffixTag : "未测";
+    const suffix = grade === "ungraded" ? " 待补资料" :
+      raw.key === "eur" && grade === "below" ? " " + status : "";
+    const label = present ? reading(v, limits) + unit(raw.unit) + suffix : "未测";
     return {
       ...raw, short, title, label, status, present, grade, radius, gap, high, limits, edited, provisional,
-      source: edited ? "本机队内自定线" : raw.source,
-      reference_layer: edited ? "coach_target" : (raw.reference_layer || (provisional ? "demo_only" : "published_adapted_norm")),
-      reference_layer_label: edited ? "教练目标线" : (raw.reference_layer_label || (provisional ? "演示/待校准线" : "公开文献适配线（待本队校准）")),
+      scaleKey, comparison: comparison ? custom : null,
+      source: comparison?.source || (edited ? "本机队内自定线" : raw.source),
+      reference_layer: comparison ? "published_cohort" : edited ? "coach_target" : (raw.reference_layer || (provisional ? "demo_only" : "coach_target")),
+      reference_layer_label: comparison?.label || (edited ? "教练目标线" : raw.reference_layer_label || (provisional ? "示意线，仅观察" : "项目参考线，待校准")),
     };
   }
 
@@ -350,15 +341,31 @@
     return picked.length >= 3 ? picked : defaultRows;
   }
 
-  const round = n => Math.round(n * 100) / 100;
+  function overlayReading(row, overlay) {
+    const other = overlay?.byKey?.get(row.key);
+    const value = other?.value;
+    let reason;
+    if (!hasReading(row.key, value)) reason = "未测";
+    else if ((row.protocol || "") !== (other.protocol || "") ||
+             (other.unit != null && row.unit !== other.unit)) reason = "协议/时窗不同未叠加";
+    else if (!row.comparison && !valid(row, row.limits)) reason = "待补资料";
+    if (reason) return { present: false, label: reason, radius: 0 };
+    return { present: true, value, label: reading(value, row.limits) + unit(row.unit),
+      radius: proportionalRadius(row.scaleKey, value, row.limits) };
+  }
 
   function radar(rows, heading, overlay = null) {
     const n = rows.length;
+    const dense = n >= 10;
+    const overlayByRow = overlay?.byKey ? rows.map(row => overlayReading(row, overlay)) : [];
+    // Fit the entire chart at once. Clamping a point would break its distance to both rings.
+    const extent = Math.max(1, ...rows.map(r => r.radius), ...overlayByRow.map(r => r.radius));
+    const scale = 116 / extent;
     function point(i, r) {
       const angle = 2 * Math.PI * i / n;
-      return [round(220 + Math.sin(angle) * r), round(176 - Math.cos(angle) * r)];
+      return [220 + Math.sin(angle) * r, 176 - Math.cos(angle) * r];
     }
-    const coords = fraction => rows.map((row, i) => point(i, 116 * (fraction ?? row.radius)).join(",")).join(" ");
+    const coords = fraction => rows.map((_, i) => point(i, scale * fraction).join(",")).join(" ");
     const polygon = (style, r) => `<polygon class="ov-${style}" points="${coords(r)}"/>`;
 
     // V10: Build broken-axis contiguous segments so missing/ungraded axes NEVER connect through 0.
@@ -394,76 +401,59 @@
     const rowPlottable = rows.map(row => Boolean(row.present && row.grade !== "ungraded"));
     const athleteSvg = brokenSeriesSvg(
       rowPlottable,
-      i => point(i, 116 * rows[i].radius),
+      i => point(i, scale * rows[i].radius),
       "ov-athlete",
       "ov-athlete-segment"
     );
 
-    // Optional overlay comparison polygon (historical session or teammate) mapped on the EXACT same proportional scale!
     let overlaySvg = "";
-    const overlayByRow = [];
-    if (overlay && overlay.byKey) {
-      const ovFlags = [];
-      for (let i = 0; i < n; i++) {
-        const row = rows[i];
-        const ovRow = overlay.byKey.get(row.key);
-        const ovVal = ovRow?.value;
-        const protoOk = !row.protocol || !ovRow?.protocol || row.protocol === ovRow.protocol;
-        const hasValidLims = valid(row, row.limits);
-        const rawPresent = ovRow ? (row.key === "sdi10" ? (finite(ovVal) && ovVal >= 0) : (finite(ovVal) && ovVal > 0)) : false;
-        const ovPresent = rawPresent && protoOk && hasValidLims;
-        const ovRadius = ovPresent ? proportionalRadius(row.key, ovVal, row.limits, row.unit) : 0;
-        const [ox, oy] = point(i, 116 * ovRadius);
-        ovFlags.push(ovPresent);
-        const ovLabel = ovPresent
-          ? fmt(ovVal) + unit(row.unit)
-          : (rawPresent && !protoOk ? "协议/时窗不同未叠加" : (rawPresent && !hasValidLims ? "待补资料" : "未测"));
-        overlayByRow.push({ present: ovPresent, value: ovVal, label: ovLabel, x: ox, y: oy });
-      }
-      const ovShape = brokenSeriesSvg(
-        ovFlags,
-        i => [overlayByRow[i].x, overlayByRow[i].y],
-        "ov-compare",
-        "ov-compare-segment"
-      );
-      const dots = overlayByRow.filter(o => o.present).map(o =>
-        `<circle class="ov-compare-point" cx="${o.x}" cy="${o.y}" r="3.8"/>`
-      ).join("");
+    if (overlayByRow.length) {
+      const ovPoint = i => point(i, scale * overlayByRow[i].radius);
+      const ovShape = brokenSeriesSvg(overlayByRow.map(o => o.present), ovPoint,
+        "ov-compare", "ov-compare-segment");
+      const dots = overlayByRow.map((o, i) => {
+        if (!o.present) return "";
+        const [x, y] = ovPoint(i);
+        return `<circle class="ov-compare-point" cx="${x}" cy="${y}" r="3.8"><title>${escape(overlay.label)} · ${escape(o.label)}</title></circle>`;
+      }).join("");
       overlaySvg = `${ovShape}<g class="ov-compare-dots">${dots}</g>`;
     }
 
-    return `<svg class="ov-chart" viewBox="0 0 440 352" role="img" aria-label="${escape(heading)} · ${n} 项，已测 ${rowPlottable.filter(Boolean).length} 项">
-      <title>${escape(heading)} · 各轴按实测数值同比例向外绘制，缺测项以断轴与独立标记呈现，不按 0 绘图</title>
-      <g class="ov-grid">${[1, .8, .6, .4, .2].map(r => polygon("ring", r)).join("")}
+    return `<svg class="ov-chart" data-extent="${extent}" viewBox="0 0 440 352" role="img" aria-label="${escape(heading)} · ${n} 项，已测 ${rowPlottable.filter(Boolean).length} 项">
+      <title>${escape(heading)} · 各轴按绿蓝参考线分段定位，缺测与未分级项断轴</title>
+      <g class="ov-grid">${[1, BLUE, GREEN, .4, .2].map(r => polygon("ring", r)).join("")}
         ${rows.map((row, i) => {
           const [x, y] = point(i, 116);
           const missingCls = rowPlottable[i] ? "ov-spoke" : "ov-spoke ov-spoke-missing";
           return `<line class="${missingCls}" x1="220" y1="176" x2="${x}" y2="${y}"/>`;
         }).join("")}
       </g>
-      ${polygon("regular", .60)}${polygon("elite", .80)}${overlaySvg}${athleteSvg}
+      ${polygon("regular", GREEN)}${polygon("elite", BLUE)}${overlaySvg}${athleteSvg}
       ${rows.map((row, i) => {
         const angle = 2 * Math.PI * i / n;
         const cos = Math.cos(angle);
         const labelR = Math.abs(cos) > 0.88 ? 144 : (n >= 9 ? 156 : 152);
         const isPlotted = rowPlottable[i];
-        const [x, y] = point(i, isPlotted ? row.radius * 116 : 116);
+        const [x, y] = point(i, isPlotted ? row.radius * scale : 116);
         const [tx, ty] = point(i, labelR);
         const ovInfo = overlayByRow[i];
-        const tip = row.title + " · " + row.label +
+        const tip = row.title + " · " + (row.present ? row.value + unit(row.unit) : "未测") +
+          " · " + row.status + (isPlotted ? ` · 绿/蓝线 ${referencePair(row).map(v => Array.isArray(v) ? v.join("–") : v).join(" / ")} · 半径 ${fmt(row.radius * 100)}%` : "") +
           (ovInfo ? ` ｜ 对比(${overlay.label}): ${ovInfo.label}` : "") +
-          (row.present ? " · " + row.basis : " · 断轴未计 0");
+          (row.present ? " · " + (row.basis || "") : " · 断轴未计 0");
         const pointMarkup = isPlotted
           ? `<circle class="ov-point" cx="${x}" cy="${y}" r="4.4"/>`
           : `<circle class="ov-point-missing" cx="${x}" cy="${y}" r="3.2" data-missing-axis="true"/>`;
         return `<g class="ov-axis" data-key="${row.key}" data-grade="${row.grade}" data-high="${row.high ? "true" : "false"}" data-missing="${isPlotted ? "false" : "true"}">
           <title>${escape(tip)}</title>
           ${pointMarkup}
-          <text x="${tx}" y="${ty - 3}">${escape(row.short)}</text>
-          <text class="ov-reading" x="${tx}" y="${ty + 14}">${escape(row.label)}${row.present && row.provisional ? "*" : ""}</text>
+          <text x="${tx}" y="${ty - 3}">${dense ? i + 1 : escape(row.short)}</text>
+          ${dense ? "" : `<text class="ov-reading" x="${tx}" y="${ty + 14}">${escape(row.label)}${row.present && (row.provisional || row.comparison) ? "*" : ""}</text>`}
         </g>`;
       }).join("")}
-    </svg>`;
+    </svg>
+    ${dense ? `<ol class="ov-axis-list">${rows.map(r => `<li>${escape(r.short)} · ${escape(r.label)}${r.provisional || r.comparison ? "*" : ""}</li>`).join("")}</ol>` : ""}
+    ${extent > 1 ? `<p>本图含超出标准外圈的点，参考线和所有实测点已等比缩放。最外点的标准半径为 ${fmt(extent * 100)}%。</p>` : ""}`;
   }
 
   function pickerPanel(kind, allRows, activeKeys, isOpen) {
@@ -491,7 +481,7 @@
                 return `<label class="ov-chip ${checked ? "is-checked" : ""} ${r.present ? "" : "is-missing"}" for="${cid}">
                   <input type="checkbox" id="${cid}" name="axis" value="${escape(r.key)}" ${checked ? "checked" : ""}>
                   <span class="ov-chip-name">${escape(r.short)}</span>
-                  <small class="ov-chip-val">${escape(r.present ? fmt(r.value) + unit(r.unit) : "未测")}</small>
+                  <small class="ov-chip-val">${escape(r.label)}</small>
                 </label>`;
               }).join("")}
             </div>
@@ -546,23 +536,6 @@
     const find = key => rows.find(r => r.key === key && r.present);
     const below = key => find(key)?.grade === "below";
     const pass = key => ["elite", "regular"].includes(find(key)?.grade);
-    if (row.key === "eur") {
-      const hiLim = fmt(row.grade === "below" ? row.limits[0][1] : row.limits[1][1]);
-      if (row.high && shortfall) {
-        return `下蹲借力比高于常规平衡上界（>${hiLim}），呈现较强的慢速拉长-缩短借力特征，或静蹲跳相对偏低；是否需要调整由专项教练结合跳高前提与项目特征定夺。`;
-      }
-      if (below("sj") && !shortfall) {
-        return "CMJ 与 SJ 比值处于参考区间内，但静蹲跳绝对高度仍低于普通线，建议结合两项绝对高度综合评估。";
-      }
-    }
-    if (row.key === "dsi") {
-      if (shortfall && row.high) {
-        return "DSI > 0.80：起跳动态峰值力已占等长最大拉力的 80% 以上，提示最大力量储备侧空间更大；具体是否增加大力量比例交由专项教练结合项目决定。";
-      }
-      if (shortfall && !row.high) {
-        return "DSI < 0.60：等长最大力量储备相对充裕，动态起跳峰值占比偏低，提示快速发力率 / 弹道动用侧空间更大；精英力量型运动员常见此特征，由教练个性化取舍。";
-      }
-    }
     if (row.key === "sj" && shortfall && pass("imtp")) {
       return "等长拉力已达标，停稳后的起跳高度仍有差距，可结合 100–200 ms 发力率排查快速起动转化。";
     }
@@ -588,21 +561,13 @@
     const pw = byKey.get("power");
     const chips = [];
     if (dsi?.present && Array.isArray(dsi.limits?.[0])) {
-      const tag = dsi.value < dsi.limits[0][0]
-        ? "低于 0.60（偏重快速发力/弹道空间）"
-        : dsi.value > dsi.limits[0][1]
-          ? "高于 0.80（偏重最大力量空间）"
-          : "0.60–0.80 常规均衡参考";
-      chips.push(`<div><span>DSI 动态力量指数</span><b>${fmt(dsi.value)}</b><small>${tag}</small></div>`);
+      chips.push(`<div><span>DSI 动态力量指数</span><b>${escape(dsi.label)}</b><small>${dsi.limits[0].join("–")} · ${escape(dsi.status)}</small></div>`);
     }
-    if (eur?.present && Array.isArray(eur.limits?.[0])) {
-      const cmjNote = cmj?.present ? ` · CMJ ${fmt(cmj.value)} cm 前提下` : "";
-      const tag = eur.value < eur.limits[0][0]
-        ? "低于 1.05（纯向心/起动占比偏高）"
-        : eur.value > eur.limits[0][1]
-          ? "高于 1.30（慢速 SSC 借力占比偏高）"
-          : "1.05–1.30 常规平衡参考（理想 1.10–1.25）";
-      chips.push(`<div><span>EUR 借力比（CMJ / SJ）</span><b>${fmt(eur.value)}</b><small>${tag}${cmjNote}</small></div>`);
+    if (eur?.present && eur.comparison) {
+      chips.push(`<div><span>EUR 借力比（CMJ / SJ）</span><b>${escape(eur.label)}</b><small>${escape(eur.comparison)} · P25 / P75 为 ${eur.limits.join(" / ")} · ${escape(eur.status)}</small></div>`);
+    } else if (eur?.present && Array.isArray(eur.limits?.[0])) {
+      const cmjNote = cmj?.present ? ` · CMJ ${escape(cmj.label)}` : "";
+      chips.push(`<div><span>EUR 借力比（CMJ / SJ）</span><b>${reading(eur.value, eur.limits)}</b><small>外区间 ${eur.limits[0].join("–")}，内区间 ${eur.limits[1].join("–")} · ${escape(eur.status)}${cmjNote}</small></div>`);
     }
     if (pf?.present && pw?.present && pf.grade !== "ungraded" && pw.grade !== "ungraded") {
       const pfOk = pf.grade === "regular" || pf.grade === "elite";
@@ -632,22 +597,24 @@
         neutral.push(`${row.title} ${fmt(row.value)}${unit(row.unit)}（未登记性别，暂不按男女参考线判级）。`);
         continue;
       }
+      if (row.comparison || isRange(row.key)) {
+        neutral.push(`${row.title} ${reading(row.value, row.limits)}${unit(row.unit)} · ${row.comparison ? row.reference_layer_label + " · " : ""}${row.status}。`);
+        continue;
+      }
       if (row.provisional) {
         const note = {
           press: "保持单臂伸直，肩膀不耸起，按同一手位复测，比较左右臂和个人历次成绩。",
           hip: "保留桥式起始支撑力再换算目标，避免把足跟位置改变带来的差异当成力量变化。",
           ankle: "坐姿提踵应在相同膝角和固定方式下比较，避免套用站姿踝伸目标。",
-          rsi: row.protocol === "pogo_free" ? "取现场选中的反弹逐跳复算，单独比较同测法成绩。" : "保持同一箱高，记录触地时间和反弹高度。当前示意线取自男子样本。",
+          rsi: row.protocol === "pogo_free" ? "取现场选中的反弹逐跳复算，单独比较同测法成绩。" : "保持同一箱高，记录触地时间和反弹高度。当前示意线使用假定的触地时间。",
         }[row.key];
         neutral.push(row.title + " " + row.label + "。" + (note || ""));
         continue;
       }
-      const shortfall = row.key === "dsi"
-        ? row.grade === "below"
-        : (row.grade === "below" || (advanced && row.grade === "regular"));
+      const shortfall = row.grade === "below" || (advanced && row.grade === "regular");
       const target = row.grade === "below" ? "普通" : "精英";
-      const extra = shortfall && row.gap > 0 && row.key !== "dsi" ?
-        " · 距" + target + "线差 " + fmt(row.gap) + (row.unit === "%" ? " 个百分点" : unit(row.unit)) : "";
+      const extra = shortfall && row.gap > 0 ?
+        " · 距" + target + "线差 " + (Number(fmt(row.gap)) ? fmt(row.gap) : Number(row.gap.toPrecision(3))) + (row.unit === "%" ? " 个百分点" : unit(row.unit)) : "";
       const value = row.label + " · " + row.status + extra;
       const detail = row.basis && (["pull", "push", "height", "single", "tts", "brake_lsi", "sl_dj_lsi"].includes(row.key)) ? row.basis : "";
       (shortfall ? weak : good).push({
@@ -686,7 +653,7 @@
     };
     for (const m of diag?.standards?.tier_benchmarks || []) {
       if (!finite(m.value) || !Object.hasOwn(additional, m.key)) continue;
-      if (m.grade === "ungraded") continue;
+      if (m.grade?.startsWith("ungraded") || m.meets_regular == null || m.meets_elite == null) continue;
       if (skipMap[m.key] && selectedKeys.has(skipMap[m.key])) continue;
       if (m.key === "mcp_w_kg" && diag.derived?.mcp_is_est) continue;
       if (["cmj_h_cm", "mcp_w_kg", "rsi_mod", "cmj_asym_ecc_abs"].includes(m.key) && diag.normalized_input?.cmj_protocol !== "akimbo") continue;
@@ -717,7 +684,9 @@
   const sources = [
     ["VALD 常模分组", "https://support.vald.com/hc/en-au/articles/16120582173337-How-is-normative-data-calculated"],
     ["ForceDecks 指标", "https://support.vald.com/hc/en-au/articles/59342932219289-Default-result-metrics-in-ForceDecks-iOS"],
+    ["NFL 功率分位表", "https://valdperformance.com/news/what-are-norms-and-normative-data"],
     ["SJ 与 EUR 样本", "https://valdperformance.com/news/understanding-the-eccentric-utilization-ratio-eur"],
+    ["DSI 训练方向", "https://www.valdperformance.com/news/research-summary-what-is-the-dynamic-strength-index"],
     ["跑姿髋踝等长", "https://valdperformance.com/news/run-specific-isometrics-what-i-have-changed-and-learned-since-2023"],
     ["髋伸起始支撑力", "https://valdperformance.com/en/news/pre-season-assessments-and-monitoring"],
     ["30 cm 反跳样本", "https://cdn.uksca.org.uk/assets/pdfs/UkscaIqPdfs/comparing-drop-jumps-with-105-repeated-jumps-to-measure-reactive-strength-index-637302405560399773.pdf"],
@@ -727,38 +696,51 @@
     ["左右差的解释范围", "https://pubmed.ncbi.nlm.nih.gov/33770741/"],
   ];
 
-  function targets(data, rows, offline, overlay = null) {
-    const cell = (row, target, col) => {
-      if (target == null) return `<span class="ov-ungraded-cell">待补性别资料</span>`;
-      const value = Array.isArray(target) ? target : [target];
-      const prefix = isLower(row.key) ? "≤ " : value.length === 1 ? "≥ " : "";
-      return prefix + value.map((v, j) => offline ? v :
-        `<input type="number" min="0.0001" step="any" required name="${row.key}-${col}-${j}" value="${v}"
-          aria-label="${row.title}${col ? "精英" : "普通"}线${value.length === 2 ? j ? "上界" : "下界" : ""}">`).join(" – ");
+  function referencePair(row) {
+    return row.key === "dsi" ? row.limits?.[0] : row.limits;
+  }
+
+  function referenceCell(row, col, offline) {
+    const target = referencePair(row)?.[col];
+    if (target == null) return `<span class="ov-ungraded-cell">待补性别资料</span>`;
+    const value = Array.isArray(target) ? target : [target];
+    const prefix = isRange(row.key) || row.comparison ? "" : isLower(row.key) ? "≤ " : "≥ ";
+    return prefix + value.map((v, j) => offline ? v :
+      `<input type="number" min="0.0001" step="any" required name="${row.key}-${col}-${j}" value="${v}" ${row.comparison ? "disabled" : ""}
+        aria-label="${escape(row.title)}${col ? "蓝" : "绿"}线${value.length === 2 ? j ? "上界" : "下界" : ""}">`).join(" – ");
+  }
+
+  function targets(rows, offline, overlay = null) {
+    const comparisonPicker = row => {
+      if (offline || !row.comparisons) return "";
+      return `<select data-ov-comparison="${row.key}" name="${row.key}-comparison" aria-label="${escape(row.title)}参考来源">
+        <option value="">项目线 / 自定线</option>
+        ${Object.entries(row.comparisons).map(([key, option]) =>
+          `<option value="${escape(key)}" ${row.comparison === key ? "selected" : ""}>${escape(option.label)}</option>`).join("")}
+      </select>`;
     };
     const hasOv = Boolean(overlay && overlay.byKey);
     return `<details id="ov-settings" class="ov-card ov-settings"><summary>当前图指标明细与参考线${offline ? "" : "设置"}（${rows.length} 项）</summary>
-      <p>绿色虚线与蓝色实线分别对应普通线、精英线（DSI 绿线 0.60 / 蓝线 0.80 标识均衡窗口）。带 * 的示意项不计入优缺点。${offline ? "" : "本机修改按性别和测法保存，切换自选多边形后依然生效。"}</p>
+      <p>项目线和队内线按较差、普通、精英分档，恰好压线计入更高档。* 为示意或具名样本对照，均不参与优缺点评价。VALD 样本的分位点或区间边界仅用于定位。${offline ? "" : "可在最后一列选择参考人群，点击保存后按性别和测法在本机应用，仅影响本页。"}</p>
       <form id="ov-targets"><div class="ov-scroll" tabindex="0" role="region" aria-label="当前图指标明细与参考线表"><table>
-        <thead><tr><th scope="col">项目 / 单位</th><th scope="col">本场</th>${hasOv ? `<th scope="col">对比（${escape(overlay.label)}）</th>` : ""}<th scope="col">普通线</th><th scope="col">精英线</th><th scope="col">测法与分层依据</th></tr></thead>
+        <thead><tr><th scope="col">项目 / 单位</th><th scope="col">本场</th>${hasOv ? `<th scope="col">对比（${escape(overlay.label)}）</th>` : ""}<th scope="col">绿线 · 普通 / 下界</th><th scope="col">蓝线 · 精英 / 上界</th><th scope="col">测法与分层依据</th></tr></thead>
         <tbody>${rows.map(r => {
-          const ovRow = hasOv ? overlay.byKey.get(r.key) : null;
-          const ovPresent = ovRow ? (r.key === "sdi10" ? (finite(ovRow.value) && ovRow.value >= 0) : (finite(ovRow.value) && ovRow.value > 0)) : false;
-          const diffStr = (r.present && ovPresent)
-            ? `${r.value - ovRow.value >= 0 ? "+" : ""}${fmt(r.value - ovRow.value)}${unit(r.unit)}`
-            : "";
+          const ov = hasOv ? overlayReading(r, overlay) : null;
+          const delta = r.present && ov?.present ? r.value - ov.value : null;
+          const diffStr = delta == null ? "" : `${delta >= 0 ? "+" : ""}${reading(Number(delta.toPrecision(10)))}${unit(r.unit)}`;
           const layerTag = r.reference_layer_label ? `【${r.reference_layer_label}】` : "";
           return `<tr><th scope="row">${escape(r.title)}<small>${escape(r.unit)}</small></th>
-            <td>${escape(r.present ? fmt(r.value) : "未测")}<small>${escape(r.present ? r.status : "断轴未计 0")}</small></td>
-            ${hasOv ? `<td>${escape(ovPresent ? fmt(ovRow.value) : "未测")}<small>${escape(diffStr || "—")}</small></td>` : ""}
-            <td>${cell(r, r.limits?.[0], 0)}</td><td>${cell(r, r.limits?.[1], 1)}</td>
-            <td>${escape(r.present ? r.basis : "")}<small>${escape(layerTag)}${escape(r.source)}</small></td></tr>`;
+            <td>${escape(r.present ? reading(r.value, r.limits) : "未测")}<small>${escape(r.status)}</small>
+              ${r.present && r.grade !== "ungraded" ? `<small>标准半径 ${fmt(r.radius * 100)}%</small>` : ""}</td>
+            ${hasOv ? `<td>${escape(ov.label)}<small>${escape(diffStr || "—")}</small></td>` : ""}
+            <td class="ov-green-cell">${referenceCell(r, 0, offline)}</td><td class="ov-blue-cell">${referenceCell(r, 1, offline)}</td>
+            <td>${comparisonPicker(r)}${escape(r.basis)}<small>${escape(layerTag)}${escape(r.source)}</small></td></tr>`;
         }).join("")}</tbody>
       </table></div>
       ${offline ? "" : `<div class="ov-buttons"><button type="submit" class="btn btn-primary">保存本机参考线</button>
         <button type="button" class="btn" data-ov-reset>恢复默认参考线</button></div>`}
       </form>
-      <p>参考线是训练对照。各轴均按等步长实测比例单调向外绘制（绿虚线=普通线，蓝实线=精英线，相邻环间距恒等于普通与精英之差）。稳定时间与刚度衰减越低越靠外；左右对称率越高越靠外；DSI 以 0.60 绿线与 0.80 蓝线界定常规均衡带；EUR 以 1.05–1.30 / 1.10–1.25 作常规发力特征参照，最终取舍由各专项教练员定夺。</p>
+      <p>绿线和蓝线分别在标准半径的 60% 和 80%。正向指标从 0 到绿线按实测比例绘制，两线之间线性插值，越过蓝线按相同斜率外推。时间和衰减反向计量，超过绿线上限时按上限与实测值之比向内收。DSI 的两线是参考区间两端。EUR 项目线按外、内区间边界落在绿、蓝线上，内区间中点在 100%，向两侧偏离均向内收。选择分位样本后，按原值从低到高绘制，仅表示分布位置。</p>
       <nav>${sources.map(([label, url]) => `<a href="${url}" target="_blank" rel="noreferrer">${label} ↗</a>`).join("")}</nav>
     </details>`;
   }
@@ -899,7 +881,8 @@
     const allAbility = [...defaultAbility, ...extra_ability];
     const allWarning = [...defaultWarning, ...extra_warning];
 
-    const savedAxes = getAxisSelection(offline ? data.selected_axes : null);
+    if (offline && !uiState.memAxes) uiState.memAxes = { ...data.selected_axes };
+    const savedAxes = getAxisSelection();
     const activeAbility = selectAxes(allAbility, defaultAbility, savedAxes.ability);
     const activeWarning = selectAxes(allWarning, defaultWarning, savedAxes.warning);
     const isCustomAbility = Array.isArray(savedAxes.ability) && savedAxes.ability.length >= 3 &&
@@ -938,8 +921,8 @@
         <div class="ov-legend">
           <span class="ov-red">当前队员</span>
           ${activeOverlay ? `<span class="ov-compare-legend">对比：${escape(activeOverlay.label)}</span>` : ""}
-          <span class="ov-green">普通线</span>
-          <span class="ov-blue">精英线</span>
+          <span class="ov-green">普通线 / 参考界线</span>
+          <span class="ov-blue">精英线 / 参考界线</span>
         </div>
       </div>
     </div>
@@ -947,17 +930,17 @@
     <div class="ov-grid-two">
       ${card(
         "ability", activeAbility, allAbility, "运动能力雷达图",
-        "各轴按实测数值同比例向外延伸（绿虚线=普通线，蓝实线=精英线；DSI 0.60–0.80 均衡带、EUR 1.05–1.30 平衡带仅作客观发力特征对照，最终取舍由专项教练定夺）。",
+        "项目线用于队内评价。DSI 看区间上下界，EUR 默认看与目标区间的距离。带 * 的点仅作对照，分位线越靠外表示原值越大。",
         activeOverlay, isCustomAbility
       )}
       ${card(
-        "warning", activeWarning, allWarning, "伤病预警雷达图",
+        "warning", activeWarning, allWarning, "对称与落地控制雷达图",
         "向内收的已测项优先排查。站稳越快、刚度衰减越低、左右对称率越高，越靠外。",
         activeOverlay, isCustomWarning
       )}
     </div>
-    ${neutral.length ? `<p class="ov-neutral">* 仅对照示意线，校准后参与评价。${escape(neutral.join(" "))}</p>` : ""}
-    ${targets(data, rows, offline, activeOverlay)}
+    ${neutral.length ? `<p class="ov-neutral">仅供对照 · ${escape(neutral.join(" "))}</p>` : ""}
+    ${targets(rows, offline, activeOverlay)}
     ${importPanel(record.diagnosis)}
     ${good.length || weak.length ? `<div class="ov-grid-two">${column(good, true)}${column(weak, false)}</div>` :
       '<p class="ov-neutral">本次没有可与当前标准比较的项目，保留实测记录，不将空项判为短板。</p>'}`;
@@ -978,16 +961,22 @@
         for (const row of rawMap.values()) {
           const firstField = form.elements.namedItem(row.key + "-0-0");
           if (!firstField || !Array.isArray(row.limits)) continue; // Only validate/save rows currently rendered with editable bounds
-          const values = row.limits.map((limit, i) => {
+          const key = id(data, row);
+          const choice = form.elements.namedItem(row.key + "-comparison")?.value;
+          if (comparisonFor(row, choice)) {
+            next[key] = choice;
+            continue;
+          }
+          const inputs = referencePair(row).map((limit, i) => {
             const read = j => Number(form.elements.namedItem(row.key + "-" + i + "-" + j).value);
             return Array.isArray(limit) ? limit.map((_, j) => read(j)) : read(0);
           });
+          const values = row.key === "dsi" ? [inputs, inputs] : inputs;
           if (!valid(row, values)) {
             const title = (names[row.key] || [row.key, row.key])[1];
             toast(title + "的参考线有误。时间/衰减类越低越好，区间类精英范围应在普通范围内，其余项目精英线应更高。", true);
             return;
           }
-          const key = id(data, row);
           if (JSON.stringify(values) === JSON.stringify(row.limits)) delete next[key];
           else next[key] = values;
         }
@@ -1025,16 +1014,13 @@
     }
 
     async function selectOverlay(val) {
+      const seq = ++uiState.overlaySeq;
       uiState.overlayKey = val || "";
       if (!val) {
         render(state);
         return;
       }
-      if (uiState.overlayCache[val]) {
-        render(state);
-        return;
-      }
-      const seq = ++uiState.overlaySeq;
+      delete uiState.overlayCache[val];
       const curRecord = state.analysis;
       if (!curRecord) return;
       let targetAid, targetSid = null, label = "";
@@ -1051,7 +1037,7 @@
         return;
       }
       const res = await window.WorkbenchAPI.getAthleteAnalysis(targetAid, null, targetSid).catch(() => null);
-      if (seq !== uiState.overlaySeq) return;
+      if (seq !== uiState.overlaySeq || uiState.overlayKey !== val) return;
       if (!res?.ok || !res.data?.diagnosis?.overview) {
         uiState.overlayKey = "";
         toast("无法读取对比对象数据，请重试。", true);
@@ -1077,6 +1063,18 @@
     });
 
     pane.addEventListener("change", event => {
+      const choice = event.target.closest("[data-ov-comparison]");
+      if (choice) {
+        const row = allRawRows(state.analysis.diagnosis.overview).find(r => r.key === choice.dataset.ovComparison);
+        if (!row) return;
+        const saved = get()[id(state.analysis.diagnosis.overview, row)];
+        const preview = evaluate(row, choice.value || (valid(row, saved) ? saved : null));
+        const tr = choice.closest("tr");
+        tr.querySelector(".ov-green-cell").innerHTML = referenceCell(preview, 0, false);
+        tr.querySelector(".ov-blue-cell").innerHTML = referenceCell(preview, 1, false);
+        choice.closest("td").querySelector("small").textContent = preview.source + "（保存后应用）";
+        return;
+      }
       const overlaySel = event.target.closest("[data-ov-overlay]");
       if (overlaySel) {
         selectOverlay(overlaySel.value);
@@ -1125,7 +1123,7 @@
         uiState.openPicker[kind] = false;
         uiState.pickerNotice[kind] = "";
         render(state);
-        toast(`已恢复${kind === "ability" ? "运动能力" : "伤病预警"}默认指标组合。`);
+        toast(`已恢复${kind === "ability" ? "运动能力" : "对称与落地控制"}默认指标组合。`);
         return;
       }
       const clearPickerBtn = event.target.closest("[data-ov-picker-clear]");
@@ -1149,7 +1147,7 @@
       if (measuredBtn && state.analysis?.diagnosis?.overview) {
         const kind = measuredBtn.dataset.ovPickerMeasured;
         const data = state.analysis.diagnosis.overview;
-        const m = model(data, snapshot(data));
+        const m = model(data, window.WorkbenchAPI.offline ? data.overrides : snapshot(data));
         const pool = kind === "ability" ? [...m.ability, ...m.extra_ability] : [...m.warning, ...m.extra_warning];
         const presentSet = new Set(pool.filter(r => r.present).map(r => r.key));
         const form = pane.querySelector(`[data-ov-picker-form="${kind}"]`);

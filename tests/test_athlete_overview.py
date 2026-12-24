@@ -28,6 +28,72 @@ def iso_csv(samples):
 
 
 class TestAthleteOverview(unittest.TestCase):
+    def test_named_cohorts_are_optional_protocol_specific_and_sex_specific(self):
+        def overview(**fields):
+            inputs = dict(sex="male", bw_kg=80, cmj_height_method="impulse", sj_height_method="impulse",
+                          cmj_h_cm=37.999, sj_h_cm=34, hip_system_weight_n=196.2, hip_ext_iso_n=490.5,
+                          cmj_peak_power_w_kg=57, ankle_ext_iso_bw=3.2, dj30_rsi_jh=1.3)
+            data = run_full_diagnosis({**inputs, **fields})["overview"]
+            return {x["key"]: x for group in ("ability", "warning", "extra_ability", "extra_warning")
+                    for x in data[group]}
+
+        male = overview()
+        self.assertEqual(len(male), 28)
+        self.assertEqual(male["cmj"]["limits"], [38, 49])
+        self.assertEqual(male["cmj"]["reference_layer"], "coach_target")
+        for key, nfl, ncaa in (("cmj", [36.3, 49.1], [36.5, 45.7]), ("sj", [33.3, 45.8], [33.2, 42.7]),
+                              ("eur", [1, 1.16], [1.03, 1.19])):
+            self.assertEqual(male[key]["comparisons"]["NFL"]["limits"], nfl)
+            self.assertEqual(male[key]["comparisons"]["NCAA"]["limits"], ncaa)
+        self.assertEqual(male["power"]["comparisons"]["NFL"]["limits"], [57, 73])
+        self.assertEqual(male["hip"]["comparisons"]["RSIT"]["limits"], [.55, .625])
+        self.assertEqual(male["ankle"]["comparisons"]["RSIT"]["limits"], [3.1, 3.3])
+        self.assertTrue(male["rsi"]["provisional"])
+        female = overview(sex="female")
+        self.assertEqual(female["hip"]["comparisons"]["RSIT"]["limits"], [.4875, .5375])
+        self.assertEqual(female["ankle"]["comparisons"]["RSIT"]["limits"], [2.75, 2.9])
+        for group in (female, overview(external_load_kg=10), overview(sex="unknown")):
+            for key in ("cmj", "sj", "eur", "power"):
+                self.assertNotIn("comparisons", group[key])
+        unverified = overview(hip_system_weight_n=None, ankle_ext_iso_bw=None, calf_iso_bw=1.7,
+                              cmj_peak_power_w_kg=None, cmj_pf_bw=2.8, sj_height_method="ft")
+        for key in ("hip", "ankle", "power", "eur"):
+            self.assertNotIn("comparisons", unverified[key])
+        self.assertTrue(unverified["ankle"]["provisional"])
+
+    def test_unrounded_boundary_and_signed_or_zero_observations(self):
+        result = run_full_diagnosis(dict(sex="male", bw_kg=80, cmj_h_cm=37.999, imtp_pf_bw=4,
+                                         cmj_pf_bw=2.8, sdi_10_pct=-2.5, cmj_asym_ecc=100,
+                                         tts_30_ms=1150.00001, imtp_rfd_100=41.99999 * 80))
+        data = result["overview"]
+        rows = {x["key"]: x for group in ("warning", "extra_ability", "extra_warning") for x in data[group]}
+        self.assertEqual(rows["cmj"]["value"], 37.999)
+        self.assertEqual(rows["sdi10"]["value"], -2.5)
+        self.assertEqual(rows["brake_lsi"]["value"], 0)
+        self.assertEqual(rows["tts"]["value"], 1150.00001)
+        self.assertEqual(rows["rfd100"]["value"], 41.99999)
+        grades = {x["key"]: x for x in result["standards"]["tier_benchmarks"]}
+        self.assertIs(grades["cmj_h_cm"]["meets_regular"], False)
+        self.assertIsNone(grades["dsi_measured"]["meets_elite"])
+
+    def test_snapshot_bounds_match_radar_for_both_sexes_and_all_rfd_windows(self):
+        from backend import rule_registry
+
+        for sex in ("male", "female"):
+            d = run_full_diagnosis(dict(sex=sex, bw_kg=80, dj30_rsi_ft=2.04))
+            rows = {x["key"]: x for group in ("ability", "warning", "extra_ability")
+                    for x in d["overview"][group]}
+            snapshot = {x["metric_id"]: x["bounds"] for x in d["rule_snapshot"]["rules"]}
+            for axis, metric in (("cmj", "cmj_h_cm"), ("cmj", "cmj_h_cm_ft"), ("sj", "sj_h_cm"),
+                                 ("imtp", "imtp_rel"), ("rsi", "dj30_rsi_ft"),
+                                 ("ecc_rfd100", "cmj_ecc_rfd_100_kg"), ("edrfd", "cmj_edrfd_n_s_kg")):
+                self.assertEqual(rows[axis]["limits"],
+                                 [snapshot[metric][sex+"_"+g][0] for g in ("regular", "elite")])
+            self.assertEqual(rows["tts"]["limits"], [snapshot["tts_30_ms"][g][1] for g in ("regular", "elite")])
+            for ms in (100, 150, 200, 250):
+                self.assertEqual(snapshot["imtp_rfd_fixed_windows"][f"{ms}ms_{sex}"], rows[f"rfd{ms}"]["limits"])
+        self.assertEqual(rule_registry.evaluate_rule_value("dsi_measured", .7)["status"], "balanced_window")
+
     def test_empty_and_partial_measurements_keep_all_axes(self):
         only = profile({"sq_1rm": 140})
         self.assertEqual(len(only), 12)
