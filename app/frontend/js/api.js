@@ -53,6 +53,7 @@ window.WorkbenchAPI = (function () {
       return request("GET", `/api/v1/athletes/${encodeURIComponent(id)}/progress${qs ? "?" + qs : ""}`);
     },
     diagnose: (payload) => request("POST", "/api/v1/diagnose", payload),
+    reviewedImport: (payload) => request("POST", "/api/v1/ingest/reviewed", payload),
     ingestSummary: (payload) => request("POST", "/api/v1/ingest/summary", payload),
     ingestCsv: (csvText, deduplicate = false, filename = "") => request("POST", "/api/v1/ingest/csv", { csv_text: csvText, deduplicate, filename }),
     ingestGroup: (payload) => request("POST", "/api/v1/ingest/group", payload),

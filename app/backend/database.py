@@ -15,6 +15,7 @@ Demo mode explicitly loads synthetic fixtures via `demo_seeds.seed_demo_profiles
 from __future__ import annotations
 
 from contextlib import contextmanager
+from copy import copy
 from datetime import datetime
 import json
 from pathlib import Path
@@ -50,7 +51,32 @@ class WorkbenchDB:
             seed_demo_profiles(self, enrich_ath_d_overview=enrich_ath_d_overview)
 
     @contextmanager
+    def batch(self, *, preview: bool) -> Iterator["WorkbenchDB"]:
+        """Use a request-local connection. Nested operations share one rollback boundary."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            scoped = copy(self)
+            scoped._batch_connection = conn
+            try:
+                yield scoped
+            finally:
+                if preview:
+                    conn.rollback()
+                del scoped._batch_connection
+
+    @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
+        shared = getattr(self, "_batch_connection", None)
+        if shared is not None:
+            shared.execute("SAVEPOINT batch_operation")
+            try:
+                yield shared
+            except Exception:
+                shared.execute("ROLLBACK TO batch_operation")
+                raise
+            finally:
+                shared.execute("RELEASE batch_operation")
+            return
         conn = sqlite3.connect(str(self.db_path), timeout=15)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
@@ -674,7 +700,8 @@ class WorkbenchDB:
 
         with self._conn() as conn:
             if profile is not None:
-                conn.execute("BEGIN IMMEDIATE")
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute(
                     "SELECT name, sex, sex_confirmed, sex_source, source_org FROM athletes WHERE id=?",
                     (athlete_id,),
@@ -758,23 +785,12 @@ class WorkbenchDB:
             )
             return int(cur.lastrowid)
 
-    def update_session_snapshot(
-        self,
-        session_id: int,
-        *,
-        rule_version: str,
-        input_fingerprint: str,
-        snapshot: dict[str, Any],
-    ) -> None:
+    def update_session_snapshot(self, session_id: int, snapshot: dict[str, Any]) -> None:
+        """Stamp the inserted ID without replacing the rule version or input fingerprint."""
         with self._conn() as conn:
             conn.execute(
-                "UPDATE test_sessions SET rule_version=?, input_fingerprint=?, analysis_snapshot_json=? WHERE id=?",
-                (
-                    str(rule_version or ""),
-                    str(input_fingerprint or ""),
-                    json.dumps(snapshot, ensure_ascii=False, allow_nan=False),
-                    int(session_id),
-                ),
+                "UPDATE test_sessions SET analysis_snapshot_json = ? WHERE id = ?",
+                (json.dumps(snapshot, ensure_ascii=False, allow_nan=False), int(session_id)),
             )
 
     @staticmethod
@@ -895,7 +911,7 @@ class WorkbenchDB:
             "idempotent": False,
         }
 
-    def list_override_audit(self, limit: int = 30) -> list[dict[str, Any]]:
+    def list_override_audit(self, limit: int = 30, *, tenant_scope: str = "") -> list[dict[str, Any]]:
         with self._conn() as conn:
             rows = conn.execute(
                 """
@@ -905,9 +921,10 @@ class WorkbenchDB:
                        CASE WHEN f.session_id IS NULL THEN 1 ELSE 0 END AS legacy_null_session
                 FROM override_feedback f
                 LEFT JOIN athletes a ON a.id = f.athlete_id
+                WHERE ?='' OR a.source_org=? OR substr(a.source_org,-length(?)-1)=':'||?
                 ORDER BY f.id DESC LIMIT ?
                 """,
-                (limit,),
+                (tenant_scope, tenant_scope, tenant_scope, tenant_scope, limit),
             ).fetchall()
             return [dict(r) for r in rows]
 
@@ -1390,18 +1407,19 @@ class WorkbenchDB:
             "event_type": "actual_completed_training_load",
         }
 
-    def list_completed_training_loads(self, athlete_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+    def list_completed_training_loads(self, athlete_id: str | None = None, limit: int = 100,
+                                      *, tenant_scope: str = "") -> list[dict[str, Any]]:
         with self._conn() as conn:
-            if athlete_id:
-                rows = conn.execute(
-                    "SELECT * FROM completed_training_loads WHERE athlete_id=? ORDER BY load_date DESC, id DESC LIMIT ?",
-                    (str(athlete_id), int(limit)),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM completed_training_loads ORDER BY load_date DESC, id DESC LIMIT ?",
-                    (int(limit),),
-                ).fetchall()
+            rows = conn.execute(
+                """
+                SELECT t.* FROM completed_training_loads t
+                LEFT JOIN athletes a ON a.id=t.athlete_id
+                WHERE (?='' OR t.athlete_id=?)
+                  AND (?='' OR a.source_org=? OR substr(a.source_org,-length(?)-1)=':'||?)
+                ORDER BY t.load_date DESC, t.id DESC LIMIT ?
+                """,
+                (athlete_id or "", athlete_id or "", tenant_scope, tenant_scope, tenant_scope, tenant_scope, int(limit)),
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def log_security_event(
@@ -1492,13 +1510,6 @@ class WorkbenchDB:
             "restored_counts": rest_integ["counts"],
             "restored_schema_version": rest_integ["schema_version"],
         }
-
-    def update_session_snapshot(self, session_id: int, snapshot: dict[str, Any]) -> None:
-        with self._conn() as conn:
-            conn.execute(
-                "UPDATE test_sessions SET analysis_snapshot_json = ? WHERE id = ?",
-                (json.dumps(snapshot, ensure_ascii=False), int(session_id)),
-            )
 
     def attach_waveform_to_session(self, session_id: int, tier: str, payload: dict[str, Any], waveform: dict[str, Any]) -> None:
         with self._conn() as conn:

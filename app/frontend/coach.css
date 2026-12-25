@@ -890,3 +890,127 @@
   .pr-hero, .pr-card, .pr-mini-card, .coach-filters button { border:1px solid CanvasText; }
   .coach-filters button[aria-pressed="true"], .pr-mini-card.is-active { outline:2px solid Highlight; }
 }
+
+
+/* Shared navigation and data-entry states */
+:is(.topbar,#view-team,#welcome)[hidden], .topbar [hidden],
+[data-view="team"] :is(#btn-export-html,#btn-export-latex,#norm-select,#btn-offline),
+[data-offline] #btn-export-squad,
+[data-readonly="true"] :is(#btn-open-ingest,#btn-coach-retest,#btn-delete-session,.rail-footer,
+  #btn-sync-from-lab,#btn-accept-all-diff,[data-diff-accept],[data-diff-reject],#btn-api-send-ingest,
+  .review-resolve-form,[data-pr-retest]) { display:none !important; }
+.topbar .role-btn { font-size:13.5px; padding:10px 11px; }
+.topbar #btn-open-ingest { background:var(--btn-primary-bg); border-color:var(--btn-primary-bg); color:var(--btn-primary-ink); }
+.topbar :is(button,select):focus-visible { outline:2px solid var(--cobalt); outline-offset:2px; }
+#coach-detail,[data-team-athlete] { scroll-margin-top:125px; }
+#coach-roster button[aria-pressed="true"] { box-shadow:inset 3px 0 var(--cobalt); }
+#coach-roster button { padding:10px; }
+#coach-roster small { font-size:12px; }
+#coach-detail, .coach-list, .ov-card, .ov-column { border-radius:9px; }
+#coach-meta, .ov-card > p { line-height:1.6; }
+#btn-delete-session { color:var(--ink-muted); border-color:transparent; }
+#btn-delete-session:hover { color:var(--crimson); background:var(--crimson-soft); }
+#welcome,.tm-empty { background:var(--bg-panel); padding:clamp(22px,5vw,68px); border-radius:10px; border:1px solid var(--border-hairline); }
+#welcome h2 { font-size:24px; margin-top:8px; }
+#welcome p { margin:10px 0 24px; color:var(--ink-secondary); max-width:38em; }
+#welcome .welcome-kicker { color:var(--cobalt); font-weight:700; }
+#welcome button { margin:0 8px 6px 0; }
+.batch-help { padding:10px 12px; border-radius:6px; color:var(--cobalt); background:var(--cobalt-soft); margin:10px 0; }
+#batch-csv-report { overflow:auto; max-height:38vh; }
+#batch-csv-report .decision-caption { position:sticky; top:0; background:var(--bg-panel); padding:8px 0; }
+#form-csv-ingest > div:first-child { flex-wrap:wrap; gap:10px; }
+#form-csv-ingest textarea { background:var(--bg-panel); color:var(--ink-primary); border:1px solid var(--border-strong); border-radius:5px; }
+
+/* The same monitoring surface is embedded in the read-only team report. */
+.session-evidence { margin:10px 0 14px; font-size:13px; color:var(--ink-secondary); }
+.session-evidence summary { cursor:pointer; font-weight:600; }
+.session-evidence summary span { display:inline-block; margin-left:10px; font-size:12px; font-weight:400; }
+#session-evidence { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr)); background:var(--bg-panel); border:1px solid var(--border-hairline); border-radius:8px; padding:14px; margin-top:8px; }
+#session-evidence dd { margin:4px 0 0; color:var(--ink-primary); overflow-wrap:anywhere; }
+#batch-template { color:var(--cobalt); font-weight:600; white-space:nowrap; text-decoration:underline; }
+.batch-help summary { cursor:pointer; margin-top:5px; }
+#batch-csv-report { overflow:auto; }
+#batch-csv-report :is(th,td):nth-child(-n+5) { white-space:nowrap; }
+#batch-csv-report td:last-child { min-width:190px; }
+#view-team { width:min(1340px,100% - 44px); margin-block:24px 48px; }
+.tm-heading,.tm-caption,.tm-panel header,.tm-axis { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.tm-heading { margin-bottom:18px; }
+#view-team h1 { font-size:25px; }
+.tm-heading p, .tm-note, .tm-caption { color:var(--ink-secondary); font-size:13px; }
+.tm-heading .btn { margin-left:6px; }
+.tm-filters,.tm-panel,.tm-summary button { border:1px solid var(--border-hairline); background:var(--bg-panel); border-radius:10px; }
+.tm-filters { padding:14px 18px; display:grid; grid-template-columns:1.4fr 1fr 1fr 1fr auto; gap:16px; align-items:end; }
+.tm-filters label { font-size:12px; font-weight:600; color:var(--ink-secondary); min-width:0; }
+.tm-filters :is(input,select) { width:100%; font:400 14px var(--font-sans); padding:0 10px; margin-top:5px; border-radius:6px; background:var(--bg-panel); color:var(--ink-primary); border:1px solid var(--border-strong); }
+.tm-filters :is(input,select,.btn) { height:37px; }
+.tm-summary { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin-block:14px 22px; }
+.tm-summary button { padding:13px 18px; text-align:left; color:var(--ink-muted); }
+.tm-summary button[aria-pressed="true"], .tm-summary button:hover { border-color:var(--cobalt); background:var(--cobalt-soft); }
+.tm-summary button span { display:block; font-weight:600; font-size:13px; color:var(--ink-secondary); }
+.tm-summary button b { font-size:27px; color:var(--ink-primary); margin-right:4px; }
+.tm-summary [data-status="pending"] b { color:var(--amber); }
+.tm-summary [aria-pressed="true"] b { color:var(--cobalt); }
+.tm-caption { margin:0 2px 10px; }
+.tm-caption span:first-child { font-weight:700; color:var(--ink-primary); }
+.tm-panel { margin-bottom:16px; overflow:hidden; }
+.tm-panel header { padding:15px 20px; border-bottom:1px solid var(--border-hairline); }
+#view-team .tm-panel h2 { font-size:14px; line-height:1.55; }
+.tm-panel header strong { color:var(--cobalt); }
+.tm-scroll { overflow:auto; }
+.tm-panel table { width:100%; min-width:860px; text-align:left; border-spacing:0; font-size:14px; }
+.tm-panel th { background:var(--bg-subtle); font-weight:500; color:var(--ink-secondary); font-size:12.5px; }
+.tm-panel :is(td,th) { padding:10px 18px; white-space:nowrap; }
+.tm-panel td { border-top:1px solid var(--border-hairline); }
+.tm-panel th:nth-child(4) { width:30%; min-width:170px; }
+.tm-panel tr:hover td { background:var(--cobalt-soft); }
+.tm-panel small { font-weight:400; font-size:12px; color:var(--ink-muted); display:block; }
+.tm-panel button,.tm-empty button { appearance:none; background:none; border:0; color:var(--cobalt); padding:0; font:inherit; font-weight:700; }
+.tm-panel button:hover,.tm-empty button:hover { text-decoration:underline; }
+.tm-panel button.tm-review { background:var(--amber-soft); color:var(--ink-primary); border-left:3px solid var(--amber); font-size:12px; padding:5px 9px; border-radius:4px; }
+.tm-reading { font:700 17px var(--font-mono); }
+.tm-spark { display:block; width:96px; color:var(--teal); }
+.tm-range { display:block; width:100%; min-width:150px; color:var(--cobalt); }
+.tm-axis { flex-wrap:nowrap; font-size:12px; }
+.tm-note { line-height:1.8; }
+@media(max-width:1340px){
+  .topbar .role-switch { width:100%; order:3; justify-content:center; }
+  .coach-list { top:108px; }
+}
+@media(max-width:900px){
+  .topbar { position:static; }
+  .tm-filters,.tm-summary { grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
+  .tm-filters button { grid-column:1/-1; }
+  #view-team { width:calc(100% - 22px); }
+  .tm-panel :is(td,th) { padding:9px 10px; }
+  .tm-panel :is(td,th):first-child { background:var(--bg-panel); position:sticky; left:0; border-right:1px solid var(--border-hairline); }
+  .tm-summary { margin-block:10px; }
+  .tm-summary button { display:flex; align-items:center; padding:9px; font-size:12px; }
+  .tm-summary button span { font-size:12px; margin-right:auto; }
+  .tm-summary button b { font-size:20px; margin-left:5px; }
+  .tm-filters { padding:10px; }
+  .tm-heading,.tm-caption { gap:6px; margin-bottom:9px; }
+  .tm-heading .btn { margin-left:0; margin-right:6px; }
+  #view-team h1 { font-size:21px; }
+  .tm-panel header { padding:10px; gap:4px; }
+  .coach-list { position:static; }
+  #coach-roster { max-height:210px; }
+  #coach-detail { min-width:0; padding:12px; }
+}
+@media(max-width:650px){
+  .topbar .role-switch { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:2px; }
+  .topbar .role-switch .role-btn { min-width:0; font-size:12px; line-height:1.25; padding:6px 1px; }
+  .topbar-actions { justify-content:flex-start; }
+  .topbar-actions .btn { font-size:12px; padding-inline:8px; }
+  .coach-tools select { min-width:0; max-width:100%; }
+}
+@media print {
+  [data-view="team"] :is(.topbar,.tm-heading button,.tm-filters,#toast) { display:none !important; }
+  #view-team { width:100%; margin:0; }
+  .tm-scroll,.tm-panel { overflow:visible; }
+  .tm-panel table { min-width:0; font-size:10px; }
+  .tm-panel tr { break-inside:avoid; }
+  .tm-panel :is(td,th) { padding:5px; white-space:normal; position:static; }
+  .tm-panel th:nth-child(4),.tm-range { min-width:0; }
+  .tm-spark { width:60px; }
+  .tm-summary button { padding:8px; }
+}

@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -34,15 +33,15 @@ INSTRUCTIONS = rf"""力台数据解读工作台   {APP_VERSION}   |   Windows 10
 正式录入和保存新成绩默认使用空白正式库。
 
 建议演示顺序（`--demo` 演示库或只读预览）
-先选模拟队员 D，在“状态波动与动作复核雷达”看本场状态，再到“负荷与短板决策参谋”浏览全队。也可打开“专业分析”核对指标。
+先打开“队伍看板”，选择 CMJ 跳高，点击模拟队员 D 查看个人分析。可从“成长变化”查看历史趋势，或进“状态复核”和“专业分析”核对指标。
 选模拟队员 A 查看优先复核的情形。两档标准可以切换，队内目标仅供训练参考。
-点击“录入测试”，使用新编号录入自己的测试。没测的项目留空。下次选择同一队员，点击“录入复测”。
+点击“录入测试”，使用新编号录入自己的测试。没测的项目留空。下次选择同一队员，点击“录入复测”。导入表格时先预检，核对运动员、日期和可写入条数再确认。
 
 数据与导出
 当前 Windows 用户的正式记录保存在 %LOCALAPPDATA%\ForcePlatformPartner\workbench.db（默认空白）；
 演示模式独立保存在 %LOCALAPPDATA%\ForcePlatformPartner\demo_workbench.db，两者互不混用。
 需要备份或移交时，请先退出程序，再处理该文件。重新解压程序不会清空本机已有记录。
-“负荷与短板决策参谋”可导出全队 PNG 或 SVG，“数据可视化”可另存图表。打印时可选择另存为 PDF。导出的离线网页为只读副本。
+“训练决策”可导出全队 PNG 或 SVG，“数据可视化”可另存图表。打印时可选择另存为 PDF。导出的离线网页为只读副本。
 导出可能包含姓名和测试成绩，请仅交给获授权的人员。产品用于训练观察，不能代替医疗诊断。
 """
 
@@ -50,21 +49,24 @@ INSTRUCTIONS = rf"""力台数据解读工作台   {APP_VERSION}   |   Windows 10
 def stage_backend(staging: Path) -> None:
     dst = staging / "backend"
     dst.mkdir(parents=True, exist_ok=True)
-    for file in sorted((APP / "backend").glob("*.py")):
+    # The build-time scanner contains the denylist itself. It must never ship with the runtime.
+    sources = [(file, dst / file.name) for file in sorted((APP / "backend").glob("*.py"))
+               if file.name != "release_guard.py"]
+    sources.append((ROOT / "tools/partner_launcher.py", staging / "launcher.py"))
+    for file, target in sources:
         text = file.read_text("utf-8")
         if any(tok in text for tok in FORBIDDEN_PERSONAL_TOKENS):
             raise ValueError(f"Forbidden personal/school token found in {file.name}")
-        (dst / file.name).write_text(text, encoding="utf-8")
-    shutil.copyfile(ROOT / "tools/partner_launcher.py", staging / "launcher.py")
+        target.write_text(text, encoding="utf-8")
 
 
-def prepare_files(directory: Path) -> None:
+def prepare_files(directory: Path) -> dict[str, str]:
     public = directory / "_internal" / "frontend"
     public.mkdir(parents=True, exist_ok=True)
     for name in (
         "index.html", "styles.css", "coach.css", "coach.ico", "js/app.js",
         "js/charts.js", "js/athlete-overview.js", "js/progress-report.js",
-        "js/coach-guidance.js", "js/coach-tools.js", "js/offline.js", "js/api.js",
+        "js/coach-guidance.js", "js/team-monitor.js", "js/coach-tools.js", "js/offline.js", "js/api.js",
     ):
         src, target = APP / "frontend" / name, public / name
         target.parent.mkdir(exist_ok=True)
@@ -76,18 +78,34 @@ def prepare_files(directory: Path) -> None:
     (directory / "先读我.txt").write_text(INSTRUCTIONS, encoding="utf-8-sig")
     notices = directory / "_internal" / "notices"
     notices.mkdir(exist_ok=True)
+    # Pin copied license text to the installed upstream files, not to the staged output.
+    digests = {}
+
+    def copy_notice(source: Path, name: str) -> str:
+        target = notices / name
+        raw = source.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        rel = target.relative_to(directory).as_posix()
+        if rel in digests and digests[rel] != digest:
+            target = notices / (digest[:10] + "-" + name)
+        target.write_bytes(raw)
+        digests[target.relative_to(directory).as_posix()] = digest
+        return digest
+
     lic_py = Path(sys.base_prefix) / "LICENSE.txt"
     if lic_py.is_file():
-        shutil.copyfile(lic_py, notices / "Python.txt")
+        copy_notice(lic_py, "Python.txt")
     import importlib.metadata
-    for package in ("numpy", "scipy", "pyinstaller"):
+    for package in ("numpy", "scipy", "pillow", "pyinstaller"):
         try:
             dist = importlib.metadata.distribution(package)
         except importlib.metadata.PackageNotFoundError:
             continue
         for resource in dist.files or ():
             if ".dist-info/" in str(resource) and any(s in resource.name.lower() for s in ("license", "copying")):
-                shutil.copyfile(dist.locate_file(resource), notices / (package + "-" + resource.name))
+                digest = copy_notice(dist.locate_file(resource), package + "-" + resource.name)
+                digests["_internal/" + resource.as_posix()] = digest
+    return digests
 
 
 def main() -> None:
@@ -113,7 +131,7 @@ def main() -> None:
             cwd=staging,
             check=True,
         )
-    prepare_files(directory)
+    license_digests = prepare_files(directory)
     demo = ROOT / "力台教练详解-演示版.html"
     if demo.is_file():
         data = demo.read_bytes()
@@ -122,7 +140,7 @@ def main() -> None:
         if not guard_demo["passed"] or b"btn-role-visual" not in data:
             raise ValueError(f"Only a current, synthetic offline demo can be shared: {guard_demo['violations']}")
         (directory / "免启动预览（只读）.html").write_bytes(data)
-    guard_tree = verify_release_tree(directory, forbid_csv=True)
+    guard_tree = verify_release_tree(directory, forbid_csv=True, license_digests=license_digests)
     if not guard_tree["passed"]:
         raise ValueError(f"Release directory failed security/whitelist guard: {guard_tree['violations']}")
     manifest_entries = []

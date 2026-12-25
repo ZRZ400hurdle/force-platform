@@ -72,9 +72,9 @@ test("benchmarks are scoped by protocol and sex, examples require calibration", 
   assert.equal(model({...raw,ability:[{...raw.ability[0],protocol:"Y"}]},user).ability[0].grade,"observation");
 });
 
-test("offline demo has six tabs and twelve axes from one simulated session", () => {
+test("offline demo has a squad dashboard, six individual tabs and twelve axes from one simulated session", () => {
   const html=fs.readFileSync(path.join(__dirname,"..","力台教练详解-演示版.html"),"utf8");
-  assert.deepEqual([...html.matchAll(/id="btn-role-(\w+)"/g)].map(x=>x[1]),["overview","progress","visual","radar","advisor","lab"]);
+  assert.deepEqual([...html.matchAll(/id="btn-role-(\w+)"/g)].map(x=>x[1]),["team","overview","progress","visual","radar","advisor","lab"]);
   const records=JSON.parse(html.match(/id="snapshot-data" type="application\/json">([\s\S]*?)<\/script>/)[1]).records;
   const full=records.find(r=>r.athlete.id==="ATH_D").diagnosis;
   const {ability,warning}=model(full.overview);

@@ -24,16 +24,17 @@
       <span class="brand-title">跃力维度</span>
       <span class="brand-sep" aria-hidden="true"></span>
       <span class="brand-product">力台数据工作台</span>
-      <span class="brand-sub" id="build-label">v4.2</span>
+      <span class="brand-sub" id="build-label">v4.4</span>
     </div>
 
     <!-- All views share the selected session. -->
     <div class="role-switch" role="tablist" aria-label="视图模式切换">
+        <button type="button" class="role-btn" id="btn-role-team" role="tab" aria-selected="false" aria-controls="view-team">队伍看板</button>
         <button type="button" class="role-btn" id="btn-role-overview" role="tab" aria-selected="true" aria-controls="view-overview">运动员整体分析</button>
         <button type="button" class="role-btn" id="btn-role-progress" role="tab" aria-selected="false" aria-controls="view-progress">成长变化</button>
         <button type="button" class="role-btn" id="btn-role-visual" role="tab" aria-selected="false" aria-controls="view-visual">数据可视化</button>
-        <button type="button" class="role-btn" id="btn-role-radar" role="tab" aria-selected="false" aria-controls="view-radar">状态波动与动作复核雷达</button>
-        <button type="button" class="role-btn" id="btn-role-advisor" role="tab" aria-selected="false" aria-controls="view-advisor">负荷与短板决策参谋</button>
+        <button type="button" class="role-btn" id="btn-role-radar" role="tab" aria-selected="false" aria-controls="view-radar" title="状态波动与动作复核雷达">状态复核</button>
+        <button type="button" class="role-btn" id="btn-role-advisor" role="tab" aria-selected="false" aria-controls="view-advisor" title="负荷与短板决策参谋">训练决策</button>
         <button type="button" class="role-btn" id="btn-role-lab" role="tab" aria-selected="false" aria-controls="view-lab">专业分析</button>
     </div>
 
@@ -57,6 +58,7 @@
   </header>
     <div class="snapshot-info" hidden id="snapshot-info"><strong>离线副本</strong><span id="snapshot-stamp"></span><span>仅供查看与打印，复测或改课请回到本机工作台。</span></div>
 
+    <section id="view-team" class="coach-view" role="tabpanel" aria-labelledby="btn-role-team" hidden></section>
     <main id="team-workspace" class="coach-view" aria-label="队员测试">
       <div class="coach-top-bar">
         <div class="coach-heading">
@@ -84,6 +86,14 @@
           <div id="coach-roster" aria-label="队员列表"></div>
         </aside>
 
+        <section id="welcome" hidden>
+          <span class="welcome-kicker">开始测试</span>
+          <h2>建立第一份运动员记录</h2>
+          <p>准备好队员编号、测试日期、体重和至少一项成绩。复测时使用相同编号，记录动作和测量方法。</p>
+          <div><button type="button" class="btn btn-primary" id="welcome-manual">录入首场测试</button>
+            <button type="button" class="btn" id="welcome-batch">预检 CSV / ZIP</button></div>
+          <p>批量预检会列出可导入、重复和异常记录，确认后才写入本机档案。</p>
+        </section>
         <div id="coach-wait" role="status">正在读取测试记录…</div>
 
         <article id="coach-detail" aria-labelledby="coach-name" class="hidden">
@@ -101,6 +111,10 @@
           </header>
 
 
+          <details class="session-evidence">
+            <summary>测法与数据依据 <span id="session-basis"></span></summary>
+            <dl id="session-evidence"></dl>
+          </details>
           <section id="view-overview" class="team-pane" role="tabpanel" aria-labelledby="btn-role-overview"></section>
           <section id="view-progress" class="team-pane pr-workspace" role="tabpanel" aria-labelledby="btn-role-progress" hidden></section>
           <section id="view-visual" class="team-pane" role="tabpanel" aria-labelledby="btn-role-visual" hidden>
@@ -255,7 +269,7 @@
         <button type="button" class="tab-btn" data-tab="norms" role="tab" aria-selected="false">数据标准 · 个人趋势 · 审计</button>
         <button type="button" class="tab-btn" data-tab="prescription" role="tab" aria-selected="false">P0–P3 确定性课表 Diff · 贝叶斯疲劳</button>
         <button type="button" class="tab-btn" data-tab="labpro" role="tab" aria-selected="false">Lab Pro · 1000Hz波形 / 多重分形 / ODE减量</button>
-        <button type="button" class="tab-btn" data-tab="api" role="tab" aria-selected="false">数据治理与云端黑盒 API 交付演示</button>
+        <button type="button" class="tab-btn" data-tab="api" role="tab" aria-selected="false">接口与数据校验</button>
       </nav>
 
       <!-- ================================================================
@@ -273,7 +287,7 @@
         <div class="sandbox-bar">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <div>
-              <strong style="font-size:12.5px;">实时耦合参数沙盘（黑盒 API 即时联动验证）</strong>
+              <strong style="font-size:12.5px;">参数模拟与实时计算</strong>
               <span class="panel-subtitle" style="margin-left:8px;">拖动滑块实时调用 /api/v1/diagnose 重算象限、马氏距离、定型与 P0–P3 课表补丁</span>
             </div>
             <div style="display:flex; gap:8px; align-items:center;">
@@ -644,7 +658,7 @@
             <div class="wave-controls" style="display:flex; flex-wrap:wrap; gap:6px;">
               <button type="button" class="btn btn-sm btn-primary" id="btn-wf-demo-hidden">加载演示：总冲量对称但微时序失步</button>
               <button type="button" class="btn btn-sm" id="btn-wf-demo-elite">加载演示：健康精英同步波形</button>
-              <button type="button" class="btn btn-sm btn-danger" id="btn-wf-demo-sjcheat">加载演示：SJ 预蹲作弊波形拦截</button>
+              <button type="button" class="btn btn-sm btn-danger" id="btn-wf-demo-sjcheat">加载演示：SJ 预蹲波形识别</button>
                 <label class="panel-subtitle"><input id="wf-save" type="checkbox"> 将有效 CSV 保存为当前运动员的新场次</label>
                 <label class="panel-subtitle" title="将本次 1000Hz 波形合并到该运动员最新场次，保留已录入的深蹲/高翻/等长拉等重训数据"><input id="wf-merge" type="checkbox"> 合并至最新场次（保留深蹲/等长拉）</label>
               <label class="btn btn-sm" style="margin:0;">
@@ -706,7 +720,7 @@
           <article class="panel">
             <div class="panel-head">
               <div>
-                <h3 class="panel-title">云端黑盒 API 商业交付隔离沙盘（谈判现场实时演示）</h3>
+                <h3 class="panel-title">接口测试与返回结果</h3>
                 <span class="panel-subtitle">硬件端仅 POST 清洗后特征或 1000Hz 力流，核心 14/24 字典、阈值与 Diff 引擎物理隔离在自有服务端</span>
               </div>
             </div>
@@ -715,14 +729,14 @@
               <button type="button" class="btn btn-sm" data-api-preset="hawkin_jh">模拟 Hawkin RSI_JH 换算</button>
               <button type="button" class="btn btn-sm" data-api-preset="l2_field">模拟 L2 缺 IMTP 降级</button>
               <button type="button" class="btn btn-sm" data-api-preset="l3_season">模拟 L3 赛季周监控</button>
-              <button type="button" class="btn btn-sm btn-danger" data-api-preset="dirty_cheat">模拟脏数据拦截 (SJ作弊+IMTP滑脱)</button>
+              <button type="button" class="btn btn-sm btn-danger" data-api-preset="dirty_cheat">模拟异常数据（SJ 预蹲与 IMTP 滑脱）</button>
             </div>
             <div class="field">
               <label for="api-req-json">硬件端 POST 请求载荷 (POST /api/v1/diagnose 或 /api/v1/ingest/summary)</label>
               <textarea id="api-req-json" rows="10"></textarea>
             </div>
             <div style="display:flex; gap:8px;">
-              <button type="button" class="btn btn-primary" id="btn-api-send-diag">发送至黑盒诊断接口 /api/v1/diagnose</button>
+              <button type="button" class="btn btn-primary" id="btn-api-send-diag">发送至分析接口 /api/v1/diagnose</button>
               <button type="button" class="btn" id="btn-api-send-ingest">测试生理学硬校验入库 /api/v1/ingest/summary</button>
             </div>
           </article>
@@ -730,11 +744,11 @@
           <article class="panel">
             <div class="panel-head">
               <div>
-                <h3 class="panel-title">黑盒 API 实时返回 JSON 与计算耗时</h3>
+                <h3 class="panel-title">接口输出与计算耗时</h3>
                 <span class="panel-subtitle mono" id="api-res-meta">等待请求...</span>
               </div>
             </div>
-            <pre class="json-view" id="api-res-json" style="max-height:360px;">点击左侧任意硬件厂商模拟按钮即可现场验证口径对齐、脏数据拦截与黑盒 JSON 输出。</pre>
+            <pre class="json-view" id="api-res-json" style="max-height:360px;">选择示例数据，核对指标口径、异常处理和 JSON 输出。</pre>
           </article>
         </div>
 
@@ -772,11 +786,15 @@
 
     <!-- Manual 11-metric Form -->
     <form id="form-manual-ingest">
+      <input type="hidden" name="data_origin" value="">
+      <p id="demo-entry-note" class="batch-help" hidden>当前为模拟数据，保存后单独标记。录入正式测试请关闭窗口后重新打开。</p>
       <p class="entry-help">新队员用新编号，复测沿用原编号和姓名。只填本次实测值，没测的项目留空。</p>
           <div class="form-grid">
         <div class="field"><label>运动员编号（必填）</label><input name="athlete_id" placeholder="运动员唯一编号" required></div>
         <div class="field"><label>姓名（必填）</label><input name="athlete_name" placeholder="运动员姓名" required></div>
         <div class="field"><label>测试日期</label><input name="test_date" type="date"></div>
+        <div class="field"><label>测试时间（同日多次请填写）</label><input name="session_time" type="time"></div>
+        <div class="field"><label>所属队伍（新队员）</label><input name="team" placeholder="可选"></div>
         <div class="field">
           <label>运动项目和位置</label>
           <select name="sport_position">
@@ -793,6 +811,13 @@
           <div class="field"><label>体重（公斤，20–180）</label><input name="bw_kg" type="number" min="20" max="180" step="any" placeholder="79.0" required></div>
           <div class="field"><label>性别常模</label><select name="sex"><option value="">自动沿用档案（新队员暂不设性别）</option><option value="unknown">未注明 / 待补充资料</option><option value="male">男子常模</option><option value="female">女子常模</option></select></div>
         </div>
+        <details class="reference-inputs">
+          <summary>测力设备与算法版本</summary>
+          <div class="form-grid">
+            <div class="field"><label>设备型号</label><input name="device_model" placeholder="按设备或源文件填写"></div>
+            <div class="field"><label>算法版本</label><input name="algorithm_version" placeholder="未注明请留空"></div>
+          </div>
+        </details>
         <h3>下蹲后起跳（CMJ）</h3>
         <div id="quick-fields" class="form-grid"></div>
         <details class="reference-inputs" id="entry-overview">
@@ -817,7 +842,8 @@
 
         <div class="field"><label>CMJ 向心峰值力 (BW)</label><input name="cmj_pf_bw" type="number" step="any" placeholder="3.45"></div>
         <div class="field"><label>从开始下蹲到离地（毫秒）</label><input name="cmj_ttt_ms" type="number" step="any" placeholder="760"></div>
-        <div class="field"><label>制动净冲量左右差（%，左大填正，右大填负）</label><input name="cmj_asym_ecc" type="number" step="any" placeholder="6.5"></div>
+        <div class="field"><label>制动总冲量左右差（%，左大填正，右大填负）</label><input name="cmj_asym_ecc" type="number" step="any" placeholder="6.5"></div>
+        <div class="field"><label>SJ 蹲跳高度测法</label><select name="sj_height_method"><option value="unspecified">未注明</option><option value="ft">腾空法</option><option value="impulse">冲量法</option></select></div>
         <div class="field"><label>6. SJ 蹲跳高度 (cm)</label><input name="sj_h_cm" type="number" step="any" placeholder="44.2"></div>
 
         <div class="field"><label>7. 30cm 跌落跳 RSI_FT</label><input name="dj30_rsi_ft" type="number" step="any" placeholder="2.45"></div>
@@ -884,8 +910,16 @@
           <input type="file" id="batch-csv-file" multiple accept=".csv,.txt,.zip" style="display:none;">
         </label>
       </div>
-      <textarea id="batch-csv-text" rows="7" style="width:100%; font-family:var(--font-mono); font-size:11px; padding:8px;"></textarea>
-      <div id="batch-csv-report" style="margin-top:10px;"></div>
+      <div class="batch-help">先预检，再确认。只保存通过校验的记录，修改文件或选项后请重新预检。
+        <a id="batch-template" download="力台汇总录入模板.csv">下载空白 CSV 模板</a>
+        <details><summary>填写汇总表</summary>
+          每行一场，同一运动员请沿用编号。日期用 YYYY-MM-DD，时间用 HH:MM，体重用公斤，跳高用厘米。
+          性别填 male 或 female，CMJ 动作填 akimbo（叉腰）、arms（摆臂）或 single（单脚）。
+          CMJ 与 SJ 的跳高测法分别填写 ft（腾空法）或 impulse（冲量法）。未测项目留空，不用 0 占位。
+        </details>
+      </div>
+      <textarea aria-label="批量 CSV 内容或组测文件名" id="batch-csv-text" rows="7" style="width:100%; font-family:var(--font-mono); font-size:11px; padding:8px;"></textarea>
+      <div id="batch-csv-report" role="status" style="margin-top:10px;"></div>
     </div>
   </div>
   <div class="dialog-foot">
@@ -938,6 +972,7 @@
 <script src="/js/charts.js"></script>
 <script src="/js/coach-guidance.js"></script>
 <script src="/js/coach-tools.js"></script>
+<script src="/js/team-monitor.js"></script>
 <script src="/js/athlete-overview.js"></script>
 <script src="/js/progress-report.js"></script>
   <script src="/js/app.js"></script>

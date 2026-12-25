@@ -29,7 +29,7 @@ def self_test() -> str:
     for asset in (
         "styles.css", "coach.css", "coach.ico", "js/api.js", "js/app.js",
         "js/charts.js", "js/athlete-overview.js", "js/progress-report.js",
-        "js/coach-guidance.js", "js/coach-tools.js", "js/offline.js",
+        "js/coach-guidance.js", "js/team-monitor.js", "js/coach-tools.js", "js/offline.js",
     ):
         assert (FRONTEND_DIR / asset).stat().st_size
     with tempfile.TemporaryDirectory() as folder:
@@ -42,8 +42,13 @@ def self_test() -> str:
         # 2. Demo database is strictly isolated and explicitly seeded with 6 fictional athletes
         demo_path = Path(folder) / "演示" / "demo_workbench.db"
         work = WorkbenchService(demo_path, seed_demo=True)
-        roster = work.get_squad_overview()["roster"]
-        assert len(roster) == 6 and all(r["athlete"]["id"] != "ATH_XIONG" for r in roster)
+        dashboard = work.get_squad_overview()
+        roster = dashboard["roster"]
+        assert len(dashboard["monitor_catalog"]) >= 9
+        assert all(r["data_origin"] == "demo" and r["monitor_metrics"] for r in roster)
+        preview = formal.reviewed_import({"action": "preview", "csv_text": "athlete_id,bw_kg,cmj_h_cm\ncheck,70,40"})
+        assert preview["eligible"] == 1 and not formal.db.list_athletes()
+        assert len(roster) == 6 and {r["athlete"]["id"] for r in roster} == {"ATH_" + k for k in "ABCDEF"}
         assert len(formal.db.list_athletes()) == 0
 
         assert work.ingest_summary(dict(

@@ -30,7 +30,7 @@ function makeCanvasMock(width = 720, height = 270) {
   };
 }
 
-test("offline demo bundles 6 tabs including progress and embeds progress_report per athlete", () => {
+test("offline demo bundles 7 tabs including progress and embeds progress_report per athlete", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "力台教练详解-演示版.html"), "utf8");
   assert.match(html, /id="btn-role-progress"/);
   assert.match(html, /id="view-progress"/);

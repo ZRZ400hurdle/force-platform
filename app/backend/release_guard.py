@@ -9,6 +9,7 @@ and unexpected runtime database/secret files.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -209,6 +210,7 @@ def verify_release_tree(
     *,
     forbidden_extensions: frozenset[str] = FORBIDDEN_RELEASE_EXTENSIONS,
     forbid_csv: bool = False,
+    license_digests: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Scans a staged release directory for forbidden extensions, non-whitelisted samples, and PII/tokens."""
     root = Path(release_dir)
@@ -241,7 +243,17 @@ def verify_release_tree(
                 html_res = verify_offline_html(text, context=rel)
                 violations.extend(html_res["violations"])
             else:
-                violations.extend(scan_text_for_release_leaks(text, context=rel))
+                issues = scan_text_for_release_leaks(text, context=rel)
+                # Public author addresses are required in some upstream notices. Only accept an
+                # exact copy of a build dependency's notice at its intended distribution path.
+                expected = (license_digests or {}).get(rel)
+                if expected and (rel.startswith("_internal/notices/") or ".dist-info/licenses/" in rel):
+                    if hashlib.sha256(path.read_bytes()).hexdigest() == expected:
+                        issues = [i for i in issues if i["code"] != "EMAIL_PATTERN_DETECTED"]
+                    else:
+                        issues.append({"code": "LICENSE_MISMATCH", "context": rel,
+                                       "detail": "发布包许可文本与构建依赖原件不一致"})
+                violations.extend(issues)
 
     return {
         "passed": len(violations) == 0,

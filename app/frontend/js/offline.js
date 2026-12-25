@@ -35,6 +35,20 @@
     const roster = source.data.roster.filter(row => !single || row.athlete.id === selectedId)
       .map(row => ({ ...row, athlete: identity(row.athlete) }));
     if (!roster.length) throw new Error("没有可导出的测试记录，请刷新工作台。");
+    // Preserve grouping without exporting internal institution identifiers.
+    const orgs = new Map();
+    for (const row of roster) {
+      const org = row.source_org;
+      if (!org || single) delete row.source_org;
+      else {
+        if (!orgs.has(org)) orgs.set(org, "机构 " + (orgs.size + 1));
+        row.source_org = orgs.get(org);
+      }
+    }
+    if (single) {
+      delete roster[0].monitor_metrics;
+      delete roster[0].review_items;
+    }
     const records = [];
     const selected = single ? selectedSession : null;
     let historical = false;
@@ -52,6 +66,7 @@
         session_id, test_date, trajectory_3, diagnosis, prescription, waveforms,
         coach_brief, risk_radar, rtp_history, progress_report,
         rule_version, rule_snapshot, review_checklist, session_metadata, view_mode,
+        session_time, data_origin, channel, skipped_sessions, snapshot_meta,
       } = record;
       if (single && record.session_id !== row.session_id) {
         historical = true;
@@ -71,6 +86,12 @@
         prescription, waveforms, coach_brief, risk_radar, rtp_history, progress_report,
         rule_version: rule_version || effectiveRules?.registry_version,
         rule_snapshot: effectiveRules, review_checklist, session_metadata, view_mode,
+        session_time, data_origin, channel, skipped_sessions, historical: single && historical,
+        snapshot_meta: snapshot_meta && {
+          mode:snapshot_meta.mode, has_snapshot:snapshot_meta.has_snapshot,
+          stored_rule_version:snapshot_meta.stored_rule_version, current_rule_version:snapshot_meta.current_rule_version,
+          version_badge:snapshot_meta.version_badge,
+        },
       });
     }
     const singleItems = single
@@ -88,7 +109,8 @@
       rule_snapshot: source.data.rule_snapshot || records[0]?.rule_snapshot || null,
       records,
       squad: {
-        roster,
+        roster, monitor_catalog: single ? [] : (source.data.monitor_catalog || []),
+        personal_copy: single,
         rule_version: source.data.rule_version || records[0]?.rule_version || null,
         review_checklist: single ? singleReview : (source.data.review_checklist || null),
         squad_dsi_points: historical ? [] : source.data.squad_dsi_points.filter(p => !single || p.athlete_id === selectedId),
@@ -102,8 +124,8 @@
     const [html, base, coach] = await Promise.all([
       readAsset("index.html"), readAsset("styles.css"), readAsset("coach.css"),
     ]);
-    const [overview, progressJs, guidance, charts, controller, coachTools, icon, snapshot] = await Promise.all([
-      readAsset("js/athlete-overview.js"), readAsset("js/progress-report.js"), readAsset("js/coach-guidance.js"), readAsset("js/charts.js"), readAsset("js/app.js"), readAsset("js/coach-tools.js"), readAsset("coach.ico"),
+    const [overview, progressJs, guidance, charts, controller, coachTools, teamMonitor, icon, snapshot] = await Promise.all([
+      readAsset("js/athlete-overview.js"), readAsset("js/progress-report.js"), readAsset("js/coach-guidance.js"), readAsset("js/charts.js"), readAsset("js/app.js"), readAsset("js/coach-tools.js"), readAsset("js/team-monitor.js"), readAsset("coach.ico"),
       collect(api, selectedId, progress, selectedSession),
     ]);
     const json = JSON.stringify(snapshot).replaceAll("<", "\\u003c");
@@ -111,7 +133,7 @@
       `<script id="snapshot-data" type="application/json">${json}</script>`,
       `<script>(${openSnapshot.toString()})();</script>`,
       `<script>${charts}</script>`,
-      `<script>${guidance}\n${coachTools}\n${overview}\n${progressJs}</script>`,
+      `<script>${guidance}\n${coachTools}\n${teamMonitor}\n${overview}\n${progressJs}</script>`,
       `<script>${controller}</script>`,
     ].join("\n");
     const policy = "default-src 'none'; connect-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";

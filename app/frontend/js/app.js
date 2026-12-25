@@ -185,7 +185,23 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   // =========================================================================
   // Initialization
   // =========================================================================
+  let monitor;
+  async function openFromMonitor(aid, sid, review) {
+    state.coachFilter = "all";
+    state.normOverride = null;
+    $("coach-search").value = "";
+    const target = review ? "advisor" : "overview";
+    setRole(target);
+    await loadAthlete(aid, sid);
+    if (state.role !== target || state.analysis?.athlete.id !== aid) return;
+    const reviewRow = review && [...$("advisor-review-checklist").querySelectorAll("[data-team-athlete]")]
+      .find(el => el.dataset.teamAthlete === aid);
+    (reviewRow || $("coach-detail")).scrollIntoView({block:"start"});
+    if (reviewRow) reviewRow.focus({preventScroll:true});
+  }
+
   async function init() {
+    monitor = window.TeamMonitor.mount($("view-team"), openFromMonitor);
     bindEvents();
     CoachTools?.bind(state, { showToast, loadAthlete, refreshSquad, api: API, offline: API.offline });
     if (window.WorkbenchOffline) {
@@ -196,7 +212,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     }
     const initialView = new URLSearchParams(location.search).get("view");
     if (initialView === "coach") setRole("visual");
-    else if (["progress", "visual", "radar", "advisor", "lab"].includes(initialView)) setRole(initialView);
+    else if (["team", "progress", "visual", "radar", "advisor", "lab"].includes(initialView)) setRole(initialView);
     window.AthleteOverview.bind(state, showToast, loadAthlete);
     window.ProgressReport?.init({
       onSelectSession: (sid) => {
@@ -208,12 +224,17 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       onRetest: () => $("btn-coach-retest")?.click(),
     });
     const [metaRes, squadRes] = await Promise.all([API.getMeta(), API.getSquad()]).catch(() => []);
-    if (!metaRes || !squadRes?.ok) {
+    if (!metaRes?.ok || !squadRes?.ok) {
+      if (state.role === "team") setRole("overview");
       showWorkspaceMessage("读取失败，请检查本地工作台是否已启动，然后刷新。");
       return;
     }
     if (metaRes.ok) {
       state.meta = metaRes.data;
+      if (!API.offline) {
+        $("build-label").textContent = state.meta.readonly ? "只读" : "v" + (state.meta.app_version || "4.4");
+        document.documentElement.dataset.readonly = String(Boolean(state.meta.readonly));
+      }
       $("standards-fields").insertAdjacentHTML("beforeend", Object.entries(state.meta.standard_fields || {}).map(([name, label]) =>
         `<label class="field"><span>${esc(label)}</span><input type="number" step="any" name="${esc(name)}"></label>`).join(""));
       $("overview-fields").insertAdjacentHTML("beforeend", Object.entries(state.meta.overview_fields || {}).map(([name, label]) =>
@@ -229,6 +250,10 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     }
     if (squadRes.ok) {
       state.squad = squadRes.data;
+      if (state.squad.personal_copy) {
+        $("btn-role-team").hidden = true;
+        if (state.role === "team") setRole("overview");
+      }
       renderCoachSquad();
       renderLabRoster();
       if (state.squad.roster.length && !state.squad.roster.some((r) => r.athlete.id === state.activeAthleteId)) {
@@ -237,8 +262,9 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     }
     $("api-req-json").value = JSON.stringify(API_PRESETS.vald_net, null, 2);
     if (!state.squad.roster.length) {
+      if (state.role !== "overview") setRole("overview");
       clearAnalysis();
-      showWorkspaceMessage("");
+      showWorkspaceMessage(state.meta.readonly ? "当前为只读模式，尚无可查看记录。" : "");
       return;
     }
     await loadAthlete(state.activeAthleteId);
@@ -272,7 +298,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     renderLabRoster();
     const res = await (state.activeSessionId != null ? API.getAthleteAnalysis(athleteId, state.normOverride, state.activeSessionId) : API.getAthleteAnalysis(athleteId, state.normOverride)).catch(() => null);
     if (request !== state.loading) return;
-    if (!res?.ok || res.data?.athlete?.id !== athleteId) {
+    if (!res?.ok || res.data?.athlete?.id !== athleteId ||
+        (state.activeSessionId != null && String(state.activeSessionId) !== String(res.data.session_id))) {
       showWorkspaceMessage("读取失败，请重新选择队员或刷新页面。");
       showToast("无法读取该队员的测试，请重试。", true);
       return;
@@ -291,12 +318,12 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     if ($("coach-session-select")) {
       $("coach-session-select").hidden = sList.length < 2;
       $("coach-session-select").innerHTML = sList.map((s, idx) =>
-        `<option value="${esc(s.id)}">${esc(s.test_date)} · ${esc(s.tier)}${idx === sList.length - 1 ? "（最新）" : ""}</option>`
+        `<option value="${esc(s.id)}">${esc(s.test_date)} ${esc(s.session_time || "")} · #${esc(s.id)} · ${esc(s.tier)}${idx === sList.length - 1 ? "（最新）" : ""}</option>`
       ).join("");
       $("coach-session-select").value = String(res.data.session_id);
     }
     if ($("btn-delete-session")) {
-      $("btn-delete-session").hidden = Boolean(API.offline || !res.data.session_id);
+      $("btn-delete-session").hidden = Boolean(API.offline || state.meta?.readonly || !res.data.session_id);
     }
     state.liveDiag = res.data.diagnosis;
     state.livePresc = res.data.prescription;
@@ -561,6 +588,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     $("coach-detail").classList.toggle("hidden", Boolean(message) || !state.analysis);
     $("coach-wait").classList.toggle("hidden", !message);
     $("coach-wait").textContent = message;
+    $("welcome").hidden = Boolean(message || state.analysis || state.squad?.roster.length || state.meta?.readonly || API.offline);
   }
 
   function showWorkspaceMessage(message) {
@@ -576,6 +604,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
 
   function renderCoachSquad() {
     if (!state.squad) return [];
+    if (state.role === "team") monitor.render(state.squad);
     const all = state.squad.roster;
     const term = $("coach-search").value.trim().toLowerCase();
 
@@ -675,7 +704,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   }
 
   function renderVisualDetail() {
-    if (!state.analysis || state.role === "lab" || state.normOverride) return;
+    if (!state.analysis || state.role === "lab" || state.role === "team" || state.normOverride) return;
     const { athlete: a, coach_brief: brief, test_date: date } = state.analysis;
     if (state.role !== "advisor" && !$("coach-roster").querySelector('[aria-pressed="true"]')) {
       coachMessage("当前筛选下没有匹配的运动员，可点击“全部队员”查看全队。");
@@ -689,10 +718,32 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     $("coach-name").textContent = [a.name, a.jersey].filter(Boolean).join("  ");
     const dt = new Date();
     const today = new Date(dt - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    const {data_origin, diagnosis, snapshot_meta, channel, waveforms} = state.analysis;
+    const n = diagnosis.normalized_input || {};
+    const source = ({demo:"模拟数据",production:"正式记录",research:"科研数据",unverified_legacy:"历史记录待核对"})[data_origin] || "来源未记";
+    const method = key => ({ft:"腾空法",impulse:"冲量法"})[n[key + "_height_method"]] || "测法未记";
+    const protocol = ({akimbo:n.cmj_protocol_explicit ? "叉腰" : "默认叉腰",arms:"摆臂",single:"单脚"})[n.cmj_protocol] || "动作未记";
+    const basis = waveforms?.current ? "含原始波形" : channel === "B" ? "波形未附" : "汇总数据";
+    const evidence = [
+      ["记录来源", source + " · " + basis],
+      ["测力设备", n.device_model || "未注明"], ["算法版本", n.algorithm_version || "未注明"],
+      ["计算依据", snapshot_meta?.version_badge || state.analysis.rule_version || "版本未记"],
+      ["性别常模", ({male:"男子",female:"女子"})[n.sex] || "未注明，不合并比较"],
+    ];
+    const methods = [];
+    if (n.cmj_h_m != null) methods.push("CMJ " + protocol + " · " + method("cmj"));
+    if (n.sj_h_m != null) methods.push("SJ " + method("sj"));
+    if (methods.length) evidence.push(["跳高口径", methods.join(" / ")]);
+    if (methods.some(m => m.includes("测法未记"))) evidence.push(["分组限制", "测法未记的跳高不参与队伍比较"]);
+    $("session-basis").textContent = [basis, ...methods].join("　");
+    $("session-evidence").innerHTML = evidence.map(([k,v]) =>
+      `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("");
     $("coach-meta").textContent = [
       a.team,
-      (state.analysis.sessions_list?.length && state.analysis.sessions_list.at(-1).id !== state.analysis.session_id ? "所选场次 " : "最近测试 ") + date,
-      date === today ? "今日实测" : "历史测试记录，训练前请核对当日身体状态",
+      data_origin !== "production" ? source : "",
+      "场次 #" + state.analysis.session_id + (state.analysis.session_time ? " · " + state.analysis.session_time : ""),
+      (state.analysis.historical || (state.analysis.sessions_list?.length && state.analysis.sessions_list.at(-1).id !== state.analysis.session_id) ? "所选场次 " : "最近测试 ") + date,
+      date === today ? "今日记录" : "历史测试记录，训练前请核对当日身体状态",
       state.analysis.skipped_sessions ? "有 " + state.analysis.skipped_sessions + " 条历史记录未通过校验，已排除" : "",
     ].filter(Boolean).join("  ·  ");
 
@@ -1257,10 +1308,21 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
   // =========================================================================
   function bindEvents() {
     $("show-standards").addEventListener("click", () => document.querySelector('[data-tab="norms"]').click());
-    for (const role of ["overview", "progress", "visual", "radar", "advisor"]) {
+    for (const role of ["team", "overview", "progress", "visual", "radar", "advisor"]) {
       $("btn-role-" + role).addEventListener("click", () => setRole(role));
     }
     $("btn-role-lab").addEventListener("click", () => setRole("lab"));
+    document.querySelector(".role-switch").addEventListener("keydown", event => {
+      if (!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
+      const tabs = [...document.querySelectorAll(".role-btn")].filter(el => !el.hidden);
+      const index = tabs.indexOf(event.target);
+      if (index === -1) return;
+      event.preventDefault();
+      const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 :
+        (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+      tabs[next].focus();
+      tabs[next].click();
+    });
     $("btn-coach-to-lab").addEventListener("click", () => {
       setRole("lab");
       $("show-standards").click();
@@ -1523,7 +1585,12 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     // Data Ingest Dialog (Channel A Manual + Batch CSV)
     const openIngest = (mode = "manual") => {
       $("entry-overview").open = state.role === "overview";
+      $("form-manual-ingest").elements.team.readOnly = false;
+      $("demo-entry-note").hidden = true;
       $("entry-strength").open = $("entry-advanced").open = state.role === "lab";
+      ++state.csvFileSeq;
+      state.importReceipt = null;
+      $("btn-submit-ingest").disabled = false;
       $("form-manual-ingest").reset();
       $("batch-csv-text").value = "";
       $("batch-csv-file").value = "";
@@ -1536,6 +1603,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       toggleIngestMode(mode);
       $("dlg-ingest").showModal();
     };
+    $("welcome-manual").addEventListener("click", () => openIngest("manual"));
+    $("welcome-batch").addEventListener("click", () => openIngest("csv"));
     $("btn-open-ingest").addEventListener("click", () => openIngest("manual"));
     $("btn-coach-retest").addEventListener("click", () => {
       if (!state.analysis) return;
@@ -1548,6 +1617,12 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       if (form.sex) form.sex.value = state.analysis.diagnosis.normalized_input.sex || "unknown";
       form.cmj_protocol.value = state.analysis.diagnosis.normalized_input.cmj_protocol;
       form.cmj_height_method.value = state.analysis.diagnosis.normalized_input.cmj_height_method;
+      const normalized = state.analysis.diagnosis.normalized_input;
+      form.sj_height_method.value = normalized.sj_height_method || "unspecified";
+      form.team.value = a.team || "";
+      form.team.readOnly = true;
+      form.device_model.value = normalized.device_model || "";
+      form.algorithm_version.value = normalized.algorithm_version || "";
       form.bw_kg.focus();
     });
     $("btn-rail-new").addEventListener("click", () => openIngest("manual"));
@@ -1565,19 +1640,27 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       const el = document.querySelector(`#form-manual-ingest [name="${name}"]`);
       if (el) el.value = val;
     };
+    function startExample() {
+      const form = $("form-manual-ingest");
+      form.reset();
+      form.elements.team.readOnly = false;
+      form.elements.team.value = "模拟测试队";
+      form.elements.data_origin.value = "demo";
+      $("demo-entry-note").hidden = false;
+    }
     $("btn-fill-reference").addEventListener("click", () => {
-      $("form-manual-ingest").reset();
-      Object.entries({ athlete_id:"REF_G", athlete_name:"后卫示例", sport_position:"basketball_guard", bw_kg:80,
+      startExample();
+      Object.entries({ athlete_id:"DEMO_REF_G", athlete_name:"后卫示例", sport_position:"basketball_guard", bw_kg:80,
         cmj_height_method:"ft", cmj_h_cm:45, cmj_ttt_ms:600, cmj_epf_bw:2.65, cmj_peak_power_w_kg:69, cmj_depth_cm:31,
         cmj_asym_ecc:8, cmj_edrfd_n_s_kg:120, cmj_ecc_peak_power_w_kg:22, cmj_p1_ns:141, cmj_p2_ns:139,
         quartile_p1_median_ns:150, quartile_p2_median_ns:130, baseline_rsi_mod:0.76, baseline_asym_pct:6
       }).forEach(([key, value]) => setField(key, value));
     });
     $("btn-fill-l2").addEventListener("click", () => {
-      $("form-manual-ingest").reset();
+      startExample();
       setField("bw_kg","79"); setField("cmj_pf_bw","3.45"); setField("cmj_ttt_ms","760");
-      setField("athlete_id", "ATH_L2_NEW");
-      setField("athlete_name", "吴俊豪·L2场地级");
+      setField("athlete_id", "DEMO_L2");
+      setField("athlete_name", "模拟队员·L2场地级");
       setField("imtp_pf_bw", ""); setField("imtp_250_pct", ""); setField("imtp_rfd", "");
       setField("sdi_10_pct", "");
       setField("sq_1rm", "146"); setField("dl_1rm", "176"); setField("pc_1rm", "86");
@@ -1585,18 +1668,17 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       showToast("已填充 L2 场地常规级示例（缺 IMTP 与十连跳）");
     });
     $("btn-fill-l3").addEventListener("click", () => {
-      $("form-manual-ingest").reset();
-      setField("athlete_id", "ATH_D");
-      const demo = state.squad?.roster.find(row => row.athlete.id === "ATH_D");
-      setField("athlete_name", demo?.athlete.name || "赛季周测示例");
+      startExample();
+      setField("athlete_id", "DEMO_L3");
+      setField("athlete_name", "赛季周测示例");
       ["sq_1rm", "dl_1rm", "pc_1rm", "imtp_pf_bw", "imtp_250_pct", "imtp_rfd", "sj_h_cm", "dj30_rsi_ft", "dj30_ct_ms", "dj45_rsi_ft", "dj45_ct_ms", "sldj_l_h_cm", "sldj_l_ct_ms", "sldj_r_h_cm", "sldj_r_ct_ms", "sdi_10_pct", "tts_30_ms", "land_pf_bw"].forEach((k) => setField(k, ""));
       setField("bw_kg", "80.0");
       setField("cmj_h_cm", "47.5"); setField("cmj_pf_bw", "3.30"); setField("cmj_ttt_ms", "840");
-      showToast("已填充 L3 赛季周监控示例（仅 CMJ，模拟显著疲劳跌落）");
+      showToast("已填充 L3 赛季周监控示例（仅 CMJ）");
     });
     $("btn-fill-dirty").addEventListener("click", () => {
-      $("form-manual-ingest").reset();
-      setField("athlete_id", "ATH_DIRTY_TEST");
+      startExample();
+      setField("athlete_id", "DEMO_DIRTY_TEST");
       setField("athlete_name", "脏数据拦截测试");
       setField("bw_kg", "80.0");
       setField("sq_1rm", "185");
@@ -1612,20 +1694,34 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     if (manualIdInput) {
       manualIdInput.addEventListener("change", () => {
         const typedId = manualIdInput.value.trim();
+        const form = $("form-manual-ingest").elements;
+        if (form.team.readOnly) {
+          form.team.value = "";
+          form.team.readOnly = false;
+          form.athlete_name.value = form.sex.value = "";
+        }
         if (!typedId) return;
         const hit = state.squad?.roster.find(r => r.athlete.id === typedId);
         if (!hit) return;
-        const form = $("form-manual-ingest").elements;
+        form.team.value = hit.athlete.team || "";
+        form.team.readOnly = true;
         if (!form.athlete_name.value.trim()) form.athlete_name.value = hit.athlete.name;
         if (hit.athlete.sport_position && form.sport_position) form.sport_position.value = hit.athlete.sport_position;
         if (hit.athlete.sex && form.sex && !form.sex.value) form.sex.value = hit.athlete.sex;
       });
     }
 
+    const template = ["athlete_id","athlete_name","team","sex","test_date","session_time","bw_kg",
+      "cmj_protocol","cmj_height_method","cmj_h_cm","cmj_ttt_ms","cmj_pf_bw","sj_height_method","sj_h_cm",
+      "imtp_pf_n","sq_1rm","dj30_rsi_ft","tts_l_ms","tts_r_ms","sdi_10_pct","device_model","algorithm_version"];
+    $("batch-template").href = "data:text/csv;charset=utf-8," + encodeURIComponent("\ufeff" + template.join(",") + "\r\n");
+    $("batch-csv-text").addEventListener("input", invalidateReceipt);
+    $("batch-csv-dedup").addEventListener("change", invalidateReceipt);
     // File picker for Batch CSV (supports UTF-8 / UTF-16 / GBK / GB18030)
     $("batch-csv-file").addEventListener("change", async (e) => {
       const files = Array.from(e.target.files);
       if (!files.length) return;
+      invalidateReceipt();
       const fileSeq = ++state.csvFileSeq;
       const f = files[0];
       state.batchCsvFilename = f.name || "";
@@ -1635,13 +1731,17 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       const submit = $("btn-submit-ingest");
       box.readOnly = grouped;
       if (grouped) {
+        submit.disabled = false;
         box.value = files.map(item => item.name).join("\n");
         return;
       }
+      box.value = "";
       submit.disabled = true;
       try {
         const decoded = await readTextFile(f);
         if (fileSeq === state.csvFileSeq) box.value = decoded;
+      } catch {
+        if (fileSeq === state.csvFileSeq) showToast("文件读取失败，请重新选择。", true);
       } finally {
         if (fileSeq === state.csvFileSeq) submit.disabled = false;
       }
@@ -1654,6 +1754,12 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       if (submit.disabled) return;
       submit.disabled = true;
       let committed = false;
+      const batch = state.ingestMode === "csv";
+      const controls = ["batch-csv-file", "batch-csv-text", "batch-csv-dedup", "btn-mode-manual",
+        "btn-mode-csv", "btn-close-ingest", "btn-cancel-ingest"].map($);
+      controls.forEach(el => el.disabled = true);
+      const hold = e => e.preventDefault();
+      $("dlg-ingest").addEventListener("cancel", hold);
       try {
         if (state.ingestMode === "manual") {
           const form = $("form-manual-ingest");
@@ -1667,13 +1773,13 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
           for (const [k, v] of fd.entries()) {
             if (v.trim() !== "") payload[k] = v.trim();
           }
-          if (state.role !== "lab" && !Array.from(form.querySelectorAll('input[type="number"]'))
+          if (!Array.from(form.querySelectorAll('input[type="number"]'))
               .some(input => input.name !== "bw_kg" && input.value !== "")) {
             $("ingest-dirty-box").classList.remove("hidden");
             $("ingest-dirty-box").textContent = "目前只有体重。请至少补一项实际测试结果，例如跳高。";
             return;
           }
-          const res = await API.ingestSummary(payload);
+          const res = await API.ingestSummary({...payload, require_measurement:true});
           if (!res.ok && res.data.blocked_by_dirty_gate) {
             const errs = res.data.dirty_data_gate.errors || [];
             $("ingest-dirty-box").classList.remove("hidden");
@@ -1690,15 +1796,18 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
             state.coachFilter = "all";
             $("coach-search").value = "";
             await refreshSquad();
-            await loadAthlete(res.data.athlete_id);
-            showToast("测试记录已保存，当前显示该队员最近一次测试。");
+            if (state.role === "team") setRole("overview");
+            await loadAthlete(res.data.athlete_id, res.data.session_id);
+            showToast("已保存，当前显示本次录入的场次。");
           } else {
-            throw new Error(res.data.error || "请核对数据。");
+            throw new Error(res.data.error || res.data.dirty_data_gate?.errors?.[0]?.message || "请核对数据。");
           }
         } else {
           const csvText = $("batch-csv-text").value.trim();
           const dedup = Boolean($("batch-csv-dedup") && $("batch-csv-dedup").checked);
-          let res;
+          const request = { deduplicate: dedup, action: state.importReceipt ? "commit" : "preview",
+            receipt: state.importReceipt || undefined };
+          $("batch-csv-report").textContent = request.receipt ? "正在复核并保存…" : "正在预检，暂不保存…";
           if (state.groupFiles) {
             const files = state.groupFiles;
             $("batch-csv-report").textContent = "正在核对试次索引、对齐左右板并计算指标…";
@@ -1711,35 +1820,47 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
                 reader.onerror = () => reject(new Error("读取 ZIP 失败。"));
                 reader.readAsDataURL(files[0]);
               });
-              res = await API.ingestGroup({archive, deduplicate:dedup});
+              request.archive = archive;
             } else {
               const bundle = await Promise.all(files.map(async f=>({name:f.name,text:await readTextFile(f)})));
-              res = await API.ingestGroup({files:bundle,deduplicate:dedup});
+              request.files = bundle;
             }
           } else {
-            res = await API.ingestCsv(csvText, dedup, state.batchCsvFilename || "");
+            request.csv_text = csvText;
+            request.filename = state.batchCsvFilename || "";
           }
+          const res = await API.reviewedImport(request);
           if (!res.ok) throw new Error(res.data.error || "请检查文件格式。");
           committed = res.data.imported > 0;
           if (res.ok) {
             const d = res.data;
             $("batch-csv-report").innerHTML = `
               <div class="decision-caption" style="margin-bottom:8px;">
-                批量导入完成 · ${d.total_trials ? "共 " + Number(d.total_trials) + " 次测试，" : ""}<b>${d.total_rows}</b> 条记录，成功入库 <b>${d.imported}</b> 条，跳过重复 <b>${d.skipped_duplicates || 0}</b> 行，未导入 <b>${d.blocked}</b> 行。
+                ${d.preview ? "预检完成 · 尚未写入" : "导入完成"}　${d.total_trials ? "共 " + Number(d.total_trials) + " 次测试，" : ""}${d.total_rows} 条记录
+                · <b>${d.preview ? "可导入 " + d.eligible : "已保存 " + d.imported}</b>
+                · 跳过重复 ${d.skipped_duplicates || 0} · 需修正 ${d.blocked}
               </div>
               <table class="data-table">
-                <thead><tr><th>行号</th><th>运动员</th><th>结果</th><th>分级</th><th>校验详情</th></tr></thead>
+                <thead><tr><th>行号</th><th>运动员 / 编号</th><th>测试日期</th><th>结果</th><th>分级</th><th>校验详情</th></tr></thead>
                 <tbody>
                   ${d.rows.map((r) => `
                     <tr class="${r.accepted ? "" : "is-row-hit"}">
                       <td class="mono">${r.row}</td>
-                      <td>${esc(r.athlete_name)}</td>
-                      <td><span class="code-chip ${r.accepted ? "is-teal" : "is-crimson"}">${r.duplicate ? "重复已跳过" : r.accepted ? "已入库" : "已拦截"}</span></td>
+                      <td>${esc(r.athlete_name || r.athlete_id)}${r.athlete_name && r.athlete_name !== r.athlete_id ? "<br>" + esc(r.athlete_id) : ""}</td>
+                      <td>${esc(r.test_date || "—")}${r.session_time ? "<br>" + esc(r.session_time) : ""}</td>
+                      <td><span class="code-chip ${r.accepted ? "is-teal" : "is-crimson"}">${r.duplicate ? "重复已跳过" : r.accepted ? (d.preview ? "可导入" : "已入库") : "已拦截"}</span></td>
                       <td class="mono">${esc(r.tier)}</td>
-                      <td style="font-size:11px;">${r.accepted ? (esc(r.alignment_notes.join("；")) || "生理学硬校验通过") : esc(r.errors.join("；"))}</td>
+                      <td style="font-size:11px;">${r.accepted ? (esc((r.alignment_notes || []).join("，")) || "校验通过") : esc(r.errors.join("；"))}</td>
                     </tr>`).join("")}
                 </tbody>
               </table>`;
+            state.importReceipt = d.preview && d.eligible > 0 ? d.receipt : null;
+            submit.textContent = state.importReceipt ? `确认导入 ${d.eligible} 条` : "重新预检";
+            if (d.preview) {
+              showToast(d.eligible ? "预检完成，请核对后确认导入。" : "没有可新增记录。");
+              $("batch-csv-report").scrollIntoView({block:"nearest"});
+              return;
+            }
             await refreshSquad();
             if (d.imported && state.squad?.roster.length) {
               state.normOverride = null;
@@ -1753,7 +1874,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
           }
         }
       } catch (error) {
-        if (state.groupFiles && !committed) $("batch-csv-report").textContent = "";
+        if (batch && !committed) invalidateReceipt();
         const msg = committed ? "已保存，页面更新失败。请刷新，避免重复提交。" :
           error instanceof TypeError ? "连接中断，请先刷新核对记录，再决定是否重试。" : error.message;
         $("ingest-dirty-box").classList.remove("hidden");
@@ -1761,6 +1882,8 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
         showToast(msg, true);
       } finally {
         submit.disabled = false;
+        controls.forEach(el => el.disabled = false);
+        $("dlg-ingest").removeEventListener("cancel", hold);
       }
     });
 
@@ -1867,12 +1990,13 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     const wasLab = state.role === "lab";
     state.role = role;
     document.documentElement.dataset.view = role;
-    const names = { overview: "运动员整体分析", progress: "成长变化", visual: "数据可视化", radar: "状态波动与动作复核雷达", advisor: "负荷与短板决策参谋", lab: "专业分析" };
+    const names = { team: "队伍看板", overview: "运动员整体分析", progress: "成长变化", visual: "数据可视化", radar: "状态波动与动作复核雷达", advisor: "负荷与短板决策参谋", lab: "专业分析" };
     document.title = (API.offline ? "离线副本 · 跃力维度 · " : "跃力维度 · 力台数据工作台 · ") + names[role];
     for (const key of Object.keys(names)) {
       $("btn-role-" + key).setAttribute("aria-selected", String(key === role));
     }
-    $("team-workspace").classList.toggle("hidden", role === "lab");
+    $("view-team").hidden = role !== "team";
+    $("team-workspace").classList.toggle("hidden", role === "lab" || role === "team");
     for (const key of ["overview", "progress", "visual", "radar", "advisor"]) $("view-" + key).hidden = key !== role;
     $("team-title").textContent = names[role];
     if (role === "progress") {
@@ -1896,6 +2020,7 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
       state.coachFilter = "all";
       $("coach-search").value = "";
     }
+    if (role === "team" && state.squad) monitor.render(state.squad);
     if (state.normOverride || state.sandboxDirty) {
       state.normOverride = null;
       loadAthlete(state.activeAthleteId);
@@ -1909,13 +2034,20 @@ ATH_CSV_BAD,作弊拦截测试员,basketball_guard,78.0,175,205,98,2.40,70,8800,
     }
   }
 
+  function invalidateReceipt() {
+    state.importReceipt = null;
+    $("batch-csv-report").textContent = "";
+    if (state.ingestMode === "csv") $("btn-submit-ingest").textContent = "预检文件";
+  }
+
   function toggleIngestMode(mode) {
+    invalidateReceipt();
     state.ingestMode = mode;
     $("btn-mode-manual").className = "btn btn-sm" + (mode === "manual" ? " btn-primary" : "");
     $("btn-mode-csv").className = "btn btn-sm" + (mode === "csv" ? " btn-primary" : "");
     $("form-manual-ingest").classList.toggle("hidden", mode !== "manual");
     $("form-csv-ingest").classList.toggle("hidden", mode !== "csv");
-    $("btn-submit-ingest").textContent = mode === "manual" ? "检查并保存" : "检查并导入";
+    $("btn-submit-ingest").textContent = mode === "manual" ? "检查并保存" : "预检文件";
   }
 
   document.addEventListener("DOMContentLoaded", init);

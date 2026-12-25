@@ -669,7 +669,7 @@
       $("advisor-team").innerHTML = teamTable(teamRows(state.squad?.roster, state.coachTier, settings, profiles));
       const checklist = state.squad?.review_checklist || { items: Array.isArray(record.review_checklist) ? record.review_checklist : (record.review_checklist?.items || []) };
       if ($("advisor-review-checklist")) {
-        $("advisor-review-checklist").innerHTML = reviewChecklistPanel(checklist, offline, state.coachTier);
+        $("advisor-review-checklist").innerHTML = reviewChecklistPanel(checklist, offline || state.meta?.readonly, state.coachTier);
       }
       if ($("review-checklist-badge")) {
         const pCnt = Number(checklist.pending_count ?? (checklist.items || []).filter(i => i.resolution?.status !== "resolved").length);

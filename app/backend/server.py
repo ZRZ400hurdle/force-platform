@@ -41,8 +41,10 @@ import numpy as np
 
 from datetime import date, datetime
 import hashlib
+import math
 import os
 from . import APP_VERSION, athlete_overview, group_csv, history_filter, metric_contracts, pilot_eval, review_checklist, rule_registry, standards, vendor_export_adapter
+from . import team_monitor
 from .gateway import Gateway
 from .license_store import GateError
 from .coach import coach_brief, coach_squad_tags, coach_status
@@ -66,6 +68,24 @@ DATA_DIR = APP_DIR.parent / "data"
 DB_PATH = DATA_DIR / "workbench.db"
 
 
+# A valid profile, protocol or baseline alone is not a measured test.
+_PROFILE_FIELDS = frozenset({
+    "bw_kg", "bw_n", "sj_pre_dip_pct", "sj_ref_h_cm", "eur_ft_ref",
+    "quartile_p1_median_ns", "quartile_p2_median_ns", "baseline_asym_pct", "baseline_rsi_mod",
+    "external_load_kg", "box_height_cm", "cmj_trial_index", "sj_trial_index", "hip_system_weight_n",
+})
+
+
+def _has_measurement(norm, body):
+    if any(k not in _PROFILE_FIELDS and type(v) in (int, float) and math.isfinite(v)
+           for k, v in norm.items()):
+        return True
+    return bool(norm.get("hop10_hops")) or any(
+        body.get(k) not in (None, "") for key, (_, _, left, right) in RTP_TESTS.items()
+        if key != "sl_cmj" for k in (left, right)
+    )
+
+
 class WorkbenchService:
     def __init__(
         self,
@@ -81,7 +101,19 @@ class WorkbenchService:
             enrich_ath_d_overview=enrich_ath_d_overview,
         )
         self.operating_mode = "research_legacy" if operating_mode == "research_legacy" else "production"
+        self._request_scope = ""
         self._squad_cache: tuple[tuple[Any, ...], dict[str, Any]] | None = None
+
+    def _authorized_org(self, athlete_id, source_org=None):
+        """Check both the stored identity and the requested organization before any scoped operation."""
+        scope = self._request_scope
+        if not scope:
+            return source_org
+        profile = self.db.get_athlete(str(athlete_id).strip()) if athlete_id else None
+        org = str(source_org or (profile or {}).get("source_org") or scope).strip()
+        if ((profile and not _in_scope(profile, scope)) or not _in_scope({"source_org": org}, scope)):
+            raise GateError(403, "Forbidden", "当前凭据无权访问或更改其他机构的档案。")
+        return org
 
     def _db_cache_token(self) -> tuple[Any, ...]:
         """Lightweight DB-state token for safe read-caching (auto-invalidates on any write)."""
@@ -273,8 +305,17 @@ class WorkbenchService:
             if not validate_dirty_data(norm)["passed"]:
                 continue
             metrics, _ = derive_metrics(norm, determine_fallback_tier(norm), [])
+            times = [norm.get(k) for k in ("tts_l_ms", "tts_r_ms")]
+            sides = [x for x in times if x is not None and x > 0]
+            if sides:
+                metrics["tts_30_ms"] = max(sides)
+            if norm.get("tts_qc_status") not in ("", None, "valid") or not norm.get("tts_stable_end", True):
+                metrics["tts_30_ms"] = None
             out.append({
                 **metrics,
+                "data_origin": s.get("data_origin") or "unknown",
+                "source_org": s.get("source_org") or "",
+                "tts_basis": "左右取慢侧" if len(sides) == 2 else "左侧" if times[0] else "右侧" if times[1] else "汇总",
                 "session_id": s["id"],
                 "test_date": s["test_date"],
                 "session_time": s.get("session_time", ""),
@@ -571,11 +612,13 @@ class WorkbenchService:
                 break
         return result
 
-    def get_squad_overview(self) -> dict[str, Any]:
-        cache_tok = self._db_cache_token()
+    def get_squad_overview(self, *, tenant_scope: str = "") -> dict[str, Any]:
+        cache_tok = (*self._db_cache_token(), tenant_scope)
         if self._squad_cache is not None and self._squad_cache[0] == cache_tok:
             return copy.deepcopy(self._squad_cache[1])
         athletes = self.db.list_athletes()
+        if tenant_scope:
+            athletes = [a for a in athletes if _in_scope(a, tenant_scope)]
         sessions_by_id = {ath["id"]: self._usable_sessions(ath["id"]) for ath in athletes}
         resolutions_all = self.db.get_review_resolutions()
         all_review_items: list[dict[str, Any]] = []
@@ -631,6 +674,9 @@ class WorkbenchService:
                 "risk_radar": {key: radar[key] for key in ("trend", "qc", "rebound", "sides", "safety", "measures", "monitor")},
                 "coach_status": tags["coach_status"], "coach_tags": tags, "skipped_sessions": skipped,
                 "progress_summary": summarize_squad_progress(ath, all_hist_sq),
+                "monitor_metrics": team_monitor.build_monitor(diag["overview"], all_hist_sq),
+                "data_origin": latest.get("data_origin") or "unknown",
+                "source_org": latest.get("source_org") or "",
                 "review_items": ath_rev_items,
                 "athlete": ath,
                 "session_id": latest["id"],
@@ -707,6 +753,8 @@ class WorkbenchService:
         result = {
             "counts": counts,
             "roster": roster,
+            "monitor_catalog": team_monitor.catalog(),
+            "rule_version": rule_registry.RULE_REGISTRY_VERSION,
             "squad_dsi_points": dsi_points,
             "squad_confidence_ellipse": ellipse,
             "review_checklist": review_checklist.summarize_squad_review_checklist(all_review_items),
@@ -1012,6 +1060,8 @@ class WorkbenchService:
             "skipped_sessions": skipped,
             "session_id": latest["id"],
             "session_time": latest.get("session_time", ""),
+            "data_origin": latest.get("data_origin") or "unknown",
+            "channel": latest.get("channel", "A"),
             "external_session_id": latest.get("external_session_id"),
             "batch_id": latest.get("batch_id"),
             "sessions_list": sessions_list,
@@ -1267,6 +1317,7 @@ class WorkbenchService:
         *,
         deduplicate: bool = False,
         waveform: dict[str, Any] | None = None,
+        require_measurement: bool = False,
     ) -> dict[str, Any]:
         """Channel A (or Channel B when verified raw waveform supplied) ingestion with Dirty Data Gate & v2 snapshot."""
         folded = {str(k).strip().lower(): v for k, v in body.items() if isinstance(k, str)}
@@ -1280,6 +1331,7 @@ class WorkbenchService:
         raw_team = body.get("team") or folded.get("team") or folded.get("team_name") or ""
         raw_jersey = body.get("jersey") or folded.get("jersey") or folded.get("jersey_no") or ""
         raw_org = body.get("source_org") or folded.get("source_org") or folded.get("org_id") or ""
+        raw_org = self._authorized_org(athlete_id, raw_org)
         raw_ext_sid = body.get("external_session_id") or folded.get("external_session_id") or ""
         raw_batch_id = body.get("batch_id") or folded.get("batch_id") or ""
         raw_stime = body.get("session_time") or body.get("test_time") or folded.get("session_time") or folded.get("test_time") or ""
@@ -1305,6 +1357,10 @@ class WorkbenchService:
             "athlete_name": str(raw_name).strip(),
             "sport_position": (str(raw_pos).strip() if raw_pos else "") or (athlete or {}).get("sport_position") or "general",
         }
+        if str(body.get("data_origin") or "").strip().lower() == "demo" and athlete and athlete.get("data_origin") != "demo":
+            raise ValueError("请为模拟数据使用独立编号，不能将示例写入正式档案。")
+        if athlete and athlete.get("data_origin") == "demo":
+            body["data_origin"] = "demo"
         body.pop("gender", None)
         if has_explicit_sex:
             body["sex"] = explicit_norm_sex
@@ -1344,6 +1400,18 @@ class WorkbenchService:
             eval_body["sex"] = inherited_sex
         norm, align_log = normalize_vendor_payload(eval_body)
         dirty = validate_dirty_data(norm)
+        if require_measurement and dirty["passed"] and not _has_measurement(norm, body):
+            dirty["passed"] = False
+            dirty["errors"].append({"code": "MEASUREMENT_MISSING",
+                "message": "没有识别到实测成绩，请检查列名、数值和单位。例如 CMJ 高度用 cmj_h_cm（厘米）。"})
+        if require_measurement and dirty["passed"]:
+            if not folded.get("test_date"):
+                align_log.append("未填写日期，使用当天日期")
+            if norm["sex"] == "unknown":
+                align_log.append("性别未注明，不参加分组比较")
+            for key in ("cmj", "sj"):
+                if norm.get(key + "_h_m") is not None and norm.get(key + "_height_method") == "unspecified":
+                    align_log.append(key.upper() + " 高度测法未记，该高度不参加分组比较")
         if not dirty["passed"]:
             return {
                 "accepted": False,
@@ -1383,6 +1451,7 @@ class WorkbenchService:
                 "accepted": True,
                 "deduplicated": True,
                 "session_id": ex_sid,
+                "test_date": norm["test_date"], "session_time": stime_clean,
                 "athlete_id": athlete_id,
                 "tier": determine_fallback_tier(norm),
                 "dirty_data_gate": dirty,
@@ -1459,6 +1528,7 @@ class WorkbenchService:
             payload=body,
             waveform=waveform,
             profile=profile_body,
+            data_origin=body.get("data_origin") or "production",
             session_time=stime_clean,
             source_org=source_org_clean,
             external_session_id=ext_sid_clean,
@@ -1473,6 +1543,7 @@ class WorkbenchService:
             "accepted": True,
             "session_id": sid,
             "athlete_id": athlete_id,
+            "test_date": norm["test_date"], "session_time": stime_clean,
             "channel": eff_channel,
             "has_waveform": bool(waveform),
             "tier": diag["tier"],
@@ -1526,6 +1597,8 @@ class WorkbenchService:
             aid = sess["athlete_id"]
             aname = sess["athlete_name"]
             payload = dict(sess["workbench_payload"])
+            if self._request_scope:
+                payload["source_org"] = self._authorized_org(aid, sess.get("source_org") or payload.get("source_org"))
             wf = sess["primary_waveform"]
             summary = sess["summary"]
             scored = [t for t in sess["trials"] if t.get("index_row", {}).get("原组测状态", "已采用") == "已采用"]
@@ -1719,6 +1792,7 @@ class WorkbenchService:
                             payload=payload,
                             waveform=wf,
                             profile=partner_profile,
+                            data_origin="demo" if (existing_ath or {}).get("data_origin") == "demo" else "production",
                             session_time=stime_p,
                             source_org=org_p,
                             external_session_id=str(ext_p).strip() if ext_p else None,
@@ -1739,6 +1813,7 @@ class WorkbenchService:
                     "athlete_id": aid,
                     "athlete_name": aname,
                     "accepted": True,
+                    "test_date": norm["test_date"], "session_time": stime_p,
                     "duplicate": is_dup,
                     "session_id": sid,
                     "tier": diag["tier"]["tier"],
@@ -1783,6 +1858,52 @@ class WorkbenchService:
             "athlete_reports": athlete_reports,
         }
 
+    def reviewed_import(self, body: dict[str, Any], *, tenant_scope: str = "") -> dict[str, Any]:
+        """Preview and confirm use the same parsers, identity checks and duplicate logic."""
+        action = body.get("action")
+        if action not in ("preview", "commit"):
+            raise ValueError("请先预检，再确认导入。")
+        preview = action == "preview"
+        dedup = body.get("deduplicate", True)
+        if not isinstance(dedup, bool):
+            raise ValueError("重复检测设置应为布尔值。")
+        sources = [k for k in ("archive", "files", "csv_text") if k in body]
+        if len(sources) != 1:
+            raise ValueError("请单独选择一份 CSV、一组组测文件或一个 ZIP。")
+        source = sources[0]
+        files = group_csv.from_archive(body[source]) if source == "archive" else body.get("files")
+        if source != "csv_text" and (not isinstance(files, list) or not files):
+            raise ValueError("组测文件为空。")
+        fingerprint = hashlib.sha256()
+        def include(value):
+            fingerprint.update(json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False).encode())
+        include([tenant_scope, source, body[source], body.get("filename"), dedup, rule_registry.RULE_REGISTRY_VERSION])
+        # Do not replace the shared service's connection or cache while another request reads.
+        worker = copy.copy(self)
+        worker._squad_cache = None
+        worker._request_scope = tenant_scope
+        with self.db.batch(preview=preview) as db:
+            worker.db = db
+            if source == "csv_text":
+                result = worker.ingest_csv_batch(body[source], deduplicate=dedup, filename=body.get("filename"),
+                                                 require_measurement=True)
+            else:
+                result = worker.ingest_group(files, deduplicate=dedup)
+            result.pop("athlete_reports", None)
+            # Compare actual outcomes as well as input to catch changes since the preview.
+            include(result["rows"])
+            receipt = fingerprint.hexdigest()
+            if not preview and body.get("receipt") != receipt:
+                raise GateError(409, "IMPORT_CHANGED", "文件、规则或入库结果已改变。没有保存本批记录，请重新预检。")
+            result["preview"] = preview
+            result["eligible"] = result["imported"]
+            if preview:
+                result["receipt"] = receipt
+                result["imported"] = 0
+                for row in result["rows"]:
+                    row.pop("session_id", None)
+        return result
+
     def ingest_csv_batch(
         self,
         csv_text: str | bytes,
@@ -1790,6 +1911,7 @@ class WorkbenchService:
         deduplicate: bool = False,
         filename: str | None = None,
         bw_kg_override: float | None = None,
+        require_measurement: bool = False,
     ) -> dict[str, Any]:
         """Channel A batch CSV import + seamless auto-dispatch for Partner Dual-Plate force-time CSVs."""
         decoded_text, _ = decode_partner_csv_bytes(csv_text)
@@ -1854,7 +1976,7 @@ class WorkbenchService:
             try:
                 if len(cells) != len(headers):
                     raise ValueError("列数和表头不一致，请检查逗号和空列。")
-                res = self.ingest_summary(clean_row, deduplicate=deduplicate)
+                res = self.ingest_summary(clean_row, deduplicate=deduplicate, require_measurement=require_measurement)
             except (ValueError, TypeError, OverflowError) as exc:
                 res = {"accepted": False, "dirty_data_gate": {"errors": [{"message": str(exc)}]}}
             if res.get("deduplicated"):
@@ -1868,6 +1990,8 @@ class WorkbenchService:
                 "athlete_id": aid,
                 "athlete_name": clean_row.get("athlete_name") or aid,
                 "accepted": res["accepted"],
+                "test_date": res.get("test_date") or clean_row.get("test_date"),
+                "session_time": res.get("session_time") or clean_row.get("session_time"),
                 "duplicate": bool(res.get("deduplicated")),
                 "session_id": res.get("session_id"),
                 "tier": res.get("tier", {}).get("tier", "-"),
@@ -1984,6 +2108,7 @@ class WorkbenchService:
             if fz_l.ndim != 1 or fz_r.ndim != 1:
                 raise ValueError("左右板力序列须为一维有限数值数组。")
 
+        self._authorized_org(athlete_id)
         athlete = self.db.get_athlete(athlete_id) if athlete_id else None
         raw_wf_sex = (
             body.get("sex")
@@ -2128,6 +2253,8 @@ class WorkbenchService:
                         )
                         saved_session_id = self.db.add_session(
                             athlete_id=athlete_id, test_date=payload["test_date"], channel="B",
+                            source_org=athlete.get("source_org") or "",
+                            data_origin="demo" if athlete.get("data_origin") == "demo" else "production",
                             tier=diag["tier"]["tier"], payload=payload, waveform=wf_analysis,
                             rule_version=rule_registry.RULE_REGISTRY_VERSION,
                             input_fingerprint=wf_fp,
@@ -2495,6 +2622,9 @@ class WorkbenchService:
             "waveforms_persisted": 0, "waveforms_excluded": 0, "waveforms_quarantined": len(parsed["quarantined_waveforms"]),
         }
         out_sessions = []
+        if self._request_scope:
+            for sess in parsed["sessions"]:
+                self._authorized_org(sess["athlete_id"], sess.get("source_org"))
         for sess in parsed["sessions"]:
             payload = dict(sess["payload"])
             payload["vendor_metric_meta"] = sess["metric_meta"]
@@ -2685,6 +2815,10 @@ class WorkbenchService:
             raise ValueError("请指定试点编号 pilot_id。")
         records = self.db.list_pilot_review_records(pid)
         enrollments = self.db.list_pilot_enrollments(pid)
+        if self._request_scope:
+            allowed = {a["id"] for a in self.db.list_athletes() if _in_scope(a, self._request_scope)}
+            records = [r for r in records if r["athlete_id"] in allowed]
+            enrollments = [e for e in enrollments if e["athlete_id"] in allowed]
         if not records and not enrollments:
             raise KeyError(f"试点 {pid} 尚无复核或入组记录。")
 
@@ -2750,6 +2884,11 @@ class WorkbenchService:
         return pilot_eval.build_pilot_export(
             sessions, records, pilot_id=pid, salt=salt, enrollment_meta=enrollment_meta
         )
+
+
+def _in_scope(athlete, scope):
+    org = str(athlete.get("source_org") or "").strip()
+    return not scope or org == scope or org.endswith(f":{scope}")
 
 
 VALID_SERVER_MODES = {"local_research", "public_demo", "production_readonly", "gateway"}
@@ -2870,8 +3009,7 @@ def make_handler(
                 return
             ath = service.db.get_athlete(athlete_id)
             if ath is not None:
-                org = str(ath.get("source_org") or "").strip()
-                if org != t_scope and not org.endswith(f":{t_scope}"):
+                if not _in_scope(ath, t_scope):
                     self._audit("tenant_scope_denied", "athlete", 403)
                     raise GateError(403, "Forbidden", "当前凭据无权访问其他租户档案。")
 
@@ -2910,7 +3048,7 @@ def make_handler(
 
         def _read_json_body(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
-            limit = group_csv.MAX_BYTES if not commercial and urlparse(self.path).path == "/api/v1/ingest/group" else 32*1024*1024
+            limit = group_csv.MAX_BYTES if not commercial and urlparse(self.path).path in ("/api/v1/ingest/group", "/api/v1/ingest/reviewed") else 32*1024*1024
             if not 0 <= length <= limit:
                 raise GateError(413, "Payload too large", "请缩短采样片段。")
             raw = self.rfile.read(length) if length > 0 else b"{}"
@@ -2960,6 +3098,9 @@ def make_handler(
                     return
                 if path == "/api/v1/meta":
                     return self._send_json({
+                        "runtime_mode": eff_mode,
+                        "readonly": readonly_mode or commercial or self._principal["role"] == "readonly",
+                        "app_version": APP_VERSION,
                         "norm_libraries": [
                             {"key": k, "label": v["label"], "code": v["code"]}
                             for k, v in NORM_LIBRARIES.items()
@@ -2977,7 +3118,9 @@ def make_handler(
                             "endpoints": [
                                 {"method": "POST", "path": "/api/v1/diagnose", "desc": "无状态黑盒诊断：输入 11 项标量（兼容 VALD/Hawkin/国产净力口径），返回四维 Z-Score、双门控、14 亚型与 P0–P3 课表 Diff"},
                                 {"method": "POST", "path": "/api/v1/ingest/summary", "desc": "通道 A 单次评测入库（内置生理学 Dirty Data Gate 拦截）"},
+                                {"method": "POST", "path": "/api/v1/ingest/reviewed", "desc": "批量预检与确认，文件或校验结果变化时整批回滚"},
                                 {"method": "POST", "path": "/api/v1/ingest/csv", "desc": "通道 A 批量 CSV 导入（逐行清洗、口径换算、脏数据拦截报告）"},
+                                {"method": "POST", "path": "/api/v1/ingest/reviewed", "desc": "预检 CSV 或组测 ZIP，持相同内容和预检回执确认写入"},
                                 {"method": "POST", "path": "/api/v1/ingest/waveform", "desc": "通道 B 双板 1000Hz Fz(t) 原始波形切分、冲量积分与 RB-YMFDXA/MBDI 多重分形协同解算"},
                                 {"method": "POST", "path": "/api/v1/prescription/decision", "desc": "记录教练对单条 Diff 覆写的采纳/驳回偏好用于规则调优"},
                                 {"method": "POST", "path": "/api/v1/ingest/vendor_export", "desc": "单模板第三方长表导出适配（仅本地合成样本验证，未接入生产 API）"},
@@ -2990,7 +3133,7 @@ def make_handler(
                     })
 
                 if path == "/api/v1/squad":
-                    return self._send_json(service.get_squad_overview())
+                    return self._send_json(service.get_squad_overview(tenant_scope=self._principal["tenant_scope"]))
 
                 if path.startswith("/api/v1/athletes/") and path.endswith("/analysis"):
                     parts = path.strip("/").split("/")
@@ -3013,17 +3156,18 @@ def make_handler(
                     aid = qs.get("athlete_id", [""])[0] or None
                     if aid:
                         self._check_tenant_scope_for_athlete(aid)
-                    return self._send_json(service.list_completed_training_loads(athlete_id=aid))
+                    return self._send_json({"items": service.db.list_completed_training_loads(
+                        athlete_id=aid, tenant_scope=self._principal["tenant_scope"])})
 
                 if path == "/api/v1/audit/security":
                     role = str((getattr(self, "_principal", None) or {}).get("role") or "")
-                    if eff_role_tokens and role not in ("admin", "local_admin"):
+                    if eff_role_tokens and (role not in ("admin", "local_admin") or self._principal["tenant_scope"]):
                         self._audit("audit_log_denied", "security_audit", 403)
                         raise GateError(403, "Forbidden", "仅管理员凭据可查看安全审计日志。")
                     return self._send_json({"items": service.db.list_security_audit_log(100)})
 
                 if path == "/api/v1/audit/overrides":
-                    return self._send_json({"items": service.db.list_override_audit(40)})
+                    return self._send_json({"items": service.db.list_override_audit(40, tenant_scope=self._principal["tenant_scope"])})
 
                 if path == "/api/v1/export/latex":
                     aid = qs.get("athlete_id", [""])[0]
@@ -3065,7 +3209,7 @@ def make_handler(
                     return self._send_bytes(doc.encode("utf-8"), "text/html; charset=utf-8")
 
                 if path == "/api/v1/export/squad_html":
-                    sq_doc = generate_squad_leaderboard_html(service.get_squad_overview(), tier=qs.get("tier", ["regular"])[0])
+                    sq_doc = generate_squad_leaderboard_html(service.get_squad_overview(tenant_scope=self._principal["tenant_scope"]), tier=qs.get("tier", ["regular"])[0])
                     return self._send_bytes(sq_doc.encode("utf-8"), "text/html; charset=utf-8")
 
                 # Static frontend assets
@@ -3097,21 +3241,37 @@ def make_handler(
                 gateway.check_origin(self)
                 self._check_access_token()
                 body = self._read_json_body()
-                eff_svc_for_gateway = None if commercial else service
+                scope = self._principal["tenant_scope"]
+                svc = service
+                if scope and service is not None and not commercial:
+                    # Never put a request principal on the shared service.
+                    svc = copy.copy(service)
+                    svc._request_scope = scope
+                    if path in ("/api/v1/athletes", "/api/v1/diagnose"):
+                        aid = body.get("id", body.get("athlete_id")) if path == "/api/v1/athletes" else body.get("athlete_id")
+                        body["source_org"] = svc._authorized_org(aid, body.get("source_org"))
+                    elif not path.startswith("/api/v1/ingest/"):
+                        self._check_tenant_scope_for_athlete(str(body.get("athlete_id") or "").strip())
+                eff_svc_for_gateway = None if commercial else svc
                 if gateway.post(self, path, body, eff_svc_for_gateway):
                     return
 
                 if path == "/api/v1/athletes":
                     self._require_writable_archive()
-                    ath = service.db.upsert_athlete(body)
+                    ath = svc.db.upsert_athlete(body)
                     return self._send_json({"athlete": ath})
 
                 if path == "/api/v1/ingest/summary":
                     self._require_writable_archive()
                     dedup_s = str(body.get("deduplicate", "")).lower() in ("true", "1", "yes")
-                    res = service.ingest_summary(body, deduplicate=dedup_s)
+                    strict = body.pop("require_measurement", False) is True
+                    res = svc.ingest_summary(body, deduplicate=dedup_s, require_measurement=strict)
                     status_code = 200 if res["accepted"] else (409 if res.get("conflict") else 422)
                     return self._send_json(res, status=status_code)
+
+                if path == "/api/v1/ingest/reviewed":
+                    self._require_writable_archive()
+                    return self._send_json(svc.reviewed_import(body, tenant_scope=self._principal["tenant_scope"]))
 
                 if path == "/api/v1/ingest/group":
                     save_db = str(body.get("save_to_db", True)).lower() not in ("false", "0", "no")
@@ -3121,7 +3281,7 @@ def make_handler(
                         raise GateError(404, "Not Found", "未开放此接口。")
                     files = group_csv.from_archive(body["archive"]) if "archive" in body else body.get("files")
                     dedup = str(body.get("deduplicate", True)).lower() not in ("false", "0", "no")
-                    result = service.ingest_group(files, dedup, save_db)
+                    result = svc.ingest_group(files, dedup, save_db)
                     result.pop("athlete_reports", None)
                     return self._send_json(result)
 
@@ -3131,7 +3291,7 @@ def make_handler(
                     dedup = str(body.get("deduplicate", "")).lower() in ("true", "1", "yes")
                     fn = body.get("filename")
                     bw_ov = float(body["bw_kg"]) if body.get("bw_kg") not in (None, "") else None
-                    return self._send_json(service.ingest_csv_batch(csv_text, deduplicate=dedup, filename=fn, bw_kg_override=bw_ov))
+                    return self._send_json(svc.ingest_csv_batch(csv_text, deduplicate=dedup, filename=fn, bw_kg_override=bw_ov))
 
                 if path == "/api/v1/ingest/partner_csv":
                     save_db = str(body.get("save_to_db", "true")).lower() not in ("false", "0", "no")
@@ -3151,7 +3311,7 @@ def make_handler(
                         if body.get(k) not in (None, "")
                     }
                     return self._send_json(
-                        service.ingest_partner_csv(
+                        svc.ingest_partner_csv(
                             csv_text,
                             filename=body.get("filename"),
                             bw_kg_override=bw_ov,
@@ -3172,10 +3332,10 @@ def make_handler(
                     sid_int = int(sid)
                     if sid_int <= 0 or str(sid).strip() != str(sid_int):
                         raise ValueError("场次编号必须为正整数。")
-                    ok = service.db.delete_session(aid, sid_int)
+                    ok = svc.db.delete_session(aid, sid_int)
                     if not ok:
                         return self._send_json({"error": "未找到该场次记录。"}, status=404)
-                    rem = len(service.db.get_sessions(aid, with_waveforms=False))
+                    rem = len(svc.db.get_sessions(aid, with_waveforms=False))
                     return self._send_json({"deleted": True, "athlete_id": aid, "session_id": sid_int, "remaining_sessions": rem})
 
                 if path == "/api/v1/ingest/waveform":
@@ -3184,30 +3344,30 @@ def make_handler(
                         self._require_writable_archive()
                     elif commercial or service is None:
                         raise GateError(404, "Not Found", "未开放此接口。")
-                    return self._send_json(service.ingest_waveform(body))
+                    return self._send_json(svc.ingest_waveform(body))
 
                 if path == "/api/v1/prescription/decision":
                     self._require_writable_archive()
                     self._audit("write_decision", "prescription", 200)
-                    return self._send_json(service.record_prescription_decision(body))
+                    return self._send_json(svc.record_prescription_decision(body))
 
                 if path == "/api/v1/prescription/revoke":
                     self._require_writable_archive()
                     self._audit("revoke_decision", "prescription", 200)
-                    return self._send_json(service.revoke_prescription_decision(body))
+                    return self._send_json(svc.revoke_prescription_decision(body))
 
                 if path == "/api/v1/training/completed_load":
                     self._require_writable_archive()
                     self._audit("write_completed_load", "training_load", 200)
-                    return self._send_json(service.record_completed_training_load(body))
+                    return self._send_json(svc.record_completed_training_load(body))
 
                 if path == "/api/v1/prescription/sync":
                     self._require_writable_archive()
-                    return self._send_json(service.sync_prescription_plan(body))
+                    return self._send_json(svc.sync_prescription_plan(body))
 
                 if path == "/api/v1/review/resolve":
                     self._require_writable_archive()
-                    return self._send_json(service.resolve_review_item(body))
+                    return self._send_json(svc.resolve_review_item(body))
 
                 if path == "/api/v1/ingest/vendor_export":
                     save_db = str(body.get("save_to_db", True)).lower() not in ("false", "0", "no")
@@ -3217,7 +3377,7 @@ def make_handler(
                         raise GateError(404, "Not Found", "未开放此接口。")
                     amap = body.get("athlete_id_map")
                     sel_tr = body.get("selected_trials")
-                    return self._send_json(service.ingest_vendor_export(
+                    return self._send_json(svc.ingest_vendor_export(
                         body.get("files"),
                         save_to_db=save_db,
                         default_tz=str(body.get("default_tz") or "") or None,
@@ -3229,18 +3389,18 @@ def make_handler(
 
                 if path == "/api/v1/pilot/enroll":
                     self._require_writable_archive()
-                    return self._send_json(service.enroll_pilot_session(body))
+                    return self._send_json(svc.enroll_pilot_session(body))
 
                 if path == "/api/v1/pilot/review":
                     self._require_writable_archive()
-                    return self._send_json(service.record_pilot_review(body))
+                    return self._send_json(svc.record_pilot_review(body))
 
                 if path == "/api/v1/pilot/export":
                     # Read-only local export: allowed in production_readonly, never in public demo/gateway.
                     if commercial or service is None:
                         raise GateError(404, "Not Found", "当前公开演示/网关模式未开放团队数据库接口。")
                     salt = body.get("salt")
-                    return self._send_json(service.export_pilot_evaluation(
+                    return self._send_json(svc.export_pilot_evaluation(
                         str(body.get("pilot_id") or ""), salt=str(salt) if salt not in (None, "") else None,
                     ))
 

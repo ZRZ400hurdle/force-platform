@@ -507,6 +507,18 @@ class TestValdP1V08V14(unittest.TestCase):
             self.assertEqual(code, 403)
             code, _ = _http_json(f"{base}/api/v1/export/html?athlete_id=SYN_TEN_B", token="tok-coach-a-12345678")
             self.assertEqual(code, 403)
+            token = "tok-coach-a-12345678"
+            code, scoped = _http_json(f"{base}/api/v1/squad", token=token)
+            self.assertEqual(code, 200)
+            self.assertEqual([r["athlete"]["id"] for r in scoped["roster"]], ["SYN_TEN_A"])
+            other = {"athlete_id": "SYN_TEN_B", "bw_kg": 72, "cmj_h_cm": 41}
+            for endpoint, request in [
+                ("ingest/summary", other), ("athletes", {"id": "SYN_TEN_B"}),
+                ("diagnose", other), ("sessions/delete", {**other, "session_id": 2}),
+                ("ingest/reviewed", {"action":"preview", "csv_text":"athlete_id,bw_kg,cmj_h_cm\nSYN_TEN_B,72,41"}),
+            ]:
+                code, _ = _http_json(f"{base}/api/v1/{endpoint}", method="POST", body=request, token=token)
+                self.assertEqual(code, 403, endpoint)
             # 3. Readonly role gets 403 on write
             code, _ = _http_json(
                 f"{base}/api/v1/ingest/summary",
